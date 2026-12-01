@@ -143,6 +143,43 @@ A label closed anywhere else, or left open when its context ends, fails the run.
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
+A fine op stays in one line of work: no other context may come onto its thread while it is open, by
+`using`, `mount()` or a coroutine, and the run fails if one does.
+
+### Coroutines
+
+With `ticksnick-co`, TickSnick follows Kotlin coroutines. A label opened in a coroutine stays with it across
+suspensions and threads, and the coroutines it starts are placed under the label open where they start.
+
+```kotlin
+dependencies { implementation("com.ticksnick:ticksnick-co:0.7.0") }   // brings com.ticksnick:ticksnick along
+```
+
+Add `Profiler.Coroutines` once, where your coroutines start. Every coroutine started under it has it too:
+
+```kotlin
+import com.ticksnick.co.Coroutines
+
+runBlocking(Profiler.Coroutines) {
+    op(RESOLVE) {
+        roots.map { root -> async(Dispatchers.IO) { op(FETCH) { fetch(root) } } }.awaitAll()
+    }
+}
+
+val scope = CoroutineScope(Dispatchers.IO + Profiler.Coroutines)   // a scope of your own
+```
+
+Where a framework starts the coroutines, add it where the framework takes a coroutine context for them: in
+Ktor, the server's `parentCoroutineContext`; in Spring WebFlux, a `CoWebFilter` that runs the rest of the
+chain with it.
+
+- **A fine op must close before its coroutine suspends.** One open across a suspension fails the run: make it
+  coarse.
+- **A coroutine started without it is not followed.** A label open across one of its suspensions fails the
+  run, and a label it opens at the top of a kotlinx pool thread is named in a warning.
+- **A coroutine on a dispatcher of virtual threads is followed, but each virtual thread gets a slot of its
+  own**, which costs memory when there are many.
+
 ### A boundary that is not a block
 
 ```kotlin
@@ -311,10 +348,12 @@ any order.
 - **A share is not a saving.** An op that takes 40% of the time can be worth far more than
   40% if removing it would also remove work it causes elsewhere. It can also be worth less, if the
   work moves somewhere else.
-- **It does not follow coroutines yet.** A coroutine that suspends inside a coarse op and resumes on
-  another thread fails the run; resumed on the same thread, after other coroutines ran there, its time
-  can go to the wrong op unnoticed. A fine label must not contain a suspension, and TickSnick does not
-  catch one that does. Virtual threads are threads like any other.
+- **It follows coroutines only with `ticksnick-co`** (Coroutines, above). Without it, a coroutine that
+  suspends inside a coarse op and resumes on another thread fails the run; resumed on the same thread,
+  after other coroutines ran there, its time can go to the wrong op unnoticed. Spring MVC starts the
+  coroutines of its `suspend` controllers where nothing can be added to them, so they are not followed.
+- **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
+  there are many.
 - Up to 256 fine and 64 coarse ops, and up to 1024 threads at once. A thread past that is not sampled, and the
   report says so.
 - The CPU clock is recorded on Windows and Linux. On macOS it needs root, so the report says it was

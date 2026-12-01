@@ -10,6 +10,9 @@ import kotlin.math.min
 /** Slot value meaning "this thread is not inside any instrumented operation right now". */
 internal const val NO_OP = -1
 
+/** The class of kotlinx-coroutines' pool threads, `Dispatchers.Default`'s and `Dispatchers.IO`'s. */
+internal const val COROUTINE_WORKER = "kotlinx.coroutines.scheduling.CoroutineScheduler\$Worker"
+
 /**
  * Processors from which the sampler spins by default. Below this a spinning sampler holds a large
  * share of the machine - half of it on two - so it parks instead and samples less punctually.
@@ -118,6 +121,14 @@ internal class OpSlot(
     @JvmField
     val thread: java.lang.ref.WeakReference<Thread> =
         java.lang.ref.WeakReference(Thread.currentThread())
+
+    /**
+     * Whether the thread is one of kotlinx-coroutines' pool threads: a coarse label opened at the top of
+     * one with only the thread's own context on it ran in a coroutine TickSnick does not follow, which the
+     * report warns about. Known once, as the slot is made.
+     */
+    @JvmField
+    val onCoroutinePool: Boolean = Thread.currentThread().javaClass.name == COROUTINE_WORKER
 
     @JvmField var p1: Long = 0
     @JvmField var p2: Long = 0
@@ -1092,7 +1103,7 @@ object Profiler {
     }
 
     /** How a failure names the calling thread. */
-    private fun thisThread(): String = "thread ${code(Thread.currentThread().name)}"
+    private fun thisThread(): String = describeThread(Thread.currentThread())
 
     /**
      * A fine `exit(id)` that found [current] open, not `id`: `id` entered below it and an `exit` of
@@ -1211,6 +1222,13 @@ object Profiler {
 
     /** Fails the run for [label] still open at [place], where its context ended. */
     internal fun failLeftOpen(label: String, place: String) = fail(leftOpenMessage(label, place))
+
+    /**
+     * Fails the run for a fine op left open across a switch of strands on its thread: [label] still open
+     * when [context] [suspended], or when [context] came onto the thread.
+     */
+    internal fun failFineSwitch(label: String, context: String, suspended: Boolean) =
+        fail(if (suspended) fineSuspendedMessage(label, context) else fineCameOnMessage(label, context))
 
     /** Fails the run for [c] put on [slot]'s thread while it is on a thread already. */
     internal fun failInUse(c: Context, slot: OpSlot) {
@@ -1338,6 +1356,31 @@ object Profiler {
      * per arm in one JVM hits this on every round after the first.
      */
     private var imbalancesAtStart = 0
+
+    /**
+     * Coarse labels opened at the top of a kotlinx pool thread with only the thread's own context on it,
+     * for the life of the process: each in a coroutine TickSnick does not follow. See [Run.unfollowedRoots].
+     */
+    private val unfollowedRoots = java.util.concurrent.atomic.AtomicLong()
+
+    /** [unfollowedRoots] as it stood when the current session began. */
+    private var unfollowedAtStart = 0L
+
+    /** The coarse type of the first of them this session, or -1; and whether there were others. */
+    @Volatile
+    private var unfollowedFirst = -1
+
+    @Volatile
+    private var unfollowedOthers = false
+
+    /** Counts a coarse label of [type] opened at the top of a kotlinx pool thread, in a coroutine not followed. */
+    @PublishedApi
+    internal fun noteUnfollowedRoot(type: Int) {
+        unfollowedRoots.incrementAndGet()
+        val first = unfollowedFirst
+        if (first < 0) unfollowedFirst = type
+        else if (first != type) unfollowedOthers = true
+    }
 
     /** [untrackedSlots] as it stood when the current session began. See [Run.untrackedSlots]. */
     private var untrackedAtStart = 0
@@ -1515,6 +1558,9 @@ object Profiler {
         for (id in 0 until MAX_OPERATIONS) strayFineAtStart[id] = strayFine.get(id)
         for (t in 0 until MAX_COARSE_TYPES) strayCoarseAtStart[t] = strayCoarse.get(t)
         untrackedAtStart = untrackedSlots()
+        unfollowedAtStart = unfollowedRoots.get()
+        unfollowedFirst = -1
+        unfollowedOthers = false
         reclaimedAtStart = reclaimedSlots()
         sampler = Sampler((tickMillis * 1_000_000).toLong(), wait, jitter, sampleState = sampleState)
             .also { it.start() }
@@ -1620,6 +1666,9 @@ object Profiler {
             stats, s.counters[NO_OP_INDEX], s.ticks, s.span, duration, s.maxSlots, s.duty(), s.failure,
             imbalances = imbalances.get() - imbalancesAtStart, openAtEnd = openSpans(), stateSampled = s.sampleState,
             untrackedSlots = (untrackedSlots() - untrackedAtStart).coerceAtLeast(0),
+            unfollowedRoots = unfollowedRoots.get() - unfollowedAtStart,
+            unfollowedRootName = unfollowedFirst.takeIf { it >= 0 }?.let { coarseNameOf(it) },
+            unfollowedRootOthers = unfollowedOthers,
             reclaimedSlots = (reclaimedSlots() - reclaimedAtStart).coerceAtLeast(0),
             idleWaitingHits = s.idleWaitingHits,
             coarse = coarse,

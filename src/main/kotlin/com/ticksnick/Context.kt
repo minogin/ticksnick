@@ -21,6 +21,15 @@ internal const val WITHIN = 1
 @PublishedApi
 internal const val NEW = 2
 
+/** A coroutine's own context, put on and taken off a thread at each of its switches. */
+@PublishedApi
+internal const val COROUTINE = 3
+
+/** How a failure names the strand a context belongs to, when the context cannot say it from its kind. */
+internal fun interface StrandName {
+    fun describe(): String
+}
+
 /**
  * Everything one line of work has open: its coarse executions, the innermost and its parents, down
  * to the one it borrowed, if any, which it never closes.
@@ -37,7 +46,7 @@ internal const val NEW = 2
  * A context is on one thread at a time, but for the hand-over of [mount].
  */
 class Context @PublishedApi internal constructor(
-    /** [OWN], [WITHIN] or [NEW]: what made it, and how a failure names it. */
+    /** [OWN], [WITHIN], [NEW] or [COROUTINE]: what made it, and how a failure names it. */
     @JvmField @field:JvmSynthetic internal val kind: Int,
     /**
      * The execution it borrowed: the parent of whatever it opens first. Another context opened it, and
@@ -60,6 +69,9 @@ class Context @PublishedApi internal constructor(
      * thread saved when the context came on is in that thread's frames, not here.
      */
     @JvmField @field:JvmSynthetic internal var on: OpSlot? = null
+
+    /** For a [COROUTINE] context, what names its coroutine in a failure; read only when one is written. */
+    @JvmField @field:JvmSynthetic internal var strand: StrandName? = null
 
     /** What [mount] returns, made on the first. */
     private var handle: Mount? = null
@@ -84,9 +96,15 @@ class Context @PublishedApi internal constructor(
      * it would at the end of `within`: from its missed `exit` on, its time went to it. Call it where the
      * line of work is over, off every thread.
      */
-    fun end() {
+    fun end() = finish(byEnd = true)
+
+    /**
+     * Ends this context, as [end] does: by `end()` [byEnd], or at the end of its strand, a coroutine's,
+     * which the failure for a label left open names instead.
+     */
+    internal fun finish(byEnd: Boolean) {
         val left = Profiler.leftOpen(innermost, bottom) ?: return
-        Profiler.failLeftOpen(left, "`end()` of ${describe()}")
+        Profiler.failLeftOpen(left, if (byEnd) "`end()` of ${describe()}" else "the end of ${describe()}")
         val slot = Profiler.slot()
         if (slot.context === this) slot.unwindTo(bottom)
         else {
@@ -125,6 +143,12 @@ internal class Frame {
     /** The thread's hand-placed fine labels: one entered after and still open when the context comes off crossed it. */
     @JvmField var savedDepth: Int = 0
 
+    /**
+     * The fine label the thread showed as the context came on: none, unless a fine op was open across
+     * the switch, which fails the run. Put back as it comes off, so the strand below goes on as it was.
+     */
+    @JvmField var savedCurrent: Int = NO_OP
+
     /** Times it was put on again while on top, `using` inside `using`: each comes off before it does. */
     @JvmField var remounts: Int = 0
 
@@ -132,11 +156,23 @@ internal class Frame {
     @JvmField var byMount: Boolean = false
 }
 
-/** How a failure names a context's strand: `thread 'main'`, `a task working within 'search'`. */
+/** How a failure names a context's strand: `thread 'main'`, `a task working within 'search'`, `coroutine#5 launched in 'x'`. */
 internal fun Context.describe(): String = when (kind) {
-    OWN -> "thread ${code(slot?.thread?.get()?.name ?: "?")}"
+    OWN -> describeThread(slot?.thread?.get())
     WITHIN -> "a task working within ${bottom?.let { code(Profiler.coarseNameOf(it.type)) } ?: "no op"}"
+    COROUTINE -> strand?.describe() ?: "a coroutine"
     else -> "the context made by `newContext`"
+}
+
+/**
+ * How a failure names a thread: a platform thread by its name; a virtual thread by its name, or by its
+ * id when it has none, as most have none.
+ */
+internal fun describeThread(t: Thread?): String = when {
+    t == null -> "a thread that has ended"
+    !t.isVirtual -> "thread ${code(t.name)}"
+    t.name.isEmpty() -> "virtual thread #${t.threadId()}"
+    else -> "virtual thread ${code(t.name)}"
 }
 
 /**
@@ -199,7 +235,14 @@ internal fun OpSlot.mount(c: Context, byMount: Boolean = false): Boolean {
     }
     // The calls and bytes so far belong to what the thread was inside.
     flushCounts(executionOpaque())
-    pushFrame(c, byMount)
+    // A fine op stays in one strand: one open here would have [c]'s work billed to it. It is shown
+    // again when [c] comes off.
+    val fine = getOpaque()
+    if (fine != NO_OP) {
+        Profiler.failFineSwitch(Profiler.nameOf(fine), c.describe(), suspended = false)
+        setOpaque(NO_OP)
+    }
+    pushFrame(c, byMount, fine)
     setContextOpaque(c)
     return true
 }
@@ -208,11 +251,17 @@ internal fun OpSlot.mount(c: Context, byMount: Boolean = false): Boolean {
  * Marks [c] on this thread for a `mount()`. Refused when it is on another thread by `using`, or by a
  * `mount()` not on top there: two lines of work in one context. On top there by `mount()`, it is a
  * coroutine resumed here before that thread has let it go, which runs none of its work by now: taken.
+ * That thread still shows what the coroutine left open as it suspended, which must hold no fine op: its
+ * `op` block, ending here, will put that thread's label back before that thread can look.
  */
 private fun Context.markOn(slot: OpSlot): Boolean {
     while (true) {
         val o = Context.ON.getAcquire(this) as OpSlot?
-        if (o == null || o.onTopByMount(this)) break
+        if (o == null) break
+        if (o.onTopByMount(this)) {
+            o.fineLeftOnTop()?.let { Profiler.failFineSwitch(Profiler.nameOf(it), describe(), suspended = true) }
+            break
+        }
         if (o === slot) return false
         // That thread may have let it go since `on` was read, its mark off before its frame: look again.
         if (Context.ON.getAcquire(this) === o) return false
@@ -234,11 +283,13 @@ internal fun OpSlot.unmount(c: Context) {
 
 /**
  * Takes [c] off this thread, the calling one, and puts back the context below it. A `within` context
- * ends here, so whatever it opened must be closed; a fine label entered while [c] was on must be closed
- * by now. [c] keeps its innermost; nothing of it is written but its mark, and that only while the mark
- * is this thread's: another thread's `mount()` may have taken it meanwhile.
+ * ends here, so whatever it opened must be closed; a fine label opened while [c] was on must be closed
+ * by now, since a fine op stays in one strand - at a coroutine's suspension, [suspending], as at the
+ * end of a block. [c] keeps its innermost; nothing of it is written but its mark, and that only while
+ * the mark is this thread's: another thread's `mount()` may have taken it meanwhile.
  */
-internal fun OpSlot.takeOff(c: Context, byMount: Boolean) {
+@PublishedApi
+internal fun OpSlot.takeOff(c: Context, byMount: Boolean, suspending: Boolean = false) {
     val f = frameOf(c)
     if (f < 0) {
         // Not on this thread: taken off already, or a `mount()` closed on a thread it was not put on.
@@ -254,9 +305,16 @@ internal fun OpSlot.takeOff(c: Context, byMount: Boolean) {
     }
     // A `mount()` inside the block was never closed: taken off too.
     if (f < top) Profiler.failMountLeftOn(c, context)
-    if (depth > frame.savedDepth) {
-        Profiler.failLeftOpen(Profiler.nameOf(entered[depth - 1]), if (c.kind == WITHIN) "the end of `within`" else "the end of `using`")
-        setOpaque(stack[frame.savedDepth])
+    if (depth > frame.savedDepth || getOpaque() != frame.savedCurrent) {
+        // Closed here, on the thread that opened it; its `exit` elsewhere finds nothing open, and is ignored.
+        val left = Profiler.nameOf(if (depth > frame.savedDepth) entered[depth - 1] else getOpaque())
+        when {
+            suspending -> Profiler.failFineSwitch(left, c.describe(), suspended = true)
+            c.kind == WITHIN -> Profiler.failLeftOpen(left, "the end of `within`")
+            byMount -> Profiler.failLeftOpen(left, "`close()` of `mount()`")
+            else -> Profiler.failLeftOpen(left, "the end of `using`")
+        }
+        setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
     }
     flushCounts(executionOpaque())
@@ -286,12 +344,13 @@ private fun Context.letGo(slot: OpSlot) {
     }
 }
 
-/** Saves this thread's fine depth as [c] comes on. */
-private fun OpSlot.pushFrame(c: Context, byMount: Boolean) {
+/** Saves this thread's fine depth, and the fine label it showed, as [c] comes on. */
+private fun OpSlot.pushFrame(c: Context, byMount: Boolean, fine: Int) {
     if (frameCount == frames.size) frames = frames.copyOf(frameCount * 2)
     val f = frames[frameCount] ?: Frame().also { frames[frameCount] = it }
     f.context = c
     f.savedDepth = depth
+    f.savedCurrent = fine
     f.remounts = 0
     f.byMount = byMount
     OpSlot.FRAME_COUNT.setRelease(this, frameCount + 1)
@@ -302,6 +361,24 @@ private fun OpSlot.frameOf(c: Context): Int {
     var i = frameCount - 1
     while (i >= 0 && frames[i]!!.context !== c) i--
     return i
+}
+
+/**
+ * The fine label open on this thread over what its top context's frame saved, or null: read by a thread
+ * taking that context over, while this one, between the coroutine's suspension and letting it go, runs
+ * none of its work.
+ */
+private fun OpSlot.fineLeftOnTop(): Int? {
+    val n = OpSlot.FRAME_COUNT.getAcquire(this) as Int
+    val fs = frames
+    if (n <= 0 || n > fs.size) return null
+    val f = fs[n - 1] ?: return null
+    val shown = getOpaque()
+    return when {
+        depth > f.savedDepth -> entered.getOrNull(depth - 1) ?: shown
+        shown != f.savedCurrent -> shown
+        else -> null
+    }
 }
 
 /** Whether [c] is on top of this thread, put there by `mount()`. Read by another thread, to take [c] over. */

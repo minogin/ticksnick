@@ -4,6 +4,24 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **Coroutines, with the new `com.ticksnick:ticksnick-co`.** `Profiler.Coroutines` in a coroutine's context gives
+  it a context of its own, and every coroutine started under it too: a label opened in a coroutine stays with it
+  across suspensions and threads, the coroutines it starts are placed under the label open where they start,
+  and a label left open when the coroutine ends fails the run. Add it once where the coroutines start:
+  `runBlocking(Profiler.Coroutines) { }`, `CoroutineScope(Dispatchers.IO + Profiler.Coroutines)`. It needs
+  kotlinx-coroutines 1.7.0 or later.
+- **A fine op stays in one line of work.** One open when its coroutine suspends, or when another context comes
+  onto its thread - `using`, `mount()`, a coroutine resumed or started there, `runBlocking` - fails the run:
+  the other work would have been billed to it. A fine label entered after a `mount()` and still open at its
+  `close()` fails as left open.
+- **A warning for coroutines that are not followed:** a coarse label opened at the top of a kotlinx pool thread
+  by a coroutine started without `Profiler.Coroutines` is named, with how many times, since it is not under
+  the label that started the coroutine.
+- **A failure names a strand more exactly:** a virtual thread without a name by its id, `virtual thread #57`;
+  a coroutine by kotlinx's name in its debug mode, `coroutine#5 launched in 'resolve'`, and otherwise by a
+  number given as the failure names it. A failure caused by a coroutine ends with `TickSnick follows
+  coroutines only where ticksnick-co is switched on`.
+
 - **No label is singled out as the program's batch.** The run list shows each run's file, wall time and
   clock, without a column of the heaviest root operation's executions; the header has no `runBatch 6.34s
   per execution` line, in a report or a diff. That operation's `Mean` is in the wall table, as every

@@ -219,7 +219,7 @@ class ContextTest {
         assertFails(
             failure,
             "`ctx:9download` opened in thread `worker-1` and closed in thread `worker-3`",
-            "a coroutine suspended inside it; TickSnick does not follow coroutines yet",
+            "a coroutine suspended inside it; TickSnick follows coroutines only where ticksnick-co is switched on",
         )
     }
 
@@ -355,6 +355,79 @@ class ContextTest {
             ctx.end()
         }
         assertFails(failure, "`ctx:using-fine` was still open at the end of `using`")
+    }
+
+    // ---------------------------------------------------------------- a fine op stays in one strand
+
+    @Test
+    fun `a fine op open when another context comes onto its thread fails, and shows again after it`() {
+        val parse = Profiler.registerFine("ctx:came-on")
+        val failure = session {
+            val ctx = Profiler.newContext(null)
+            worker("w-came-on").run {
+                op(parse) {
+                    using(ctx) { assertEquals(NO_OP, Profiler.slot().getOpaque(), "the fine op shown under another context") }
+                    assertEquals(parse.id, Profiler.slot().getOpaque(), "the fine op not shown again")
+                }
+            }
+            ctx.end()
+        }
+        assertFails(failure, "`ctx:came-on` was still open when the context made by `newContext` came onto its thread", "make `ctx:came-on` coarse")
+    }
+
+    @Test
+    fun `a fine op open when a coroutine suspends fails, and is closed on its thread`() {
+        val parse = Profiler.registerFine("ctx:suspended")
+        val failure = session {
+            val ctx = Context(COROUTINE, null).also { it.strand = StrandName { "coroutine#7 launched outside any op" } }
+            worker("w-suspends").run {
+                val slot = Profiler.slot()
+                slot.mount(ctx, byMount = true)
+                // What `op(parse) { delay(1) }` leaves at the suspension.
+                slot.setOpaque(parse.id)
+                slot.takeOff(ctx, byMount = true, suspending = true)
+                assertEquals(NO_OP, slot.getOpaque(), "the fine op left shown on the thread")
+            }
+            ctx.end()
+        }
+        assertFails(failure, "`ctx:suspended` was still open when coroutine#7 launched outside any op suspended", "a fine op cannot span a suspension")
+    }
+
+    @Test
+    fun `a fine label entered after a mount and open at its close fails`() {
+        val parse = Profiler.registerFine("ctx:mount-fine")
+        val failure = session {
+            val ctx = Profiler.newContext(null)
+            worker("w-mount-fine").run {
+                val m = ctx.mount()
+                Profiler.enter(parse)
+                m.close()
+                assertEquals(0, Profiler.depth(), "the fine label left entered")
+            }
+            ctx.end()
+        }
+        assertFails(failure, "`ctx:mount-fine` was still open at `close()` of `mount()`")
+    }
+
+    @Test
+    fun `an unnamed virtual thread is named by its id`() {
+        val a = Profiler.registerCoarse("ctx:vt-a")
+        val b = Profiler.registerCoarse("ctx:vt-b")
+        var id = 0L
+        val failure = session {
+            Thread.ofVirtual().start {
+                id = Thread.currentThread().threadId()
+                Profiler.enter(a)
+                Profiler.enter(b)
+                Profiler.exit(a)
+                Profiler.slot().unwindTo(null)
+            }.join()
+        }
+        assertFails(failure, "`ctx:vt-a` closed while `ctx:vt-b` was still open")
+        assertTrue(describeThread(Thread.ofVirtual().unstarted { }).startsWith("virtual thread #"))
+        assertEquals("virtual thread `vt`", describeThread(Thread.ofVirtual().name("vt").unstarted { }))
+        assertEquals("thread `main-like`", describeThread(Thread.ofPlatform().name("main-like").unstarted { }))
+        assertTrue(id > 0)
     }
 
     @Test

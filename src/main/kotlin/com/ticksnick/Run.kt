@@ -373,8 +373,8 @@ internal fun staleExecutionMessage(worst: String, share: Double): String =
     "${shareText(share)} of the coarse time, mostly ${code(worst)}'s, came from tasks still working within it after it ended" +
             "${sym.dash}wait for them inside the block that starts them"
 
-/** Where a failure says coroutines are the cause: TickSnick does not carry a label across a coroutine's switch. */
-internal const val NO_COROUTINES = "TickSnick does not follow coroutines yet"
+/** Where a failure says a coroutine is the cause: one ticksnick-co follows cannot be, so this one is not followed. */
+internal const val NO_COROUTINES = "TickSnick follows coroutines only where ticksnick-co is switched on"
 
 // A label closed wrong (`closed-wrong`): it was not the last one open in its own context, so time
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names
@@ -428,6 +428,22 @@ internal fun borrowedMessage(closed: String, opened: String, closedIn: String): 
 internal fun leftOpenMessage(label: String, place: String): String =
     "${code(label)} was still open at $place, so the time after its missed `exit` went to ${code(label)}${sym.dash}" +
             "put `exit` in a `finally`"
+
+/**
+ * The failure of a fine op open when its coroutine suspended (`fine-switch`): a fine op stays in one
+ * strand, and a suspension takes the coroutine off its thread, so what the thread ran next went to it.
+ */
+internal fun fineSuspendedMessage(label: String, context: String): String =
+    "${code(label)} was still open when $context suspended, so time went to the wrong label${sym.dash}" +
+            "a fine op cannot span a suspension; close it first, or make ${code(label)} coarse"
+
+/**
+ * The failure of a fine op open when another context came onto its thread (`fine-switch`): `using`,
+ * `mount()`, a coroutine resumed or started there. That context's time would have gone to it.
+ */
+internal fun fineCameOnMessage(label: String, context: String): String =
+    "${code(label)} was still open when $context came onto its thread, so time went to the wrong label${sym.dash}" +
+            "a fine op cannot have another context run inside it; close it first, or make ${code(label)} coarse"
 
 /**
  * The failure of an op exited where it was not open, and still open somewhere when the session stopped
@@ -919,6 +935,14 @@ class Run internal constructor(
      * churn that happened *after* the session it claims to be about.
      */
     internal val untrackedSlots: Int = 0,
+    /**
+     * Coarse labels opened at the top of a kotlinx pool thread in coroutines TickSnick does not follow:
+     * their figures are right, but each sits at the top instead of under the label that started its
+     * coroutine. [unfollowedRootName] is the first of them, [unfollowedRootOthers] whether there were others.
+     */
+    internal val unfollowedRoots: Long = 0,
+    internal val unfollowedRootName: String? = null,
+    internal val unfollowedRootOthers: Boolean = false,
     /**
      * Threads that exited without calling `Profiler.release()` and had to be reclaimed.
      *
@@ -1592,6 +1616,13 @@ class Run internal constructor(
             if (allocationsMissing) add(Warning(Kind.ALLOCATIONS_UNAVAILABLE))
             if (allocations && coarseTree.any { root -> root.flatten().any { it.allocatedUnknown } }) add(Warning(Kind.ALLOCATIONS_VIRTUAL_THREADS))
             if (untrackedSlots > 0) add(Warning(Kind.THREADS_UNSAMPLED, figure(untrackedSlots.toDouble(), ::countText)))
+            if (unfollowedRoots > 0) add(
+                Warning(
+                    Kind.COROUTINES_UNFOLLOWED,
+                    words(code(unfollowedRootName ?: "?") + if (unfollowedRootOthers) " and other labels" else ""),
+                    figure(unfollowedRoots.toDouble(), ::countText),
+                )
+            )
             // No warning for threads that exited without Profiler.release(): the sampler skips a
             // thread that has exited and the slot is reclaimed within a second, so nothing above is
             // distorted.

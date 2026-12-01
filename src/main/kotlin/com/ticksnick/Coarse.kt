@@ -631,6 +631,7 @@ inline fun <T> op(op: CoarseOp, body: () -> T): T {
 @PublishedApi
 internal inline fun OpSlot.openCoarse(type: Int, byEnter: Boolean = false): Execution {
     val parent = executionOpaque()
+    if (parent == null && onCoroutinePool && context === own) Profiler.noteUnfollowedRoot(type)
     flushCounts(parent)
     val ctx = Execution(type, parent, System.nanoTime(), pathFor(parent, type), context, byEnter)
     setExecutionOpaque(ctx)

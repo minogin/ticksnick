@@ -159,14 +159,18 @@ The common ones:
   or the setup, so they are not one profile. Split the folder. It is
   always the last warning.
 - `Runs: 2 of 4 shared a JVM` - two sessions of one JVM are not independent, so every interval is too narrow.
+- `` `fetch` opened 120 times at the top of a kotlinx pool thread, in coroutines TickSnick does not follow `` - the
+  figures are right, but each execution sits at the top instead of under the label that started its coroutine.
+  Add `Profiler.Coroutines`, from `ticksnick-co`, where those coroutines start.
 
 Warnings go up. A report over several runs shows each run's own warnings, and the same warning from
 several runs is one line ending in `(2 of 4 runs)`, its figures as ranges, `1.04pp..1.29pp`. A diff
 shows the warnings of both its profiles, `(2 of 4 runs in 'naive')`.
 
 A run that **failed** is not a warning: a label closed while it was not the last one open in its own
-context, a label left open when its context ended, work billed to a closed execution or an error in the
-sampler stopped it, since its figures would be false. The README's Threads section has the rule. It is saved and left out of its profile, and the report opens with a `FAILED`
+context, a label left open when its context ended, a fine op left open while another context came onto
+its thread or its coroutine suspended, work billed to a closed execution or an error in the sampler stopped
+it, since its figures would be false. The README's Threads and Coroutines sections have the rules. It is saved and left out of its profile, and the report opens with a `FAILED`
 banner naming it; when no run is left, the banner is the whole report.
 
 ### Tags and Setup

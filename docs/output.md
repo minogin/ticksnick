@@ -12,9 +12,9 @@ Each is brief by default; "Two views" below.
 **A cell holds a figure, `?` or nothing.** `?` is a figure TickSnick could not measure, or measured
 too little of to say: a p90 with under 10 executions, a label never sampled where it was called, a
 figure whose interval is as wide as the figure itself. More runs, more executions or another setup
-would give it. A blank cell has nothing to look at: the
-column's usual value (`Per parent` 1, `Paused` 0) or a column that does not apply to the row. A 0 is
-a measured nothing.
+would give it. A blank cell holds nothing: the column does not apply to the row, as a root op's
+`Per parent`, or nothing happened there, as `Paused` 0 or `Waiting` where nothing waited. A usual figure
+still prints: `Per parent` 1, `Parallel` 1.0. A 0 is a measured nothing.
 
 The examples come from a program that resolves Java classpaths over the Maven Central dependency
 graph. It runs on four threads in three batches of about 27 s each. Its coarse labels are `runBatch`,
@@ -46,13 +46,13 @@ Op                                 |     Wall v |    % parent | Executions   Per
 runBatch                           |      6.34s |             |          1              |      6.34s
   resolveRoot                      |      6.34s |        100% |      5,262        5,262 |     4.79ms
     resolve                        |      6.33s |        100% |     15,786            3 |     1.59ms
-      select                       |      3.99s |         63% |     15,786              |     1.00ms
+      select                       |      3.99s |         63% |     15,786            1 |     1.00ms
         - merge                    |      2.59s |         65% | 24,148,250        1,530 |      427ns
         - visit (3 parents)        | 370..560ms |         12% | 24,148,250        1,530 |     76.7ns
         - passedOn (3 parents)     | 210..430ms |          8% |  7,953,133          504 | 110..210ns
         - unlabelled               |  83..230ms |   1.5..6.3% |                         |
         - dependencies (3 parents) |   24..59ms |  0.77..1.3% |  7,953,133          504 |   12..29ns
-      via                          | 0.75..2.1s |     12..33% |     15,786              | 190..530us
+      via                          | 0.75..2.1s |     12..33% |     15,786            1 | 190..530us
 ```
 
 - **The basis** is four groups of columns, each a question: **Time** (`Wall`, `Thread-time`), how long;
@@ -215,12 +215,12 @@ The full view shows every lens and every interval; --view brief shows the basis,
                                    |  Time  |  Share   |          Work           |  Cost  | Parallelism | Waiting | Memory |             Latency
 Op                                 | Wall v | % parent | Executions   Per parent |   Mean |    Parallel | Waiting | Paused |    p50      p90      p99     Max
 -----------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+---------------------------------
-runBatch                           |  82.0s |          |          3              |  27.3s |             |   20.0% |  4.20s |  27.4s        ?        ?   27.6s
+runBatch                           |  82.0s |          |          3              |  27.3s |         1.0 |   20.0% |  4.20s |  27.4s        ?        ?   27.6s
   resolveRoot                      |  82.0s |     100% |     92,667       30,889 | 3.53ms |         4.0 |         |  4.20s |  602us   7.50ms   61.6ms   434ms
-    resolve                        |  82.0s |     100% |    278,001            3 | 1.18ms |             |         |  4.20s |  146us   2.57ms   19.0ms   358ms
-      select                       |  42.5s |      52% |    278,001              |  611us |             |         |  3.90s | 62.7us   1.27ms   11.6ms   348ms
-      via                          |  28.1s |      34% |    278,001              |  404us |             |         |  2.99s | 47.9us    856us   6.06ms   339ms
-      reach                        |  10.1s |      12% |    278,001              |  145us |             |         |  1.15s | 27.8us    362us   1.65ms   166ms
+    resolve                        |  82.0s |     100% |    278,001            3 | 1.18ms |         1.0 |         |  4.20s |  146us   2.57ms   19.0ms   358ms
+      select                       |  42.5s |      52% |    278,001            1 |  611us |         1.0 |         |  3.90s | 62.7us   1.27ms   11.6ms   348ms
+      via                          |  28.1s |      34% |    278,001            1 |  404us |         1.0 |         |  2.99s | 47.9us    856us   6.06ms   339ms
+      reach                        |  10.1s |      12% |    278,001            1 |  145us |         1.0 |         |  1.15s | 27.8us    362us   1.65ms   166ms
 ```
 
 The table is a tree: each op sits under its parent op, and its figures cover the
@@ -236,11 +236,13 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   time the parent op spent outside them.
 - **Executions** (Work) - how many times it ran at this place. Measured, not sampled.
 - **Per parent** (Work) - executions per execution of the parent op: 30,889 `resolveRoot` per
-  `runBatch`, three `resolve` per `resolveRoot`. Blank at one.
+  `runBatch`, three `resolve` per `resolveRoot`, one `select` per `resolve`. Blank on a root op, which
+  has no parent op.
 - **Mean** (Cost) - measured per execution.
 - **Parallel** (Parallelism) - how many of its executions ran at the same time under one execution of
-  the parent op. Blank when they ran one at a time. Read it beside `Per parent`: `30,889` with `4.0` is
-  30,889 started, four at a time.
+  the parent op: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
+  reads 1.0 too, since a tenth over one is noise. `?` where no sample caught the op open. Read it beside
+  `Per parent`: `30,889` with `4.0` is 30,889 started, four at a time.
 - **Waiting** - of the samples inside the op, the share whose thread was parked, blocked or
   waiting: a part of the op's time, not added to it. Blank where nothing waited. `runBatch` is 20%
   waiting: the main thread waits for the workers.
@@ -256,15 +258,15 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
                                |  Time  |  Share   |          Work           |  Cost  | Parallelism | Waiting | Memory |            Latency
 Op                             | Wall v | % parent | Executions   Per parent |   Mean |    Parallel | Waiting | Paused |    p50      p90   p99      Max
 -------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+-------------------------------
-batch                          |  1.14s |          |          1              |  1.14s |             |         |        |      ?        ?     ?    1.14s
-  plan                         |  984ms |      87% |         10           10 | 98.4ms |             |         |        | 98.3ms   98.6ms     ?   99.5ms
-    - rule                     |  682ms |      69% |      3,400          340 |  201us |             |         |        |
-    - visit (2 parents)        |  205ms |      21% |      1,000          100 |  205us |             |         |        |
-    - rare (2 parents)         | 97.2ms |      10% |        500           50 |  194us |             |         |        |
-    - tiny                     | 2.00ms |      <1% |         20            2 |  100us |             |         |        |
-  cleanup                      |  150ms |      13% |         10           10 | 15.0ms |             |         |        | 15.0ms   15.0ms     ?   15.1ms
-    - visit (2 parents)        | 97.2ms |      65% |        100           10 |  972us |             |         |        |
-    - unlabelled               | 51.1ms |      34% |                         |        |             |         |        |
+batch                          |  1.14s |          |          1              |  1.14s |         1.0 |         |        |      ?        ?     ?    1.14s
+  plan                         |  984ms |      87% |         10           10 | 98.4ms |         1.0 |         |        | 98.3ms   98.6ms     ?   99.5ms
+    - rule                     |  682ms |      69% |      3,400          340 |  201us |         1.0 |         |        |
+    - visit (2 parents)        |  205ms |      21% |      1,000          100 |  205us |         1.0 |         |        |
+    - rare (2 parents)         | 97.2ms |      10% |        500           50 |  194us |         1.0 |         |        |
+    - tiny                     | 2.00ms |      <1% |         20            2 |  100us |         1.0 |         |        |
+  cleanup                      |  150ms |      13% |         10           10 | 15.0ms |         1.0 |         |        | 15.0ms   15.0ms     ?   15.1ms
+    - visit (2 parents)        | 97.2ms |      65% |        100           10 |  972us |         1.0 |         |        |
+    - unlabelled               | 51.1ms |      34% |                         |        |         1.0 |         |        |
     - rare (2 parents)         |      ? |        ? |         10            1 |      ? |             |         |        |
 -------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+-------------------------------
 Under multiple parents - each op here is summed over all its parent ops
@@ -407,10 +409,10 @@ The full view shows every lens and every interval; --view brief shows the basis,
                                    |     Time     |     Share      |          Work           |     Cost      | Parallelism |    Waiting     |    Memory    |                           Latency
 Op                                 |       Wall v |       % parent | Executions   Per parent |          Mean |    Parallel |        Waiting |       Paused |           p50             p90             p99            Max
 -----------------------------------+--------------+----------------+-------------------------+---------------+-------------+----------------+--------------+-------------------------------------------------------------
-runBatch                           | 82.4s +-0.9% |                |          3              |  27.5s +-0.9% |             | 20.0% +-<0.1pp | 4.29s +-5.2% |  27.5s +-1.2%               ?               ?   27.7s +-1.6%
+runBatch                           | 82.4s +-0.9% |                |          3              |  27.5s +-0.9% |         1.0 | 20.0% +-<0.1pp | 4.29s +-5.2% |  27.5s +-1.2%               ?               ?   27.7s +-1.6%
   resolveRoot                      | 82.4s +-0.9% |  100% +-<0.1pp |     92,667       30,889 | 3.55ms +-0.9% | 4.0 +-<0.1% |                | 4.29s +-5.2% |         602us   7.54ms +-0.8%   61.3ms +-1.4%    405ms +-18%
-    resolve                        | 82.4s +-0.9% |  100% +-<0.1pp |    278,001            3 | 1.18ms +-0.9% |             |                | 4.29s +-5.2% |  148us +-1.1%          2.57ms   18.9ms +-1.1%   339ms +-8.5%
-      select                       | 42.5s +-1.1% |    52% +-0.4pp |    278,001              |  611us +-1.1% |             |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
+    resolve                        | 82.4s +-0.9% |  100% +-<0.1pp |    278,001            3 | 1.18ms +-0.9% |         1.0 |                | 4.29s +-5.2% |  148us +-1.1%          2.57ms   18.9ms +-1.1%   339ms +-8.5%
+      select                       | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |         1.0 |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
 ```
 
 **Each run is one sample.** Batches inside one JVM share its compiled code, its heap and the CPU
@@ -475,9 +477,9 @@ The full view shows every lens and every interval; --view brief shows the basis,
                                              |     Time     |     Share      |          Work           |     Cost      |  Parallelism  |    Waiting     |    Memory    |                           Latency
 Op                                           |       Wall v |       % parent | Executions   Per parent |          Mean |      Parallel |        Waiting |       Paused |           p50             p90             p99            Max
 ---------------------------------------------+--------------+----------------+-------------------------+---------------+---------------+----------------+--------------+-------------------------------------------------------------
-      select                                 | 42.5s +-1.1% |    52% +-0.4pp |    278,001              |  611us +-1.1% |               |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
-                                             | 33.1s +-2.9% |    57% +-0.6pp |    278,001              |  475us +-2.9% |               |                | 3.70s +-8.0% | 49.9us +-3.5%    995us +-2.8%   8.75ms +-3.0%   188ms +-1.0%
-                                             |    -20..-24% |     4.7..5.9pp |          =            = |     -20..-24% |               |              = |    1.8..-17% |     -18..-23%       -20..-24%       -23..-27%      -34..-52%
+      select                                 | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |           1.0 |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
+                                             | 33.1s +-2.9% |    57% +-0.6pp |    278,001            1 |  475us +-2.9% |           1.0 |                | 3.70s +-8.0% | 49.9us +-3.5%    995us +-2.8%   8.75ms +-3.0%   188ms +-1.0%
+                                             |    -20..-24% |     4.7..5.9pp |          =            = |     -20..-24% |             = |              = |    1.8..-17% |     -18..-23%       -20..-24%       -23..-27%      -34..-52%
 
 OWN THREAD-TIME - Each op's own time, in thread-time. An op is matched between the sides by its name, and the rows are sorted by the change. Each side is the mean of its runs, and each change has its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it

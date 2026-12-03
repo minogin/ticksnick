@@ -341,8 +341,9 @@ class AllocationsTest {
         val row = lines.first { it.trimStart().startsWith("- alloc.fine") }
         val end = lines[head].indexOf("Mean") + "Mean".length
         assertTrue(row[end - 1] != ' ', "Mean out of line: $row")
-        // Past Mean only the bars, drawn for every group whether the row has a figure in it or not.
-        assertTrue(row.drop(end).all { it == ' ' || it == '|' }, "a cell in the column: $row")
+        // From the Memory group on only the bars, drawn for every group whether the row has a figure in it or not.
+        val memory = lines[head].lastIndexOf('|', lines[head].indexOf("Paused"))
+        assertTrue(row.drop(memory).all { it == ' ' || it == '|' }, "a cell in the column: $row")
     }
 
     @Test

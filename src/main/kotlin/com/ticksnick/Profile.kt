@@ -403,7 +403,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             mapOf(
                 EXECUTIONS to overAll { _, n -> n.count.toDouble() },
                 PER_PARENT to overAll { i, n -> parents[i]?.takeIf { it.count > 0 }?.let { n.count.toDouble() / it.count } ?: Double.NaN },
-                PARALLEL to overAll { i, n -> if (runs[i].factorOf(n) > 1.0) n.parallel else Double.NaN },
+                PARALLEL to overAll { _, n -> parallelFigure(n.parallel) },
                 WALL to wall(m),
                 PARENT_SHARE to estimateOf(m) { i, n ->
                     val parent = parents[i]
@@ -454,7 +454,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                         calls.takeIf { it.size == nodes.size }.orEmpty().filter { m.nodes[it.first]!!.count > 0 }
                             .map { (i, c) -> c.toDouble() / m.nodes[i]!!.count }
                     ),
-                    PARALLEL to Estimate(nodes.mapNotNull { of[it]?.parallel }.filter { it >= PARALLEL_SHOWN }),
+                    PARALLEL to Estimate(nodes.mapNotNull { of[it]?.parallel }.map(::parallelFigure).filter { !it.isNaN() }),
                     WALL to anyOver0(ofTimed.map { of[it]?.wallNanos ?: 0.0 }),
                     PARENT_SHARE to anyOver0(ofTimed.map { i -> of[i]?.share?.takeIf { !it.isNaN() }?.times(100) ?: 0.0 }),
                     // A run where the label was called and never sampled counts at 0, as in Wall; never

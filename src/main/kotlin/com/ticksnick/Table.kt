@@ -14,8 +14,7 @@ internal const val GAP = "   "
 
 /**
  * A figure TickSnick could not measure, or measured too little of to say: never 0, which is a measured
- * nothing. A blank, by contrast, has nothing to look at: the column's default, or a column that does not
- * apply to the row.
+ * nothing. A blank, by contrast, is nothing: a column that does not apply to the row, or a zero.
  */
 internal const val UNKNOWN = "?"
 
@@ -66,10 +65,10 @@ internal enum class Form(val percentage: Boolean = false) {
  * interval over them, written by [sureness]: a count too, which runs may differ in as in any figure, and `Max`,
  * the mean of the runs' largest - the largest of all runs would grow with how many there are.
  *
- * @param absent what a figure no run could give prints: [UNKNOWN], or blank where that means the column's
- * default, as `Parallel` under its threshold. A row the column does not apply to has no figure at all,
- * and prints blank.
- * @param zeroIsAbsent a 0 is the column's default, and prints blank.
+ * @param absent what a figure no run could give prints: [UNKNOWN], as `Parallel` where no sample caught the op
+ * open; or blank where that is nothing - `Per parent` on a root op, which has no parent op; `Long calls` within
+ * the noise. A row the column does not apply to has no figure at all, and prints blank.
+ * @param zeroIsAbsent a 0 is nothing there, and prints blank: `Paused` 0, `Waiting` where nothing waited.
  * @param measures the group its measure belongs to, by use: the band over the heads names it, a table keeps a
  * group's columns together, and the brief view shows the basis and the lenses opened.
  */
@@ -83,7 +82,7 @@ internal class Column(
 
 internal val EXECUTIONS = Column("Executions", Form.COUNT, measures = MeasureGroup.WORK)
 internal val PER_PARENT = Column("Per parent", Form.PER_PARENT, absent = "", measures = MeasureGroup.WORK)
-internal val PARALLEL = Column("Parallel", Form.ONE_DECIMAL, absent = "", measures = MeasureGroup.PARALLELISM)
+internal val PARALLEL = Column("Parallel", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
 internal val WALL = Column("Wall", Form.TIME, measures = MeasureGroup.TIME)
 internal val PARENT_SHARE = Column("% parent", Form.PARENT_SHARE, measures = MeasureGroup.SHARE)
 internal val PAUSED = Column("Paused", Form.TIME, zeroIsAbsent = true, measures = MeasureGroup.MEMORY)
@@ -209,18 +208,18 @@ private fun Estimate.agreed(): Boolean = values.distinct().size == 1
 
 /**
  * **What a cell shows: a figure, [UNKNOWN] or nothing**, the one rule for every table of every report and diff.
- * No figure on the row: the column does not apply to it, blank. A figure no run could give: [Column.absent],
- * unknown unless that means the default. A measured default, `Paused` 0: blank. [own]: the row is a fine label
- * in a coarse row's own time.
+ * No figure on the row: the column does not apply to it, blank. A figure no run could give: [Column.absent]. A
+ * measured 0 in a column where it is nothing, `Paused` 0: blank. Every other figure prints, the usual one too:
+ * `Per parent` 1, `Parallel` 1.0.
  */
-internal fun figureText(c: Column, f: Estimate?, own: Boolean): String {
+internal fun figureText(c: Column, f: Estimate?): String {
     if (f == null) return ""
     if (f.n == 0) return c.absent
     if (c.zeroIsAbsent && f.mean == 0.0) return ""
     val v = f.mean
     return when (c.form) {
         Form.COUNT -> fixed(v, 0, grouped = true)
-        Form.PER_PARENT -> perParentText(v).let { if (it == "1" && !own) "" else it }
+        Form.PER_PARENT -> perParentText(v)
         Form.WHOLE -> if (f.agreed()) v.toLong().toString() else fixed(v, 1)
         Form.ONE_DECIMAL -> fixed(v, 1)
         Form.TWO_DECIMALS -> fixed(v, 2)
@@ -367,8 +366,8 @@ private fun StringBuilder.slowestLines(indent: String, label: String, slowest: L
 /** One figure and its `+-` as a cell, `6.34s ±5.0%`, `422..490ms`: right-aligned to its column's one edge by [Layout.line]. */
 private fun cell(value: String, interval: String): String = if (interval.isEmpty()) value else "$value $interval"
 
-/** The text of [c] on [r], a row's own rows having no `own` to say. */
-private fun cellText(c: Column, r: Row?, own: Boolean): String = figureText(c, r?.figures?.get(c), own)
+/** The text of [c] on [r]. */
+private fun cellText(c: Column, r: Row?): String = figureText(c, r?.figures?.get(c))
 
 /**
  * Where a table's columns fall in text, shared by a report and a diff so that they read the same. Each cell
@@ -498,7 +497,7 @@ internal class TableText(
 
     /** [c]'s figure on [r] and its interval: none in the brief view on a certain figure, which is usable alone. */
     private fun ruled(c: Column, r: Row): Pair<String, String> =
-        ruledText(c, r.figures[c], cellText(c, r, r.own)).let { if (brief) it.first to "" else it }
+        ruledText(c, r.figures[c], cellText(c, r)).let { if (brief) it.first to "" else it }
 
     /**
      * The name as drawn in the first column, indent and mark included, and every fact about the row in
@@ -565,7 +564,7 @@ internal class TableText(
 
     /** The rows under more than one caller, after the rule, under a heading of their own. */
     fun StringBuilder.shared() {
-        appendLine(layout.sharedHeading(columns.filter { c -> table.shared.any { cellText(c, it, it.own).isNotEmpty() } }.toSet()))
+        appendLine(layout.sharedHeading(columns.filter { c -> table.shared.any { cellText(c, it).isNotEmpty() } }.toSet()))
         for (r in table.shared) appendLine(layout.line(cells(nameOf(r, 1, shared = true), r)))
         if (sharedNotShown.isNotEmpty()) appendLine(notShownLine(1, sharedNotShown))
         appendLine(layout.rule())
@@ -661,21 +660,21 @@ internal class DiffText(
     private val arrow: String get() = " ${sym.arrow} "
 
     /** A side's cell in the full view: as [sideText] gives it, with its interval by [ruledText]. */
-    private fun fullSide(c: Column, row: Row?, other: Row?, own: Boolean): String {
-        val text = sideText(c, row, other, own)
-        return if (text != cellText(c, row, own)) text else ruledText(c, row?.figures?.get(c), text).let { (v, i) -> cell(v, i) }
+    private fun fullSide(c: Column, row: Row?, other: Row?): String {
+        val text = sideText(c, row, other)
+        return if (text != cellText(c, row)) text else ruledText(c, row?.figures?.get(c), text).let { (v, i) -> cell(v, i) }
     }
 
     /** The columns sized to their widest cell or heading: in the full view a side with its interval, or the change. */
     private val fit: Map<Column, Int> = if (!brief) columns.associateWith { c ->
         maxOf(
             c.name.length + if (c === sortedBy) 2 else 0,
-            allRows.maxOfOrNull { r -> maxOf(fullSide(c, r.before, r.after, r.own).length, fullSide(c, r.after, r.before, r.own).length, changeText(c, r).length) } ?: 0,
+            allRows.maxOfOrNull { r -> maxOf(fullSide(c, r.before, r.after).length, fullSide(c, r.after, r.before).length, changeText(c, r).length) } ?: 0,
         )
     } else {
         for (c in columns) {
-            beforeWidth[c] = allRows.maxOfOrNull { briefSide(c, it.before, it.after, it.own).length } ?: 0
-            afterWidth[c] = allRows.maxOfOrNull { briefSide(c, it.after, it.before, it.own).length } ?: 0
+            beforeWidth[c] = allRows.maxOfOrNull { briefSide(c, it.before, it.after).length } ?: 0
+            afterWidth[c] = allRows.maxOfOrNull { briefSide(c, it.after, it.before).length } ?: 0
             changeWidth[c] = allRows.maxOfOrNull { changeText(c, it).length } ?: 0
         }
         columns.associateWith { c ->
@@ -709,47 +708,43 @@ internal class DiffText(
 
     /** The rows under more than one caller, after the rule, under a heading of their own. */
     fun StringBuilder.shared() {
-        appendLine(layout.sharedHeading(columns.filter { c -> shared.any { r -> listOf(r.before, r.after).any { cellText(c, it, r.own).isNotEmpty() } } }.toSet()))
+        appendLine(layout.sharedHeading(columns.filter { c -> shared.any { r -> listOf(r.before, r.after).any { cellText(c, it).isNotEmpty() } } }.toSet()))
         for (r in shared) row(r, 1, shared = true)
         if (sharedNotShown.isNotEmpty()) appendLine(notShownLine(1, sharedNotShown))
         appendLine(layout.rule())
     }
 
     /** A side's figure in the brief view: as [sideText] gives it, and by [ruledText] without a certain figure's interval. */
-    private fun briefSide(c: Column, row: Row?, other: Row?, own: Boolean): String {
-        val text = sideText(c, row, other, own)
-        return if (text != cellText(c, row, own)) text else ruledText(c, row?.figures?.get(c), text).first
+    private fun briefSide(c: Column, row: Row?, other: Row?): String {
+        val text = sideText(c, row, other)
+        return if (text != cellText(c, row)) text else ruledText(c, row?.figures?.get(c), text).first
     }
 
     /**
      * A brief cell: Time, Share and an open lens's `before -> after  change`, aligned on the arrow; Work and Cost the
      * change alone. A row on one side only has no arrow - its name says `1 -> 0 runs` - but its side in its place, and
-     * nor has a side left blank, its column's default; a side that is `?` keeps it.
+     * nor has a side left blank, where there is nothing; a side that is `?` keeps it.
      */
     private fun briefCell(c: Column, r: DiffRow): String {
         val change = changeText(c, r)
         if (!twoSided(c)) return change
-        val b = briefSide(c, r.before, r.after, r.own)
-        val a = briefSide(c, r.after, r.before, r.own)
+        val b = briefSide(c, r.before, r.after)
+        val a = briefSide(c, r.after, r.before)
         val between = if (r.before == null || r.after == null || b.isEmpty() || a.isEmpty()) " ".repeat(arrow.length) else arrow
         return b.padStart(beforeWidth[c]!!) + between + a.padEnd(afterWidth[c]!!) + "  " + change.padStart(changeWidth[c]!!)
     }
 
     /**
-     * A side's cell: its default is blank, as in a report, unless the other side has a figure there - `Per parent`
-     * 3 -> 1 must print the 1, or the change reads against nothing.
+     * A side's cell: as in a report, but a `Paused` 0 prints where the other side has a figure - `Paused` 0 -> 1.20s -
+     * or the change reads against nothing.
      */
-    private fun sideText(c: Column, row: Row?, other: Row?, own: Boolean): String {
-        val text = cellText(c, row, own)
+    private fun sideText(c: Column, row: Row?, other: Row?): String {
+        val text = cellText(c, row)
         val f = row?.figures?.get(c)
         if (text.isNotEmpty() || f == null || f.n == 0) return text
-        val across = cellText(c, other, own)
+        val across = cellText(c, other)
         if (across.isEmpty() || across == UNKNOWN) return text
-        return when (c) {
-            PER_PARENT -> "1"
-            PAUSED -> "0"
-            else -> text
-        }
+        return if (c == PAUSED) "0" else text
     }
 
     /**
@@ -767,7 +762,7 @@ internal class DiffText(
             if (r.notShown.isNotEmpty()) appendLine(notShownLine(depth + 1, r.notShown))
             return
         }
-        fun side(name: String, row: Row?, other: Row?) = layout.line(listOf(name) + columns.map { c -> fullSide(c, row, other, r.own) })
+        fun side(name: String, row: Row?, other: Row?) = layout.line(listOf(name) + columns.map { c -> fullSide(c, row, other) })
         appendLine(side(nameOf(r, depth, shared), r.before, r.after))
         appendLine(side("", r.after, r.before))
         appendLine(layout.line(listOf("") + columns.map { c -> changeText(c, r) }))
@@ -786,7 +781,7 @@ internal class DiffText(
     private fun changeText(c: Column, r: DiffRow): String {
         // A side that is `?` - no run could give it - leaves the change unknown too; with no figure on a side, nothing.
         val change = r.change(c) ?: return if (r.before != null && r.after != null &&
-            (cellText(c, r.before, r.own) == UNKNOWN || cellText(c, r.after, r.own) == UNKNOWN)) UNKNOWN else ""
+            (cellText(c, r.before) == UNKNOWN || cellText(c, r.after) == UNKNOWN)) UNKNOWN else ""
         val b = change.before.mean
         val a = change.after.mean
         val share = c.form == Form.PARENT_SHARE || c.form == Form.SHARE || c.form == Form.WAITING

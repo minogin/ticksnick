@@ -11,11 +11,11 @@ import kotlin.math.sqrt
 internal const val SPLIT_MARK = "-"
 
 /**
- * Executions at once - or, for forked work with no label of its own, threads per execution - from
- * which a coarse row gets its *at once* line: at least this, and at least this many times its
- * parent's. Sampled figures, so a tenth is the row repeating its parent rather than a fork of its own.
+ * Executions at once - or, on a row in a coarse op's own time, threads at once in one execution - under
+ * which a row reads 1.0, in `Parallel` and in what Wall is divided by. Sampled figures, so a tenth over
+ * one is noise rather than work running side by side. See [parallelFigure].
  */
-internal const val PARALLEL_SHOWN = 1.1
+internal const val PARALLEL_NOISE = 1.1
 
 /** How far the achieved step may be from the one asked before the `Sampling` line names both. */
 internal const val ASKED_STEP_TOLERANCE = 0.05
@@ -179,6 +179,17 @@ internal fun perParentText(perParent: Double): String = when {
     perParent < 1 -> java.math.BigDecimal(perParent).round(java.math.MathContext(3)).toPlainString()
     perParent < 100 -> fixed(perParent, 1)
     else -> fixed(perParent, 0, grouped = true)
+}
+
+/**
+ * **A sampled parallelism as `Parallel` prints it, and as a coarse row's Wall is divided by it**, the one
+ * rule for both: 1.0 under [PARALLEL_NOISE], so a row that ran one at a time reads 1.0 and never 1.05;
+ * NaN where it is not known, a path no sample caught open.
+ */
+internal fun parallelFigure(sampled: Double): Double = when {
+    !sampled.isFinite() -> Double.NaN
+    sampled < PARALLEL_NOISE -> 1.0
+    else -> sampled
 }
 
 /** Whether a label is on something too small for the instrument to describe. See [Run.tooSmall]. */
@@ -1232,8 +1243,8 @@ class Run internal constructor(
         return ceiling.isFinite() && c.working.isFinite() && c.working > ceiling * WORKING_CEILING_SLACK
     }
 
-    /** What a row's executions are divided by: its parallelism, or 1 where it is under [PARALLEL_SHOWN] or unknown. */
-    internal fun factorOf(n: CoarseNode): Double = n.parallel.let { if (it.isFinite() && it >= PARALLEL_SHOWN) it else 1.0 }
+    /** What a row's executions are divided by: its parallelism by [parallelFigure], or 1 where that is unknown. */
+    internal fun factorOf(n: CoarseNode): Double = parallelFigure(n.parallel).let { if (it.isNaN()) 1.0 else it }
 
     /**
      * **Each row's wall time: the part of its root's wall time the row accounts for.** Its measured

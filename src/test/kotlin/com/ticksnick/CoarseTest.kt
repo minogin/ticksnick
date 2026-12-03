@@ -733,8 +733,8 @@ class CoarseTest {
         val head = lines.first { it.startsWith("Op ") }
         assertTrue("Per execution" in head, head)
         val row = lines.first { it.trimStart().startsWith("- fine") }
-        val end = head.indexOf("Mean") + "Mean".length
-        assertTrue(row[end - 1] != ' ' && row.drop(end).all { it == ' ' || it == '|' }, "out of line: $row")
+        val end = head.indexOf("Parallel") + "Parallel".length
+        assertTrue(row[end - 1] == '?' && row.drop(end).all { it == ' ' || it == '|' }, "out of line: $row")
     }
 
     // --- the name column -------------------------------------------------------------
@@ -852,8 +852,8 @@ class CoarseTest {
         assertTrue(iRun in 0 until iBatch && iBatch < iQuery, "the tree is not drawn in order: $text")
         assertEquals(1, lines.count { it.trim().startsWith("query ") }, "an operation is printed more than once: $text")
         val fineRow = lines[iQuery + 1].split(Regex(" +")).filter { it.isNotEmpty() && it != "|" }
-        // A split row's calls and time per call were not saved: unknown, not blank.
-        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
+        // A split row's calls, time per call and parallelism were not saved: unknown, not blank.
+        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
         assertTrue(text.contains("Rows marked - split their parent op's time by the innermost fine op"), "the split rows have no key: $text")
         assertFalse(lines[iQuery].trim().startsWith("fine "), "the fine row is not under its leaf")
         assertTrue(lines[iBatch + 1].trim().startsWith("query "), "a parent repeats its children's breakdown: ${lines[iBatch + 1]}")
@@ -864,8 +864,7 @@ class CoarseTest {
 
     /**
      * Each child row says how many times it ran per execution of its parent and what part of the
-     * parent's total it is; a root has neither, and a child run once per parent leaves the loop
-     * count blank.
+     * parent's total it is; a root has neither, and a child run once per parent prints its 1.
      */
     @Test
     fun `a child row carries its executions per parent and its share of the parent`() {
@@ -883,8 +882,65 @@ class CoarseTest {
             lines.dropWhile { it != header }.first { it.startsWith(prefix) }.let { it.substring(perAt, perAt + 10).trim() to it.substring(shareAt, shareAt + 8).trim() }
         assertEquals("" to "", cells("run "), "a root has no parent")
         assertEquals("12" to "100%", cells("  resolve "))
-        assertEquals("" to "60%", cells("    select "), "once per resolve is not a loop count")
+        assertEquals("1" to "60%", cells("    select "), "once per resolve is a figure, not nothing")
         assertEquals("3" to "30%", cells("    via "))
+    }
+
+    /**
+     * A blank cell holds nothing: a column that does not apply to the row, or a zero. `Parallel` prints what Wall is
+     * divided by - 2.5 for a fork, 1.0 for executions one at a time, a sampled 1.05 included - and is `?` where no
+     * sample caught the op open: unknown, not nothing. `Paused` 0 is blank; a pause prints.
+     */
+    @Test
+    fun `a usual figure prints, and only nothing is blank`() {
+        fun of(name: String, id: Int, count: Long, sumNanos: Long) =
+            stat(count = count, sumNanos = sumNanos, hits = 0, running = 0, inclusive = 1000, runningInclusive = 1000, name = name, id = id)
+        val run = of("run", 0, 10, 4_000_000_000)
+        val fork = of("fork", 1, 30, 5_000_000_000)
+        val serial = of("serial", 2, 10, 1_000_000_000)
+        val unseen = of("unseen", 3, 10, 1_000_000)
+        val forkNode = node(fork, instanceTicks = 2_500, coveredTicks = 1_000, paused = 20_000_000)
+        val serialNode = node(serial, instanceTicks = 1_050, coveredTicks = 1_000)
+        val tree = listOf(node(run, instanceTicks = 4_000, coveredTicks = 4_000, children = listOf(forkNode, serialNode, node(unseen))))
+        val r = report(listOf(run, fork, serial, unseen), labelled = 4000, tree = tree)
+        assertEquals(5e9 / 2.5, r.wallsOf().getValue(forkNode), 1.0)
+        assertEquals(1e9, r.wallsOf().getValue(serialNode), 1.0, "a sampled 1.05 divides by 1")
+
+        val lines = r.render().lines()
+        val header = lines.first { it.startsWith("Op ") }
+        fun cell(row: String, heading: String): String {
+            val end = header.indexOf(heading) + heading.length
+            val line = lines.dropWhile { it != header }.first { it.trimStart().startsWith("$row ") }
+            return line.padEnd(end).substring(0, end).substringAfterLast(' ')
+        }
+        assertEquals("1.0", cell("run", "Parallel"), "a root run one at a time")
+        assertEquals("2.5", cell("fork", "Parallel"))
+        assertEquals("1.0", cell("serial", "Parallel"), "what Wall divided by, not the sampled 1.05")
+        assertEquals("?", cell("unseen", "Parallel"), "never caught open: unknown")
+        assertEquals("", cell("run", "Per parent"), "a root has no parent op")
+        assertEquals("3", cell("fork", "Per parent"))
+        assertEquals("1", cell("serial", "Per parent"))
+        assertEquals("20.0ms", cell("fork", "Paused"))
+        assertEquals("", cell("serial", "Paused"), "no pause is nothing")
+    }
+
+    /** A diff prints each side's figure as a report does: a `Per parent` of 1 and a `Parallel` of 1.0 on both sides, `=` between. */
+    @Test
+    fun `a diff shows both sides' usual figures`() {
+        fun side(stepNanos: Long): Run {
+            val run = stat(count = 10, sumNanos = 4_000_000_000, hits = 0, running = 0, inclusive = 1000, runningInclusive = 1000, name = "run", id = 0)
+            val step = stat(count = 10, sumNanos = stepNanos, hits = 0, running = 0, inclusive = 500, runningInclusive = 500, name = "step", id = 1)
+            val tree = listOf(node(run, instanceTicks = 1_000, coveredTicks = 1_000, children = listOf(node(step, instanceTicks = 500, coveredTicks = 500))))
+            return report(listOf(run, step), labelled = 1000, tree = tree)
+        }
+        val text = diffOf(side(2_000_000_000), side(1_000_000_000))
+        val header = text.lines().first { it.startsWith("Op ") }
+        fun cells(heading: String): List<String> {
+            val end = header.indexOf(heading) + heading.length
+            return diffRow(text, "step").map { it.padEnd(end).substring(0, end).substringAfterLast(' ') }
+        }
+        assertEquals(listOf("1", "1", "="), cells("Per parent"), text)
+        assertEquals(listOf("1.0", "1.0", "="), cells("Parallel"), text)
     }
 
     /** An operation under two callers is a row under each and, once, the figure over both. */

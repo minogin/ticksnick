@@ -50,6 +50,11 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **The failure for tasks still running after their execution ended says tasks**, not tasks an execution handed
   off: `...came from tasks still working within it after it ended - wait for them inside the block that
   starts them`.
+- **A blank cell holds nothing: a column that does not apply to the row, or a zero.** A usual figure prints:
+  `Per parent` 1 on every row with a parent op, and `Parallel` 1.0 where the executions ran one at a time.
+  `Parallel` under 1.1 reads 1.0, the figure Wall is divided by. A diff prints both sides' 1s, and a `Parallel`
+  of 1.0 on both is `=`. Still blank: a root op's `Per parent` and `% parent`, `Paused` 0, `Waiting` where
+  nothing waited, and `Long calls` within the noise. A `Parallel` no sample caught is unknown, and reads `?`.
 
 ## 0.7.0 - 2026-11-17
 

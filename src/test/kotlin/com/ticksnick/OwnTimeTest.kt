@@ -164,7 +164,7 @@ class OwnTimeTest {
 
         assertNear(4.0, nodeOf(p, JOB).parallel, 0.8, "requests at a time")
         assertNear(1.0, share(p, JOB, "own.sidework"), 0.12, "the work of the request")
-        assertTrue(ownOf(p, JOB, "own.sidework")!!.parallel < PARALLEL_SHOWN, "one thread per request read as parallel")
+        assertTrue(ownOf(p, JOB, "own.sidework")!!.parallel < PARALLEL_NOISE, "one thread per request read as parallel")
     }
 
     /**

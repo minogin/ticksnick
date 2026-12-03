@@ -13,6 +13,9 @@ internal const val NO_OP = -1
 /** The class of kotlinx-coroutines' pool threads, `Dispatchers.Default`'s and `Dispatchers.IO`'s. */
 internal const val COROUTINE_WORKER = "kotlinx.coroutines.scheduling.CoroutineScheduler\$Worker"
 
+/** Room a thread's list of contexts set down off it starts with; see [OpSlot.park]. */
+internal const val PARKED_ROOM = 64
+
 /**
  * Processors from which the sampler spins by default. Below this a spinning sampler holds a large
  * share of the machine - half of it on two - so it parks instead and samples less punctually.
@@ -302,6 +305,47 @@ internal class OpSlot(
     var frameCount: Int = 0
 
     /**
+     * The contexts this thread took off with an execution still open in them, [parkedCount] of them: a
+     * request waiting for its reply, on no thread. The sampler reads them every tick and counts what is
+     * open in them, as it counts what a thread is inside, so `In flight` counts an execution on no
+     * thread. Written by this thread only, read by the sampler: nothing is shared between threads that
+     * run work. See [park].
+     */
+    @JvmField
+    var parked = arrayOfNulls<Context>(PARKED_ROOM)
+
+    /** How many of [parked] are in use. Written with a release store, read by the sampler with an acquire. */
+    @JvmField
+    var parkedCount: Int = 0
+
+    /**
+     * Lists [c], just taken off this thread with an execution open in it, for the sampler: once, while
+     * it is listed here - its `parkedOn` says where it is listed. A full list is copied without the
+     * contexts that are done here: those with nothing open, on a thread again, or listed by another
+     * thread since. Copied and not compacted in place, so the sampler reading the old one reads it whole.
+     */
+    internal fun park(c: Context) {
+        if (Context.PARKED_ON.getOpaque(c) === this) return
+        var a = parked
+        var n = parkedCount
+        if (n == a.size) {
+            val b = arrayOfNulls<Context>(a.size)
+            var m = 0
+            for (e in a) {
+                if (e == null) continue
+                if (Context.PARKED_ON.getOpaque(e) === this && Context.ON.getOpaque(e) == null && e.hasOpen()) b[m++] = e
+                else Context.PARKED_ON.compareAndSet(e, this, null)
+            }
+            a = if (m > a.size / 2) b.copyOf(a.size * 2) else b
+            n = m
+            PARKED.setRelease(this, a)
+        }
+        a[n] = c
+        Context.PARKED_ON.setOpaque(c, this)
+        PARKED_COUNT.setRelease(this, n + 1)
+    }
+
+    /**
      * How many times the execution the thread is inside has changed - its context's innermost, or its
      * context - so the sampler can take [current] and that execution as one instant.
      *
@@ -436,6 +480,15 @@ internal class OpSlot(
         @JvmStatic
         val FRAME_COUNT: VarHandle =
             MethodHandles.lookup().findVarHandle(OpSlot::class.java, "frameCount", Int::class.javaPrimitiveType)
+
+        /** [parked] and [parkedCount], for the sampler's read. */
+        @JvmStatic
+        val PARKED: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parked", Array<Context?>::class.java)
+
+        @JvmStatic
+        val PARKED_COUNT: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parkedCount", Int::class.javaPrimitiveType)
 
         /** The count of execution changes. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic

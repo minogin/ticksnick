@@ -4,6 +4,7 @@ import java.lang.invoke.VarHandle
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.locks.LockSupport
+import kotlin.math.min
 
 /**
  * How many times the sampler reads a thread's fine label and coarse execution before it gives up on
@@ -374,6 +375,42 @@ internal class Sampler(
         if (!p.isClosed()) return false
         if (stillMounted < 0) stillMounted = if (s.executionOpaque() === ctx) 1 else 0
         return stillMounted == 1
+    }
+
+    /**
+     * The executions open on no thread, read from each thread's list of contexts it set down (see
+     * `OpSlot.park`): each counted in its path's executions at once, as the walk counts one a thread is
+     * inside - once a tick, under its parent once a tick - so `In flight` counts a request waiting for its
+     * reply. Only that: no thread is inside it, so no thread-time. A context on a thread again is left to
+     * the walk; one listed by two threads is counted by the one its `parkedOn` names, and the stamp keeps
+     * an execution to once a tick whichever way it was reached.
+     */
+    private fun countParked() {
+        val ceiling = Profiler.slotCeiling()
+        for (i in 0 until ceiling) {
+            val s = Profiler.slotAt(i) ?: continue
+            val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
+            if (n == 0) continue
+            val a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+            for (k in 0 until min(n, a.size)) {
+                val c = a[k] ?: continue
+                if (Context.PARKED_ON.getOpaque(c) !== s || Context.ON.getOpaque(c) != null) continue
+                val x = Context.INNERMOST.getOpaque(c) as Execution? ?: continue
+                if (x === c.bottom) continue
+                var p: Execution? = x
+                var d = 0
+                while (p != null && d < MAX_COARSE_DEPTH) {
+                    val node = p.path
+                    if (node != null && p.nodeStamp != ticks && !p.isClosed()) {
+                        p.nodeStamp = ticks
+                        node.instanceTicks++
+                        if (firstUnder(p.parent ?: ROOT, p.type)) node.coveredTicks++
+                    }
+                    p = p.parent
+                    d++
+                }
+            }
+        }
     }
 
     /** Types already credited while walking one parent chain. Reused; never escapes the tick loop. */
@@ -897,6 +934,7 @@ internal class Sampler(
                 pendingNode[k] = null
             }
             pending = 0
+            countParked()
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
             if (live > maxSlots) maxSlots = live

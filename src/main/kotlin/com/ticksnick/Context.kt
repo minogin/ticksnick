@@ -70,6 +70,9 @@ class Context @PublishedApi internal constructor(
      */
     @JvmField @field:JvmSynthetic internal var on: OpSlot? = null
 
+    /** The slot whose list of contexts set down holds it, or null; see [OpSlot.park]. */
+    @JvmField @field:JvmSynthetic internal var parkedOn: OpSlot? = null
+
     /** For a [COROUTINE] context, what names its coroutine in a failure; read only when one is written. */
     @JvmField @field:JvmSynthetic internal var strand: StrandName? = null
 
@@ -133,7 +136,17 @@ class Context @PublishedApi internal constructor(
         /** [innermost], for the thread it is on and for the sampler. */
         @JvmStatic
         val INNERMOST: VarHandle = MethodHandles.lookup().findVarHandle(Context::class.java, "innermost", Execution::class.java)
+
+        /** [parkedOn], for the slots that list it and the sampler. */
+        @JvmStatic
+        val PARKED_ON: VarHandle = MethodHandles.lookup().findVarHandle(Context::class.java, "parkedOn", OpSlot::class.java)
     }
+}
+
+/** Whether an execution of its own is open in this context: one it opened, above the one it borrowed. */
+internal fun Context.hasOpen(): Boolean {
+    val x = Context.INNERMOST.getOpaque(this) as Execution?
+    return x != null && x !== bottom
 }
 
 /** A context put on a thread, with what its mount saved, put back when it comes off. Made once per depth, reused. */
@@ -320,7 +333,10 @@ internal fun OpSlot.takeOff(c: Context, byMount: Boolean, suspending: Boolean = 
     flushCounts(executionOpaque())
     for (i in top downTo f) {
         val fi = frames[i]!!
-        fi.context!!.letGo(this)
+        val ci = fi.context!!
+        ci.letGo(this)
+        // Off every thread with an execution open: the sampler counts it from this thread's list.
+        if (ci.kind != WITHIN && ci.hasOpen()) park(ci)
         fi.context = null
     }
     val below = if (f == 0) own else frames[f - 1]!!.context!!

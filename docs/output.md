@@ -243,8 +243,9 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   `runBatch`, three `resolve` per `resolveRoot`, one `select` per `resolve`. Blank on a root op, which
   has no parent op.
 - **Mean** (Cost) - measured per execution.
-- **Parallel** (Parallelism) - how many of its executions ran at the same time under one execution of
-  the parent op: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
+- **Parallel** (Parallelism) - how many of its executions were open at the same time under one execution of
+  the parent op, on a thread or not - a request whose context is off every thread, waiting for a reply,
+  counts: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
   reads 1.0 too, since a tenth over one is noise. `?` where no sample caught the op open. Read it beside
   `Per parent`: `30,889` with `4.0` is 30,889 started, four at a time.
 - **Waiting** - of the samples inside the op, the share whose thread was parked, blocked or

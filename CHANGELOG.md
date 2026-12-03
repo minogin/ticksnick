@@ -17,6 +17,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **A warning for coroutines that are not followed:** a coarse label opened at the top of a kotlinx pool thread
   by a coroutine started without `Profiler.Coroutines` is named, with how many times, since it is not under
   the label that started the coroutine.
+- **An execution waiting on no thread counts in `Parallel`, and so in `Wall`.** A context taken off its thread
+  with a label open in it - a request waiting for its reply in non-blocking code, a coroutine suspended - is in
+  flight, and the sampler counts it. Before, only executions a thread was inside counted, so a row of requests
+  that mostly wait read a `Wall` many times the run.
 - **A failure names a strand more exactly:** a virtual thread without a name by its id, `virtual thread #57`;
   a coroutine by kotlinx's name in its debug mode, `coroutine#5 launched in 'resolve'`, and otherwise by a
   number given as the failure names it. A failure caused by a coroutine ends with `TickSnick follows

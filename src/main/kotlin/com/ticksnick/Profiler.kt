@@ -375,9 +375,14 @@ internal class OpSlot(
     internal fun recordSpan(ctx: Execution, nanos: Long): CoarsePath? {
         val node = nodeOf(ctx) ?: return null
         node.record(nanos)
-        // TickSnick's own object, this execution, made at its start, is not the user's bytes: taken out when
-        // it was made inside the session, as its bytes were then counted. 0 without `Allocated`.
-        if (ctx.startNanos >= Profiler.startedAt) node.allocated -= Profiler.executionBytes
+        ctx.flight?.let { node.coveredNanos += it.close(ctx.startNanos + nanos) }
+        // TickSnick's own objects, this execution and the Flight it may have made, made at its start, are
+        // not the user's bytes: taken out when made inside the session, as their bytes were then counted.
+        // 0 without `Allocated`.
+        if (ctx.startNanos >= Profiler.startedAt) {
+            node.allocated -= Profiler.executionBytes
+            if (ctx.madeFlight) node.allocated -= Profiler.flightBytes
+        }
         return node
     }
 
@@ -572,6 +577,10 @@ object Profiler {
     /** One coarse execution's bytes on this JVM, measured at [start], 0 without `Allocated`. See [OpSlot.recordSpan]. */
     @JvmField @field:JvmSynthetic
     internal var executionBytes = 0L
+
+    /** One [Flight]'s bytes on this JVM, measured at [start], 0 without `Allocated`. See [OpSlot.recordSpan]. */
+    @JvmField @field:JvmSynthetic
+    internal var flightBytes = 0L
 
     private var allocationsMissing = false
 
@@ -1484,6 +1493,7 @@ object Profiler {
         }
         allocationSession = if (allocations && allocationsAvailable) ++sessions else 0
         executionBytes = if (allocationSession != 0) AllocationClock.executionBytes() else 0L
+        flightBytes = if (allocationSession != 0) AllocationClock.flightBytes() else 0L
         allocationsMissing = allocations && !allocationsAvailable
         startedAt = System.nanoTime()
         gcAtStart = GcPauseClock.pauseNanos()
@@ -1579,7 +1589,7 @@ object Profiler {
             count = n.count, spanSumNanos = n.sumNanos,
             spanMinNanos = if (n.count == 0L) 0L else n.minNanos, spanMaxNanos = n.maxNanos,
             spans = n.spans, inclusiveHits = n.inclusiveHits, runningInclusiveHits = n.runningInclusiveHits,
-            instanceTicks = n.instanceTicks, coveredTicks = n.coveredTicks,
+            instanceTicks = n.instanceTicks, coveredTicks = n.coveredTicks, coveredNanos = n.coveredNanos,
             // Zeros rather than empty for a path never caught in its own time: empty means a run
             // saved without these, and such a path still has its calls to show.
             ownFine = n.ownFine ?: LongArray(MAX_OPERATIONS + 1), ownFineCovered = n.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1),

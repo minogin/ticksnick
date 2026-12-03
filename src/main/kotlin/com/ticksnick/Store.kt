@@ -217,6 +217,7 @@ internal object RunStore {
             line(k + "pausedNanos", n.pausedNanos)
             line(k + "instanceTicks", n.instanceTicks)
             line(k + "coveredTicks", n.coveredTicks)
+            if (n.coveredNanos != 0L) line(k + "coveredNanos", n.coveredNanos)
             if (n.ownFine.isNotEmpty()) sparse(k + "ownFine", n.ownFine)
             if (n.ownFineCovered.isNotEmpty()) sparse(k + "ownFineCovered", n.ownFineCovered)
             if (n.calls.isNotEmpty()) sparse(k + "calls", n.calls)
@@ -358,6 +359,8 @@ internal object RunStore {
                 // Optional: a file without them reads as never sampled - every row at a parallelism
                 // of 1, so its Wall is its Total.
                 instanceTicks = m[k + "instanceTicks"]?.toLong() ?: 0L, coveredTicks = m[k + "coveredTicks"]?.toLong() ?: 0L,
+                // Optional: a file without it reads In flight from the samples.
+                coveredNanos = m[k + "coveredNanos"]?.toLong() ?: 0L,
                 // Optional: without them a node has no own fine rows (see Run.ownRowsOf).
                 ownFine = if (k + "ownFine" in m) sparse(k + "ownFine", MAX_OPERATIONS + 1) else LongArray(0),
                 ownFineCovered = if (k + "ownFineCovered" in m) sparse(k + "ownFineCovered", MAX_OPERATIONS + 1) else LongArray(0),

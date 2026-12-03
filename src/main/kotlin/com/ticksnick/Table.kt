@@ -65,8 +65,8 @@ internal enum class Form(val percentage: Boolean = false) {
  * interval over them, written by [sureness]: a count too, which runs may differ in as in any figure, and `Max`,
  * the mean of the runs' largest - the largest of all runs would grow with how many there are.
  *
- * @param absent what a figure no run could give prints: [UNKNOWN], as `Parallel` where no sample caught the op
- * open; or blank where that is nothing - `Per parent` on a root op, which has no parent op; `Long calls` within
+ * @param absent what a figure no run could give prints: [UNKNOWN], as `In flight` where no execution closed and
+ * no sample caught one open; or blank where that is nothing - `Per parent` on a root op, which has no parent op; `Long calls` within
  * the noise. A row the column does not apply to has no figure at all, and prints blank.
  * @param zeroIsAbsent a 0 is nothing there, and prints blank: `Paused` 0, `Waiting` where nothing waited.
  * @param measures the group its measure belongs to, by use: the band over the heads names it, a table keeps a
@@ -82,7 +82,7 @@ internal class Column(
 
 internal val EXECUTIONS = Column("Executions", Form.COUNT, measures = MeasureGroup.WORK)
 internal val PER_PARENT = Column("Per parent", Form.PER_PARENT, absent = "", measures = MeasureGroup.WORK)
-internal val PARALLEL = Column("Parallel", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
+internal val IN_FLIGHT = Column("In flight", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
 internal val WALL = Column("Wall", Form.TIME, measures = MeasureGroup.TIME)
 internal val PARENT_SHARE = Column("% parent", Form.PARENT_SHARE, measures = MeasureGroup.SHARE)
 internal val PAUSED = Column("Paused", Form.TIME, zeroIsAbsent = true, measures = MeasureGroup.MEMORY)
@@ -100,7 +100,7 @@ internal val MAX = Column("Max", Form.TIME, measures = MeasureGroup.LATENCY)
  * then the lenses Parallelism, Waiting, Memory, Latency.
  */
 internal val WALL_COLUMNS = listOf(
-    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, PARALLEL, WALL_WAITING, PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION,
+    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, IN_FLIGHT, WALL_WAITING, PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION,
     P50, P90, P99, MAX,
 )
 
@@ -210,7 +210,7 @@ private fun Estimate.agreed(): Boolean = values.distinct().size == 1
  * **What a cell shows: a figure, [UNKNOWN] or nothing**, the one rule for every table of every report and diff.
  * No figure on the row: the column does not apply to it, blank. A figure no run could give: [Column.absent]. A
  * measured 0 in a column where it is nothing, `Paused` 0: blank. Every other figure prints, the usual one too:
- * `Per parent` 1, `Parallel` 1.0.
+ * `Per parent` 1, `In flight` 1.0.
  */
 internal fun figureText(c: Column, f: Estimate?): String {
     if (f == null) return ""
@@ -383,7 +383,7 @@ private class Layout(
 ) {
     /**
      * The name column, then each column as wide as its widest cell or heading. A group narrower than its name in the band
-     * widens its first column to fit it: `Parallelism` over the one `Parallel`.
+     * widens its first column to fit it: `Parallelism` over the one `In flight`.
      */
     private val widths: IntArray = (intArrayOf(maxOf(heading.length, minName, names.maxOfOrNull { it.length } ?: 0)) +
             columns.map { fit[it] ?: it.name.length }.toIntArray()).also { w ->

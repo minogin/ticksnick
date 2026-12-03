@@ -403,7 +403,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             mapOf(
                 EXECUTIONS to overAll { _, n -> n.count.toDouble() },
                 PER_PARENT to overAll { i, n -> parents[i]?.takeIf { it.count > 0 }?.let { n.count.toDouble() / it.count } ?: Double.NaN },
-                PARALLEL to overAll { _, n -> parallelFigure(n.parallel) },
+                IN_FLIGHT to overAll { _, n -> n.inFlight },
                 WALL to wall(m),
                 PARENT_SHARE to estimateOf(m) { i, n ->
                     val parent = parents[i]
@@ -454,7 +454,6 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                         calls.takeIf { it.size == nodes.size }.orEmpty().filter { m.nodes[it.first]!!.count > 0 }
                             .map { (i, c) -> c.toDouble() / m.nodes[i]!!.count }
                     ),
-                    PARALLEL to Estimate(nodes.mapNotNull { of[it]?.parallel }.map(::parallelFigure).filter { !it.isNaN() }),
                     WALL to anyOver0(ofTimed.map { of[it]?.wallNanos ?: 0.0 }),
                     PARENT_SHARE to anyOver0(ofTimed.map { i -> of[i]?.share?.takeIf { !it.isNaN() }?.times(100) ?: 0.0 }),
                     // A run where the label was called and never sampled counts at 0, as in Wall; never
@@ -697,7 +696,6 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         )
         if (!wallTable.splitLeaves && anyOwn) add(
             "  A row marked $SPLIT_MARK shows a fine op in its parent op's own time, outside the parent op's coarse child ops. " +
-                    (if (view.shows(Lens.PARALLELISM, lenses)) "Its Parallel is how many threads ran it at once in one execution of the parent op. " else "") +
                     "A fine op with child ops shows only its own time"
         )
         if (all.any { it.own && (it.figures[EXECUTIONS]?.n ?: 0) != 0 }) add(

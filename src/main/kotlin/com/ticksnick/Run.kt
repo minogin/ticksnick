@@ -11,9 +11,9 @@ import kotlin.math.sqrt
 internal const val SPLIT_MARK = "-"
 
 /**
- * Executions at once - or, on a row in a coarse op's own time, threads at once in one execution - under
- * which a row reads 1.0, in `Parallel` and in what Wall is divided by. Sampled figures, so a tenth over
- * one is noise rather than work running side by side. See [parallelFigure].
+ * Executions at once as the samples give them - in a run saved without the timed cover - or, on a row in
+ * a coarse op's own time, threads at once in one execution, under which a row reads 1.0. Sampled figures,
+ * so a tenth over one is noise rather than work running side by side. See [parallelFigure].
  */
 internal const val PARALLEL_NOISE = 1.1
 
@@ -182,7 +182,7 @@ internal fun perParentText(perParent: Double): String = when {
 }
 
 /**
- * **A sampled parallelism as `Parallel` prints it, and as a coarse row's Wall is divided by it**, the one
+ * **A sampled parallelism as the report prints it, and as a coarse row's Wall is divided by it**, the one
  * rule for both: 1.0 under [PARALLEL_NOISE], so a row that ran one at a time reads 1.0 and never 1.05;
  * NaN where it is not known, a path no sample caught open.
  */
@@ -718,6 +718,11 @@ internal class CoarseNode internal constructor(
     /** Ticks with a parent execution holding at least one execution on this path open, one per parent per tick. */
     val coveredTicks: Long = 0,
     /**
+     * Time with at least one execution on this path open under the same parent execution, timed; 0 in a
+     * run saved without it. See [inFlight].
+     */
+    val coveredNanos: Long = 0,
+    /**
      * This path's own time by fine label, last entry no label: samples whose innermost execution was
      * one here, and of those, one per execution per tick. Empty in a run saved without
      * them, which draws a leaf's fine rows from [fine] instead. See [Run.ownRowsOf].
@@ -746,6 +751,21 @@ internal class CoarseNode internal constructor(
      * ran at a time at all. Sampled; NaN for a path never caught open.
      */
     val parallel: Double get() = if (coveredTicks == 0L) Double.NaN else instanceTicks.toDouble() / coveredTicks
+
+    /**
+     * **How many executions on this path were in flight at once under the same parent execution:** their
+     * summed durations over the time at least one of them was open. Timed, so it counts an execution
+     * wherever it was - on a thread, queued, or waiting on no thread. 10 requests of 100 ms each, open
+     * together for 140 ms, read 7.1, however few threads ran them; executions one after another read
+     * exactly 1.0. Per parent execution, as [parallel]: a root's parent is the run.
+     *
+     * The sampled [parallel], by [parallelFigure], in a run saved without the time, or where no cover was
+     * credited yet; NaN with no execution closed.
+     */
+    val inFlight: Double get() = when {
+        coveredNanos > 0 -> spanSumNanos.toDouble() / coveredNanos
+        else -> parallelFigure(parallel)
+    }
 
     /** As [CoarseStat.percentileNanos]. */
     fun percentileNanos(p: Double): Double = spanPercentile(spans, count, spanMinNanos, spanMaxNanos, p)
@@ -1243,8 +1263,8 @@ class Run internal constructor(
         return ceiling.isFinite() && c.working.isFinite() && c.working > ceiling * WORKING_CEILING_SLACK
     }
 
-    /** What a row's executions are divided by: its parallelism by [parallelFigure], or 1 where that is unknown. */
-    internal fun factorOf(n: CoarseNode): Double = parallelFigure(n.parallel).let { if (it.isNaN()) 1.0 else it }
+    /** What a row's executions are divided by: its [CoarseNode.inFlight], or 1 where that is unknown. */
+    internal fun factorOf(n: CoarseNode): Double = n.inFlight.let { if (it.isNaN()) 1.0 else it }
 
     /**
      * **Each row's wall time: the part of its root's wall time the row accounts for.** Its measured

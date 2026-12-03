@@ -169,6 +169,17 @@ internal object AllocationClock {
         if (before < 0 || after < 0 || keep.isEmpty()) return 0
         return Math.round((after - before).toDouble() / EXECUTION_PROBES / 8) * 8
     }
+
+    /** As [executionBytes], for the [Flight] the first execution of an op under a parent execution makes. */
+    fun flightBytes(): Long {
+        if (!available) return 0
+        val keep = arrayOfNulls<Flight>(EXECUTION_PROBES)
+        val before = currentBytes()
+        for (i in keep.indices) keep[i] = Flight(0, 0L, null)
+        val after = currentBytes()
+        if (before < 0 || after < 0 || keep.isEmpty()) return 0
+        return Math.round((after - before).toDouble() / EXECUTION_PROBES / 8) * 8
+    }
 }
 
 /**

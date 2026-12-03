@@ -52,7 +52,7 @@ class BriefViewTest {
         assertEquals(2, heads.size, lines.joinToString("\n"))
         val (wall, own) = heads
         for (name in listOf("Executions", "Per parent", "Wall v", "% parent", "Mean")) assertTrue(name in wall, wall)
-        for (name in listOf("Parallel", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
+        for (name in listOf("In flight", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
         for (name in listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call")) assertTrue(name in own, own)
         for (name in listOf("Waiting", "Long calls", "Longest", "Wall-time", "Concurrency", "Workers", "Pool")) assertFalse(name in own, own)
         fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
@@ -76,7 +76,7 @@ class BriefViewTest {
             fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
             val (wall, own) = lines.filter { it.startsWith("Op ") }
             for (name in listOf("p50", "p90", "p99", "Max")) assertTrue(name in wall, wall)
-            for (name in listOf("Parallel", "Paused", "Waiting")) assertFalse(name in wall, wall)
+            for (name in listOf("In flight", "Paused", "Waiting")) assertFalse(name in wall, wall)
             for (name in listOf("Long calls", "Long time", "Longest")) assertTrue(name in own, own)
             assertEquals("Lenses not shown: Parallelism, Waiting, Memory - open one with --lens; $full", after("NESTED WALL TIME"))
             assertEquals("Lenses not shown: Parallelism, Waiting - open one with --lens; $full", after("OWN THREAD-TIME"))
@@ -196,7 +196,7 @@ class BriefViewTest {
         for (view in View.entries) {
             val full = view == View.FULL
             val wallHeads = listOf("Wall v", "% parent", "Executions", "Per parent", "Mean") +
-                    if (full) listOf("Parallel", "Waiting", "Paused", "p50", "p90", "p99", "Max") else emptyList()
+                    if (full) listOf("In flight", "Waiting", "Paused", "p50", "p90", "p99", "Max") else emptyList()
             val ownHeads = listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call") +
                     if (full) listOf("Wall-time", "Concurrency", "Workers", "Pool", "Waiting", "Long calls", "Long time", "Longest") else emptyList()
             val wallBand = basis + if (full) listOf("Parallelism", "Waiting", "Memory", "Latency") else emptyList()

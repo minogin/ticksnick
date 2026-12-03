@@ -118,10 +118,52 @@ class Execution @PublishedApi internal constructor(
     @JvmField @field:JvmSynthetic
     internal var closed: Boolean = false
 
+    /**
+     * The executions of this op open under the same parent execution, this one among them from its open
+     * to its close: what `In flight` is timed from. Null for an execution made outside the hook. See [Flight].
+     */
+    @JvmField @field:JvmSynthetic
+    internal val flight: Flight?
+
+    /** Whether opening this execution made [flight]: its bytes are TickSnick's then, not the user's. */
+    @JvmField @field:JvmSynthetic
+    internal val madeFlight: Boolean
+
+    /** The [Flight]s of this execution's child executions, one per child op, the newest first. */
+    @JvmField @field:JvmSynthetic
+    internal var flights: Flight? = null
+
+    init {
+        // Found under the parent, or made and put first; a thread that loses the race to put its own
+        // first looks again, and finds the one that won.
+        var f: Flight? = null
+        var made = false
+        if (path != null) while (true) {
+            val head = Flight.headOf(parent, type)
+            f = Flight.find(head, type)
+            if (f != null) {
+                f.open(startNanos)
+                break
+            }
+            val mine = Flight(type, startNanos, head)
+            if (Flight.push(parent, type, head, mine)) {
+                f = mine
+                made = true
+                break
+            }
+        }
+        flight = f
+        madeFlight = made
+    }
+
     internal companion object {
         @JvmStatic
         val CLOSED: VarHandle = MethodHandles.lookup()
             .findVarHandle(Execution::class.java, "closed", Boolean::class.javaPrimitiveType)
+
+        @JvmStatic
+        val FLIGHTS: VarHandle = MethodHandles.lookup()
+            .findVarHandle(Execution::class.java, "flights", Flight::class.java)
     }
 }
 
@@ -136,6 +178,82 @@ internal fun Execution.markClosed() = Execution.CLOSED.setOpaque(this, true)
 
 /** Whether the owner has closed this execution. Read by the sampler, once per occupied execution. */
 internal fun Execution.isClosed(): Boolean = Execution.CLOSED.getOpaque(this) as Boolean
+
+/**
+ * **The executions of one op open under one parent execution, and the time at least one of them was
+ * open:** what `In flight` is timed from, their summed durations over that time. One per parent
+ * execution and child op, made by the first child to open; for a root op, whose parent is the run, one
+ * per op.
+ *
+ * Timed, not sampled, so an execution counts wherever it is: running on a thread, queued for a pool, or
+ * waiting for a reply on no thread at all, which a sampler reading threads cannot see.
+ *
+ * The time is credited at every close, from the open or close before it, to the node the closing thread
+ * records the span in. So a cover still going on when the report is taken misses only the time since
+ * the last close, and a session started in the middle of one gets its own part.
+ *
+ * Every thread opening or closing an execution under the parent goes through it, so [count] and [mark]
+ * are kept under a spin lock a few instructions long.
+ */
+internal class Flight(
+    /** The child op. */
+    @JvmField val type: Int,
+    start: Long,
+    /** The parent's next [Flight], made before this one; never changed. */
+    @JvmField val next: Flight?,
+) {
+    @JvmField var lock: Int = 0
+
+    /** Executions open, the one that made it among them. Under [lock]. */
+    @JvmField var count: Int = 1
+
+    /** `nanoTime` up to which the time with one open is credited. Under [lock]. */
+    @JvmField var mark: Long = start
+
+    /** One more open, at [now]; the first after none starts the cover there. */
+    fun open(now: Long) {
+        acquire()
+        if (count++ == 0 && now > mark) mark = now
+        release()
+    }
+
+    /** One fewer open, at [end]: the time since the last open or close, credited to the closing one. */
+    fun close(end: Long): Long {
+        acquire()
+        val credit = if (end > mark) end - mark else 0L
+        if (end > mark) mark = end
+        count--
+        release()
+        return credit
+    }
+
+    private fun acquire() {
+        while (!LOCK.compareAndSet(this, 0, 1)) Thread.onSpinWait()
+    }
+
+    private fun release() = LOCK.setRelease(this, 0)
+
+    internal companion object {
+        @JvmStatic
+        val LOCK: VarHandle = MethodHandles.lookup().findVarHandle(Flight::class.java, "lock", Int::class.javaPrimitiveType)
+
+        /** A root op's: its parent is the run. */
+        private val roots = java.util.concurrent.atomic.AtomicReferenceArray<Flight?>(MAX_COARSE_TYPES)
+
+        fun headOf(parent: Execution?, type: Int): Flight? =
+            if (parent == null) roots.get(type) else Execution.FLIGHTS.getVolatile(parent) as Flight?
+
+        fun find(head: Flight?, type: Int): Flight? {
+            var f = head
+            while (f != null && f.type != type) f = f.next
+            return f
+        }
+
+        /** Puts [mine] first, if [head] still is. */
+        fun push(parent: Execution?, type: Int, head: Flight?, mine: Flight): Boolean =
+            if (parent == null) roots.compareAndSet(type, head, mine) else Execution.FLIGHTS.compareAndSet(parent, head, mine)
+    }
+}
 
 /**
  * A log-bucket histogram of span durations: fixed memory, any percentile to a known precision.
@@ -382,6 +500,11 @@ internal class CoarsePath(
     @JvmField var minNanos: Long = Long.MAX_VALUE
     @JvmField var maxNanos: Long = 0
     @JvmField val spans = Spans()
+    /**
+     * Time with at least one execution on this path open under the same parent execution, as the closing
+     * threads credited it here: what the summed durations are divided by for `In flight`. See [Flight].
+     */
+    @JvmField var coveredNanos: Long = 0
 
     // The sampled half: written by the sampling thread.
     @JvmField var inclusiveHits: Long = 0
@@ -486,6 +609,7 @@ internal class CoarsePath(
         inclusiveHits += o.inclusiveHits
         runningInclusiveHits += o.runningInclusiveHits
         instanceTicks += o.instanceTicks
+        coveredNanos += o.coveredNanos
         coveredTicks += o.coveredTicks
         pausedNanos += o.pausedNanos
         val of = o.fine
@@ -529,6 +653,7 @@ internal class CoarsePath(
         inclusiveHits = 0
         runningInclusiveHits = 0
         instanceTicks = 0
+        coveredNanos = 0
         coveredTicks = 0
         fine?.fill(0L)
         ownFine?.fill(0L)

@@ -733,8 +733,8 @@ class CoarseTest {
         val head = lines.first { it.startsWith("Op ") }
         assertTrue("Per execution" in head, head)
         val row = lines.first { it.trimStart().startsWith("- fine") }
-        val end = head.indexOf("Parallel") + "Parallel".length
-        assertTrue(row[end - 1] == '?' && row.drop(end).all { it == ' ' || it == '|' }, "out of line: $row")
+        val end = head.indexOf("Mean") + "Mean".length
+        assertTrue(row[end - 1] != ' ' && row.drop(end).all { it == ' ' || it == '|' }, "out of line: $row")
     }
 
     // --- the name column -------------------------------------------------------------
@@ -852,8 +852,8 @@ class CoarseTest {
         assertTrue(iRun in 0 until iBatch && iBatch < iQuery, "the tree is not drawn in order: $text")
         assertEquals(1, lines.count { it.trim().startsWith("query ") }, "an operation is printed more than once: $text")
         val fineRow = lines[iQuery + 1].split(Regex(" +")).filter { it.isNotEmpty() && it != "|" }
-        // A split row's calls, time per call and parallelism were not saved: unknown, not blank.
-        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
+        // A split row's calls and time per call were not saved: unknown, not blank. In flight does not apply to it.
+        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
         assertTrue(text.contains("Rows marked - split their parent op's time by the innermost fine op"), "the split rows have no key: $text")
         assertFalse(lines[iQuery].trim().startsWith("fine "), "the fine row is not under its leaf")
         assertTrue(lines[iBatch + 1].trim().startsWith("query "), "a parent repeats its children's breakdown: ${lines[iBatch + 1]}")
@@ -887,7 +887,7 @@ class CoarseTest {
     }
 
     /**
-     * A blank cell holds nothing: a column that does not apply to the row, or a zero. `Parallel` prints what Wall is
+     * A blank cell holds nothing: a column that does not apply to the row, or a zero. `In flight` prints what Wall is
      * divided by - 2.5 for a fork, 1.0 for executions one at a time, a sampled 1.05 included - and is `?` where no
      * sample caught the op open: unknown, not nothing. `Paused` 0 is blank; a pause prints.
      */
@@ -913,10 +913,10 @@ class CoarseTest {
             val line = lines.dropWhile { it != header }.first { it.trimStart().startsWith("$row ") }
             return line.padEnd(end).substring(0, end).substringAfterLast(' ')
         }
-        assertEquals("1.0", cell("run", "Parallel"), "a root run one at a time")
-        assertEquals("2.5", cell("fork", "Parallel"))
-        assertEquals("1.0", cell("serial", "Parallel"), "what Wall divided by, not the sampled 1.05")
-        assertEquals("?", cell("unseen", "Parallel"), "never caught open: unknown")
+        assertEquals("1.0", cell("run", "In flight"), "a root run one at a time")
+        assertEquals("2.5", cell("fork", "In flight"))
+        assertEquals("1.0", cell("serial", "In flight"), "what Wall divided by, not the sampled 1.05")
+        assertEquals("?", cell("unseen", "In flight"), "never caught open: unknown")
         assertEquals("", cell("run", "Per parent"), "a root has no parent op")
         assertEquals("3", cell("fork", "Per parent"))
         assertEquals("1", cell("serial", "Per parent"))
@@ -924,7 +924,7 @@ class CoarseTest {
         assertEquals("", cell("serial", "Paused"), "no pause is nothing")
     }
 
-    /** A diff prints each side's figure as a report does: a `Per parent` of 1 and a `Parallel` of 1.0 on both sides, `=` between. */
+    /** A diff prints each side's figure as a report does: a `Per parent` of 1 and an `In flight` of 1.0 on both sides, `=` between. */
     @Test
     fun `a diff shows both sides' usual figures`() {
         fun side(stepNanos: Long): Run {
@@ -940,7 +940,7 @@ class CoarseTest {
             return diffRow(text, "step").map { it.padEnd(end).substring(0, end).substringAfterLast(' ') }
         }
         assertEquals(listOf("1", "1", "="), cells("Per parent"), text)
-        assertEquals(listOf("1.0", "1.0", "="), cells("Parallel"), text)
+        assertEquals(listOf("1.0", "1.0", "="), cells("In flight"), text)
     }
 
     /** An operation under two callers is a row under each and, once, the figure over both. */

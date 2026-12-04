@@ -414,6 +414,12 @@ internal class Sampler(
     private var netEntry = 0
 
     /**
+     * Contexts the net found the tables wrong for, looked at again on the next tick, after the logs: a line
+     * written a moment before the net read the context is read by then, and only one still wrong is a miss.
+     */
+    private val suspects = ArrayList<Context>()
+
+    /**
      * Brings the tables up to date before the walk: on the first tick, every log taken from where it
      * stands and every listed context read, for what waited before the session began; then the lines
      * written since the last tick, the last ones of threads gone, and the safety net.
@@ -442,6 +448,8 @@ internal class Sampler(
         val ceiling = Profiler.slotCeiling()
         for (i in 0 until ceiling) readLog(Profiler.slotAt(i) ?: continue)
         while (true) readLog(Profiler.retiredLogs.poll() ?: break)
+        for (i in suspects.indices) if (reconcile(suspects[i])) netFixes++
+        suspects.clear()
         net()
         offNanos += System.nanoTime() - t0
     }
@@ -464,9 +472,9 @@ internal class Sampler(
     }
 
     /**
-     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists, each brought up to date.
-     * One the tables had wrong is a line missed, counted in [netFixes] - or, rarely, one whose line is
-     * written but not read yet.
+     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists. One the tables have wrong
+     * is a suspect, brought up to date on the next tick after the logs; still wrong then, it is a line
+     * missed, counted in [netFixes].
      */
     private fun net() {
         var budget = NET_PER_TICK
@@ -497,7 +505,7 @@ internal class Sampler(
                 budget--
                 if (c == null || Context.PARKED_ON.getOpaque(c) !== s) continue
                 netReads++
-                if (reconcile(c)) netFixes++
+                if (waitingIn(c) !== counted(c)) suspects.add(c)
             }
         }
     }
@@ -508,12 +516,8 @@ internal class Sampler(
      * twice, late, or after a later one does no harm. True if the tables were wrong.
      */
     private fun reconcile(c: Context): Boolean {
-        var now: Execution? = null
-        if (Context.ON.getOpaque(c) == null) {
-            val x = Context.INNERMOST.getOpaque(c) as Execution?
-            if (x != null && x !== c.bottom && !x.isClosed()) now = x
-        }
-        val old = if (c.countedBy === this) c.countedTop else null
+        val now = waitingIn(c)
+        val old = counted(c)
         if (now === old) return false
         if (old != null) offChain(old, c.bottom, -1)
         if (now != null) offChain(now, c.bottom, 1)
@@ -521,6 +525,16 @@ internal class Sampler(
         c.countedBy = if (now == null) null else this
         return true
     }
+
+    /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
+    private fun waitingIn(c: Context): Execution? {
+        if (Context.ON.getOpaque(c) != null) return null
+        val x = Context.INNERMOST.getOpaque(c) as Execution? ?: return null
+        return if (x !== c.bottom && !x.isClosed()) x else null
+    }
+
+    /** The innermost execution the tables count open in [c], null for none. */
+    private fun counted(c: Context): Execution? = if (c.countedBy === this) c.countedTop else null
 
     /**
      * Adds [delta], 1 or -1, to the tables for every execution of one context from [top] down to [bottom],

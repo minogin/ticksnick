@@ -448,7 +448,10 @@ internal class Sampler(
         val ceiling = Profiler.slotCeiling()
         for (i in 0 until ceiling) readLog(Profiler.slotAt(i) ?: continue)
         while (true) readLog(Profiler.retiredLogs.poll() ?: break)
-        for (i in suspects.indices) if (reconcile(suspects[i])) netFixes++
+        for (i in suspects.indices) {
+            val c = suspects[i]
+            if (Context.ON.getOpaque(c) == null && reconcile(c)) netFixes++
+        }
         suspects.clear()
         net()
         offNanos += System.nanoTime() - t0
@@ -472,9 +475,10 @@ internal class Sampler(
     }
 
     /**
-     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists. One the tables have wrong
-     * is a suspect, brought up to date on the next tick after the logs; still wrong then, it is a line
-     * missed, counted in [netFixes].
+     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists. One waiting that the tables
+     * have wrong is a suspect, brought up to date on the next tick after the logs; still waiting and wrong
+     * then, it is a line missed, counted in [netFixes]. One on a thread is not looked at: what the tables
+     * count in it stays theirs while it is on, the walk leaving it to them.
      */
     private fun net() {
         var budget = NET_PER_TICK
@@ -505,7 +509,8 @@ internal class Sampler(
                 budget--
                 if (c == null || Context.PARKED_ON.getOpaque(c) !== s) continue
                 netReads++
-                if (waitingIn(c) !== counted(c)) suspects.add(c)
+                // On a thread, what the tables count in it is theirs until a close or its take-off: not wrong.
+                if (Context.ON.getOpaque(c) == null && waitingIn(c) !== counted(c)) suspects.add(c)
             }
         }
     }

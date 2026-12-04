@@ -136,6 +136,40 @@ class OffThreadTest {
         assertNear(1.5, nodeOf(p, STATEMENT).parallel, 0.15, "statements at a time in one request")
     }
 
+    /**
+     * As the one before, but the list holding the statements is copied while they are on the other threads,
+     * by many more contexts set down on it: a statement on a thread stays listed, so its close is still
+     * logged, and 1.5 at a time again.
+     */
+    @Test
+    fun `a statement closed on a thread after its list was copied stops counting`() {
+        Profiler.start()
+        val ws = (1..8).map { open(2) }
+        Thread.sleep(200)
+        val on = java.util.concurrent.CountDownLatch(ws.size)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val ts = ws.map { w ->
+            thread {
+                using(w.statements[0]) {
+                    on.countDown()
+                    go.await()
+                    Profiler.exit(statement)
+                    Thread.sleep(200)
+                }
+                w.statements[0].end()
+            }
+        }
+        on.await()
+        // Set down here and answered at once: they fill this thread's list, which is copied many times over.
+        repeat(200) { close(open(1)) }
+        go.countDown()
+        ts.forEach { it.join() }
+        ws.forEach { close(it, it.statements.drop(1)) }
+        val p = Profiler.stop()
+
+        assertNear(1.5, nodeOf(p, STATEMENT).parallel, 0.15, "statements at a time in one request")
+    }
+
     /** Requests waiting across two sessions: counted in each, the first's tables leaving nothing in the second. */
     @Test
     fun `requests waiting across two sessions count in both`() {

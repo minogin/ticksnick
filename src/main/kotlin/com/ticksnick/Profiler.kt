@@ -16,7 +16,7 @@ internal const val COROUTINE_WORKER = "kotlinx.coroutines.scheduling.CoroutineSc
 /** Room a thread's list of contexts set down off it starts with; see [OpSlot.park]. */
 internal const val PARKED_ROOM = 64
 
-/** Lines a thread's log of contexts that left it or came onto it starts with, a power of two; see [OpSlot.note]. */
+/** Lines a thread's log of contexts that changed starts with, a power of two; see [OpSlot.note]. */
 internal const val LOG_ROOM = 1024
 
 /**
@@ -324,8 +324,12 @@ internal class OpSlot(
     /**
      * Lists [c], just taken off this thread with an execution open in it, for the sampler: once, while
      * it is listed here - its `parkedOn` says where it is listed. A full list is copied without the
-     * contexts that are done here: those with nothing open, on a thread again, or listed by another
-     * thread since. Copied and not compacted in place, so the sampler reading the old one reads it whole.
+     * contexts that are done here: those off every thread with nothing open, or listed by another thread
+     * since. Copied and not compacted in place, so the sampler reading the old one reads it whole.
+     *
+     * One on a thread stays, whatever it has open: a close there writes a line only while the context is
+     * listed ([closedIn]), and the sampler may still count what it closes. Read open first, then on: one
+     * seen closed and off has taken its last close off a thread, and read its listing there before.
      */
     internal fun park(c: Context) {
         if (Context.PARKED_ON.getOpaque(c) === this) return
@@ -336,7 +340,7 @@ internal class OpSlot(
             var m = 0
             for (e in a) {
                 if (e == null) continue
-                if (Context.PARKED_ON.getOpaque(e) === this && Context.ON.getOpaque(e) == null && e.hasOpen()) b[m++] = e
+                if (Context.PARKED_ON.getOpaque(e) === this && (e.hasOpen() || Context.ON.getOpaque(e) != null)) b[m++] = e
                 else Context.PARKED_ON.compareAndSet(e, this, null)
             }
             a = if (m > a.size / 2) b.copyOf(a.size * 2) else b
@@ -349,7 +353,7 @@ internal class OpSlot(
     }
 
     /**
-     * The contexts that left this thread with something open, or came onto it after waiting, in order:
+     * The contexts that left this thread with something open, or closed something on it after waiting, in order:
      * line `q` at `q % log.size`, [logWritten] lines so far, the sampler past [logRead] of them. A line
      * says only that a context changed; the sampler reads the context itself to see how, so a line read
      * twice or late does no harm. Written by this thread, read by the sampler; [logRead] the other way.
@@ -370,7 +374,16 @@ internal class OpSlot(
     var logReadSeen: Long = 0
 
     /**
-     * Writes a line to [log] for [c], which left this thread with something open in it or came onto it
+     * Writes a line for [c], this thread's context, after this thread closed executions in it: the
+     * sampler may count them still, from before [c] came on here, if [c] waited listed. Every close on a
+     * thread calls it. A context on a thread stays listed ([park]), so a close never misses its line.
+     */
+    internal fun closedIn(c: Context) {
+        if (Context.PARKED_ON.getOpaque(c) != null) note(c)
+    }
+
+    /**
+     * Writes a line to [log] for [c], which left this thread with something open in it or closed something
      * after waiting, while a session runs. A log the sampler is behind on is copied into one twice the
      * size, the unread lines to their places: nothing is dropped, and the old one, never written again,
      * still holds every line the sampler may be reading from it.
@@ -481,6 +494,7 @@ internal class OpSlot(
      */
     @PublishedApi
     internal fun recordSpan(ctx: Execution, nanos: Long): CoarsePath? {
+        closedIn(context)
         val node = nodeOf(ctx) ?: return null
         node.record(nanos)
         // TickSnick's own object, this execution, made at its start, is not the user's bytes: taken out when
@@ -1419,6 +1433,7 @@ object Profiler {
         if (e !== top) {
             s.flushCounts(top)
             s.setExecutionOpaque(e)
+            s.closedIn(c)
         }
         if (s.depth > base) {
             s.setOpaque(s.stack[base])

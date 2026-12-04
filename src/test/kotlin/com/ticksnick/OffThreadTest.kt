@@ -138,8 +138,8 @@ class OffThreadTest {
 
     /**
      * As the one before, but the list holding the statements is copied while they are on the other threads,
-     * by many more contexts set down on it: a statement on a thread stays listed, so its close is still
-     * logged, and 1.5 at a time again.
+     * by many more contexts set down on it, which drops them from it: still 1.5 at a time, the tables having
+     * let them go when they came onto those threads.
      */
     @Test
     fun `a statement closed on a thread after its list was copied stops counting`() {

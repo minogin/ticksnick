@@ -119,12 +119,10 @@ class Context @PublishedApi internal constructor(
         val slot = Profiler.slot()
         if (slot.context === this) slot.unwindTo(bottom)
         else {
-            // Read before the closes: a list drops a context off every thread once nothing is open in it.
-            val listed = parkedOn != null
             markAllClosed(innermost, bottom)
             innermost = bottom
             // Closed on no thread: the sampler counts it open until it reads this.
-            if (listed) slot.note(this)
+            if (parkedOn != null) slot.note(this)
         }
     }
 
@@ -269,8 +267,8 @@ internal fun OpSlot.mount(c: Context, byMount: Boolean = false): Boolean {
     }
     pushFrame(c, byMount, fine)
     setContextOpaque(c)
-    // No line back from waiting: what the sampler counts in [c] stays right while [c] is on, since its walk
-    // leaves those executions to the tables; a close here, or the take-off, writes the line that changes them.
+    // Back from waiting: the sampler counts it on no thread until it reads this, then leaves it to the walk.
+    if (Context.PARKED_ON.getOpaque(c) != null) note(c)
     return true
 }
 
@@ -434,7 +432,6 @@ internal fun OpSlot.unwindTo(bottom: Execution?) {
     markAllClosed(executionOpaque(), bottom)
     flushCounts(executionOpaque())
     setExecutionOpaque(bottom)
-    closedIn(context)
 }
 
 /** Marks the executions from [top] down to [bottom], exclusive, closed. */

@@ -62,6 +62,12 @@ private const val FINE_KEY = MAX_COARSE_TYPES
 private val ROOT = Any()
 
 /**
+ * Entries of the threads' lists of waiting contexts the safety net reads each tick, to find any its
+ * tables count wrong: a fixed cost a tick, so a round of the lists takes longer the more wait.
+ */
+private const val NET_PER_TICK = 64
+
+/**
  * The sampling thread. Wakes on a fixed step, reads every slot, increments the counter for
  * whatever id it found. Reads other threads' slots with opaque reads and no further
  * synchronisation, deliberately: a sample is one instant's reading and needs no ordering with
@@ -377,39 +383,256 @@ internal class Sampler(
         return stillMounted == 1
     }
 
+    // What waits on no thread: a request waiting for its reply, a coroutine suspended. Counted from tables
+    // this thread keeps, not read again each tick: the threads log each context that leaves them waiting
+    // or comes back (`OpSlot.note`), and the tables follow the lines. Each tick then adds what they hold,
+    // once per execution and once per parent with one, as the walk counts what a thread is inside - so
+    // `In flight` counts a request waiting, and the tick costs the contexts that moved, not those waiting.
+
+    /** Nodes the tables have touched this session, so that each tick adds what they hold. */
+    private val offNodes = ArrayList<CoarsePath>()
+
+    /** Per type, the root executions the tables hold, and the node credited for the run having one. */
+    private val rootKids = IntArray(MAX_COARSE_TYPES)
+    private val rootKidNodes = arrayOfNulls<CoarsePath>(MAX_COARSE_TYPES)
+
+    /** Lines read from the threads' logs. */
+    var offLines: Long = 0; private set
+
+    /** Listed contexts the safety net read, and those it found the tables wrong for: lines missed. */
+    var netReads: Long = 0; private set
+    var netFixes: Long = 0; private set
+
+    /** Time the first tick spent reading every list, and every tick reading logs and the net, the first included. */
+    var offFirstNanos: Long = 0; private set
+    var offNanos: Long = 0; private set
+
+    private var offStarted = false
+
+    /** Where the safety net goes on from: a slot index and an entry in its list. */
+    private var netSlot = 0
+    private var netEntry = 0
+
     /**
-     * The executions open on no thread, read from each thread's list of contexts it set down (see
-     * `OpSlot.park`): each counted in its path's executions at once, as the walk counts one a thread is
-     * inside - once a tick, under its parent once a tick - so `In flight` counts a request waiting for its
-     * reply. Only that: no thread is inside it, so no thread-time. A context on a thread again is left to
-     * the walk; one listed by two threads is counted by the one its `parkedOn` names, and the stamp keeps
-     * an execution to once a tick whichever way it was reached.
+     * Brings the tables up to date before the walk: on the first tick, every log taken from where it
+     * stands and every listed context read, for what waited before the session began; then the lines
+     * written since the last tick, the last ones of threads gone, and the safety net.
      */
-    private fun countParked() {
-        val ceiling = Profiler.slotCeiling()
-        for (i in 0 until ceiling) {
-            val s = Profiler.slotAt(i) ?: continue
-            val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
-            if (n == 0) continue
-            val a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
-            for (k in 0 until min(n, a.size)) {
-                val c = a[k] ?: continue
-                if (Context.PARKED_ON.getOpaque(c) !== s || Context.ON.getOpaque(c) != null) continue
-                val x = Context.INNERMOST.getOpaque(c) as Execution? ?: continue
-                if (x === c.bottom) continue
-                var p: Execution? = x
-                var d = 0
-                while (p != null && d < MAX_COARSE_DEPTH) {
-                    val node = p.path
-                    if (node != null && p.nodeStamp != ticks && !p.isClosed()) {
-                        p.nodeStamp = ticks
-                        node.instanceTicks++
-                        if (firstUnder(p.parent ?: ROOT, p.type)) node.coveredTicks++
-                    }
-                    p = p.parent
-                    d++
+    private fun followOff() {
+        val t0 = System.nanoTime()
+        if (!offStarted) {
+            offStarted = true
+            val ceiling = Profiler.slotCeiling()
+            for (i in 0 until ceiling) {
+                val s = Profiler.slotAt(i) ?: continue
+                OpSlot.LOG_READ.setRelease(s, OpSlot.LOG_WRITTEN.getAcquire(s) as Long)
+            }
+            for (i in 0 until ceiling) {
+                val s = Profiler.slotAt(i) ?: continue
+                val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
+                if (n == 0) continue
+                val a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                for (k in 0 until min(n, a.size)) {
+                    val c = a[k] ?: continue
+                    if (Context.PARKED_ON.getOpaque(c) === s) reconcile(c)
                 }
             }
+            offFirstNanos = System.nanoTime() - t0
+        }
+        val ceiling = Profiler.slotCeiling()
+        for (i in 0 until ceiling) readLog(Profiler.slotAt(i) ?: continue)
+        while (true) readLog(Profiler.retiredLogs.poll() ?: break)
+        net()
+        offNanos += System.nanoTime() - t0
+    }
+
+    /** The lines [s]'s thread wrote since the last read, each context brought up to date. */
+    private fun readLog(s: OpSlot) {
+        val w = OpSlot.LOG_WRITTEN.getAcquire(s) as Long
+        var r = s.logRead
+        if (r >= w) return
+        // Read after the count: a log the thread has outgrown since holds every line below it too.
+        val a = OpSlot.LOG.getAcquire(s) as Array<Context?>
+        val m = (a.size - 1).toLong()
+        offLines += w - r
+        while (r < w) {
+            val c = a[(r and m).toInt()]
+            if (c != null) reconcile(c)
+            r++
+        }
+        OpSlot.LOG_READ.setRelease(s, r)
+    }
+
+    /**
+     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists, each brought up to date.
+     * One the tables had wrong is a line missed, counted in [netFixes] - or, rarely, one whose line is
+     * written but not read yet.
+     */
+    private fun net() {
+        var budget = NET_PER_TICK
+        val ceiling = Profiler.slotCeiling()
+        var slotsSeen = 0
+        while (budget > 0 && slotsSeen <= ceiling) {
+            if (netSlot >= ceiling) {
+                netSlot = 0
+                netEntry = 0
+            }
+            val s = Profiler.slotAt(netSlot)
+            var n = 0
+            var a: Array<Context?>? = null
+            if (s != null) {
+                n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
+                a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                n = min(n, a.size)
+            }
+            if (s == null || a == null || netEntry >= n) {
+                netSlot++
+                netEntry = 0
+                slotsSeen++
+                continue
+            }
+            val end = min(n, netEntry + budget)
+            while (netEntry < end) {
+                val c = a[netEntry++]
+                budget--
+                if (c == null || Context.PARKED_ON.getOpaque(c) !== s) continue
+                netReads++
+                if (reconcile(c)) netFixes++
+            }
+        }
+    }
+
+    /**
+     * Brings the tables up to date with [c]: what is open in it now if it waits on no thread, nothing if it
+     * is on a thread or done, in place of what they count for it. Reads the context itself, so a line read
+     * twice, late, or after a later one does no harm. True if the tables were wrong.
+     */
+    private fun reconcile(c: Context): Boolean {
+        var now: Execution? = null
+        if (Context.ON.getOpaque(c) == null) {
+            val x = Context.INNERMOST.getOpaque(c) as Execution?
+            if (x != null && x !== c.bottom && !x.isClosed()) now = x
+        }
+        val old = if (c.countedBy === this) c.countedTop else null
+        if (now === old) return false
+        if (old != null) offChain(old, c.bottom, -1)
+        if (now != null) offChain(now, c.bottom, 1)
+        c.countedTop = now
+        c.countedBy = if (now == null) null else this
+        return true
+    }
+
+    /**
+     * Adds [delta], 1 or -1, to the tables for every execution of one context from [top] down to [bottom],
+     * the one it borrowed: each one's path, and its parent's count of children of its type.
+     */
+    private fun offChain(top: Execution, bottom: Execution?, delta: Int) {
+        var e: Execution? = top
+        var d = 0
+        while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
+            val node = e.path
+            if (node != null) {
+                setHeld(e, delta > 0)
+                offNode(node).offExecs += delta
+                offKid(e.parent, e.type, node, delta)
+            }
+            e = e.parent
+            d++
+        }
+    }
+
+    /** [node], its tables this session's: zeroed and listed the first time this session touches it. */
+    private fun offNode(node: CoarsePath): CoarsePath {
+        if (node.offBy !== this) {
+            node.offBy = this
+            node.offExecs = 0
+            node.offParents = 0
+            offNodes.add(node)
+        }
+        return node
+    }
+
+    /**
+     * Adds [delta] to [parent]'s count of children of [type] the tables hold, a root's to the run's. The
+     * first one makes the parent one with a child open on [node]; the last one out takes that back from the
+     * same node, so a path's count stays whole whichever thread's tree its children are on.
+     */
+    private fun offKid(parent: Execution?, type: Int, node: CoarsePath, delta: Int) {
+        if (parent == null) {
+            val before = rootKids[type]
+            rootKids[type] = before + delta
+            if (before == 0 && delta > 0) {
+                rootKidNodes[type] = node
+                offNode(node).offParents++
+            } else if (before + delta == 0) {
+                rootKidNodes[type]?.let { it.offParents-- }
+                rootKidNodes[type] = null
+            }
+            return
+        }
+        val m = markOf(parent)
+        var k = m.kidTypes.indexOf(type)
+        if (k < 0) {
+            if (delta < 0) return
+            k = m.kidTypes.indexOf(-1)
+            if (k < 0) {
+                k = m.kidTypes.size
+                m.kidTypes = m.kidTypes.copyOf(k * 2).also { it.fill(-1, k) }
+                m.kidCounts = m.kidCounts.copyOf(k * 2)
+                m.kidNodes = m.kidNodes.copyOf(k * 2)
+            }
+            m.kidTypes[k] = type
+            m.kidCounts[k] = 0
+        }
+        val before = m.kidCounts[k]
+        m.kidCounts[k] = before + delta
+        if (before == 0 && delta > 0) {
+            m.kidNodes[k] = node
+            offNode(node).offParents++
+        } else if (before + delta == 0) {
+            m.kidNodes[k]?.let { it.offParents-- }
+            m.kidNodes[k] = null
+            m.kidTypes[k] = -1
+        }
+    }
+
+    /** Whether the tables count [e] open, waiting on no thread. */
+    private fun held(e: Execution): Boolean {
+        val o = e.off
+        return o === this || (o is OffMark && o.by === this && o.held)
+    }
+
+    private fun setHeld(e: Execution, held: Boolean) {
+        val o = e.off
+        if (o is OffMark && o.by === this) o.held = held
+        else e.off = if (held) this else null
+    }
+
+    /** [e]'s mark, made for this session the first time a child of it is counted. */
+    private fun markOf(e: Execution): OffMark {
+        val o = e.off
+        if (o is OffMark && o.by === this) return o
+        return OffMark(this).also {
+            it.held = o === this
+            e.off = it
+        }
+    }
+
+    /** Whether the tables hold a child of [type] under [parent], a root under the run. */
+    private fun kidsHeld(parent: Execution?, type: Int): Boolean {
+        if (parent == null) return rootKids[type] > 0
+        val o = parent.off
+        if (o !is OffMark || o.by !== this) return false
+        val k = o.kidTypes.indexOf(type)
+        return k >= 0 && o.kidCounts[k] > 0
+    }
+
+    /** What the tables hold, added to every node they touched: once per execution, once per parent with one. */
+    private fun countOff() {
+        for (i in offNodes.indices) {
+            val n = offNodes[i]
+            n.instanceTicks += n.offExecs
+            n.coveredTicks += n.offParents
         }
     }
 
@@ -678,6 +901,8 @@ internal class Sampler(
             duty.everyTick(now, lateNanos)
 
             val walkStart = System.nanoTime()
+            // Before the walk, so that it knows what the tables count already.
+            followOff()
             var live = 0
             // A plain indexed loop and not forEachSlot: this body is large, and inlining it into an
             // already-large run() costs more than the lambda saves - measured at 2.7x the walk.
@@ -827,8 +1052,12 @@ internal class Sampler(
                             // parent - CoarseNode.parallel.
                             if (p.nodeStamp != ticks) {
                                 p.nodeStamp = ticks
-                                node.instanceTicks++
-                                if (firstUnder(p.parent ?: ROOT, pt)) node.coveredTicks++
+                                // One the tables count, on no thread when last they heard, is theirs
+                                // this tick; and so is a parent they hold a child of this path under.
+                                if (!held(p)) {
+                                    node.instanceTicks++
+                                    if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks++
+                                }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                             f[fine]++
@@ -934,7 +1163,7 @@ internal class Sampler(
                 pendingNode[k] = null
             }
             pending = 0
-            countParked()
+            countOff()
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
             if (live > maxSlots) maxSlots = live

@@ -16,6 +16,9 @@ internal const val COROUTINE_WORKER = "kotlinx.coroutines.scheduling.CoroutineSc
 /** Room a thread's list of contexts set down off it starts with; see [OpSlot.park]. */
 internal const val PARKED_ROOM = 64
 
+/** Lines a thread's log of contexts that left it or came onto it starts with, a power of two; see [OpSlot.note]. */
+internal const val LOG_ROOM = 1024
+
 /**
  * Processors from which the sampler spins by default. Below this a spinning sampler holds a large
  * share of the machine - half of it on two - so it parks instead and samples less punctually.
@@ -306,10 +309,10 @@ internal class OpSlot(
 
     /**
      * The contexts this thread took off with an execution still open in them, [parkedCount] of them: a
-     * request waiting for its reply, on no thread. The sampler reads them every tick and counts what is
-     * open in them, as it counts what a thread is inside, so `In flight` counts an execution on no
-     * thread. Written by this thread only, read by the sampler: nothing is shared between threads that
-     * run work. See [park].
+     * request waiting for its reply, on no thread. Where the sampler finds what waits: all of it when a
+     * session starts, a few each tick after that to check its tables (see [log] for what keeps them).
+     * Written by this thread only, read by the sampler: nothing is shared between threads that run work.
+     * See [park].
      */
     @JvmField
     var parked = arrayOfNulls<Context>(PARKED_ROOM)
@@ -343,6 +346,56 @@ internal class OpSlot(
         a[n] = c
         Context.PARKED_ON.setOpaque(c, this)
         PARKED_COUNT.setRelease(this, n + 1)
+    }
+
+    /**
+     * The contexts that left this thread with something open, or came onto it after waiting, in order:
+     * line `q` at `q % log.size`, [logWritten] lines so far, the sampler past [logRead] of them. A line
+     * says only that a context changed; the sampler reads the context itself to see how, so a line read
+     * twice or late does no harm. Written by this thread, read by the sampler; [logRead] the other way.
+     */
+    @JvmField
+    var log = arrayOfNulls<Context>(LOG_ROOM)
+
+    /** Lines written to [log]. Written with a release store, read by the sampler with an acquire. */
+    @JvmField
+    var logWritten: Long = 0
+
+    /** Lines of [log] the sampler has read. Written by the sampler with a release store, read here with an acquire. */
+    @JvmField
+    var logRead: Long = 0
+
+    /** [logRead] as this thread last read it: the log is full only if it is full against this. */
+    @JvmField
+    var logReadSeen: Long = 0
+
+    /**
+     * Writes a line to [log] for [c], which left this thread with something open in it or came onto it
+     * after waiting, while a session runs. A log the sampler is behind on is copied into one twice the
+     * size, the unread lines to their places: nothing is dropped, and the old one, never written again,
+     * still holds every line the sampler may be reading from it.
+     */
+    internal fun note(c: Context) {
+        if (!Profiler.logging) return
+        var a = log
+        val w = logWritten
+        if (w - logReadSeen >= a.size) {
+            logReadSeen = LOG_READ.getAcquire(this) as Long
+            if (w - logReadSeen >= a.size) {
+                val b = arrayOfNulls<Context>(a.size * 2)
+                val am = (a.size - 1).toLong()
+                val bm = (b.size - 1).toLong()
+                var q = logReadSeen
+                while (q < w) {
+                    b[(q and bm).toInt()] = a[(q and am).toInt()]
+                    q++
+                }
+                a = b
+                LOG.setRelease(this, b)
+            }
+        }
+        a[(w and (a.size - 1).toLong()).toInt()] = c
+        LOG_WRITTEN.setRelease(this, w + 1)
     }
 
     /**
@@ -489,6 +542,19 @@ internal class OpSlot(
         @JvmStatic
         val PARKED_COUNT: VarHandle =
             MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parkedCount", Int::class.javaPrimitiveType)
+
+        /** [log], [logWritten] and [logRead]: the thread writes the first two, the sampler the third. */
+        @JvmStatic
+        val LOG: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "log", Array<Context?>::class.java)
+
+        @JvmStatic
+        val LOG_WRITTEN: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "logWritten", Long::class.javaPrimitiveType)
+
+        @JvmStatic
+        val LOG_READ: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "logRead", Long::class.javaPrimitiveType)
 
         /** The count of execution changes. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
@@ -644,6 +710,21 @@ object Profiler {
 
     @Volatile
     private var sampler: Sampler? = null
+
+    /**
+     * Whether a session runs, so threads log the contexts that leave them waiting ([OpSlot.note]): with no
+     * sampler to read the logs they would only grow. Read at every take-off and mount of a context that waits.
+     */
+    @Volatile
+    @JvmField @field:JvmSynthetic
+    internal var logging = false
+
+    /**
+     * Slots retired while a session runs, for the sampler to read the last lines of their logs: a thread
+     * that ends right after letting a context go must not take that line with it.
+     */
+    internal val retiredLogs = java.util.concurrent.ConcurrentLinkedQueue<OpSlot>()
+
     /** This session's number if it counts allocated bytes, else 0. Read at every coarse boundary. */
     @Volatile
     @JvmField @field:JvmSynthetic
@@ -851,6 +932,7 @@ object Profiler {
             }
         }
         retire(s.coarseRoot)
+        if (logging) retiredLogs.add(s)
     }
 
     /** Folds one departing thread's tree into [retiredCoarse]. */
@@ -1615,6 +1697,9 @@ object Profiler {
         unfollowedFirst = -1
         unfollowedOthers = false
         reclaimedAtStart = reclaimedSlots()
+        // Before the sampler's first tick, which takes every log from where it stands then.
+        retiredLogs.clear()
+        logging = true
         sampler = Sampler((tickMillis * 1_000_000).toLong(), wait, jitter, sampleState = sampleState)
             .also { it.start() }
         clock = ClockProbe().also { it.start() }
@@ -1637,6 +1722,8 @@ object Profiler {
         Logo.once()
         val s = checkNotNull(sampler) { "not sampling" }
         s.shutdown()
+        logging = false
+        retiredLogs.clear()
         // Before the run is built: an op exited where it was not open and still open now fails it.
         strayFailure()?.let { imbalances.incrementAndGet(); s.fail(it) }
         sampler = null

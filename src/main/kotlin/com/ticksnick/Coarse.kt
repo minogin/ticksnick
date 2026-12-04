@@ -100,6 +100,16 @@ class Execution @PublishedApi internal constructor(
     internal var nodeStamp: Long = -1L
 
     /**
+     * What the sampler keeps about this execution while it, or a child of it, waits on no thread: the
+     * sampler itself when its tables count this one open and nothing more, an [OffMark] when children of it
+     * are counted too, null for every execution that never waits. One field and not two, since it fits in
+     * the padding the object has anyway. Written and read only by the sampling thread; a value left by an
+     * earlier session's sampler reads as nothing.
+     */
+    @JvmField @field:JvmSynthetic
+    internal var off: Any? = null
+
+    /**
      * Whether the thread that opened this execution has closed it.
      *
      * **The one thing a borrowed execution cannot tell you by looking at it.** An execution that has been
@@ -136,6 +146,22 @@ internal fun Execution.markClosed() = Execution.CLOSED.setOpaque(this, true)
 
 /** Whether the owner has closed this execution. Read by the sampler, once per occupied execution. */
 internal fun Execution.isClosed(): Boolean = Execution.CLOSED.getOpaque(this) as Boolean
+
+/**
+ * The sampler's record of an execution with children waiting on no thread: whether it counts open itself
+ * ([held]), and how many of its children of each type do. Made by the sampler of one session ([by]) and
+ * read as nothing by any other, so a session never inherits the last one's counts. Written and read only
+ * by the sampling thread. See [Execution.off].
+ */
+internal class OffMark(@JvmField val by: Any) {
+    /** Counted open by the sampler's tables, as part of a context waiting on no thread. */
+    @JvmField var held = false
+
+    /** The child types with an execution held, [kidCounts] of each, [kidNodes] the node credited for it. */
+    @JvmField var kidTypes = IntArray(2) { -1 }
+    @JvmField var kidCounts = IntArray(2)
+    @JvmField var kidNodes = arrayOfNulls<CoarsePath>(2)
+}
 
 /**
  * A log-bucket histogram of span durations: fixed memory, any percentile to a known precision.
@@ -390,6 +416,15 @@ internal class CoarsePath(
     @JvmField var instanceTicks: Long = 0
     /** Ticks with a parent execution holding at least one execution on this path open, one per parent per tick. */
     @JvmField var coveredTicks: Long = 0
+    /**
+     * The sampler's tables for this path, kept by the session in [offBy]: its executions open on no thread
+     * now, and the parent executions with one of them. Added to [instanceTicks] and [coveredTicks] every
+     * tick. A parent is credited on the node of the child that made it one, so a path's [offParents] can
+     * sit on another thread's tree than its [offExecs]; the report merges trees by path.
+     */
+    @JvmField var offExecs: Int = 0
+    @JvmField var offParents: Int = 0
+    @JvmField var offBy: Any? = null
     /** Inclusive hits by the fine operation they caught, last entry no fine label. Allocated on the first hit. */
     @JvmField var fine: LongArray? = null
     /** Fine calls made directly under this path, by fine id. Written by the owner at coarse boundaries. */

@@ -73,6 +73,14 @@ class Context @PublishedApi internal constructor(
     /** The slot whose list of contexts set down holds it, or null; see [OpSlot.park]. */
     @JvmField @field:JvmSynthetic internal var parkedOn: OpSlot? = null
 
+    /**
+     * The innermost execution the sampler counts open in this context on no thread, and the sampler that
+     * does ([countedBy]): what it takes out of its tables when the context comes back or moves on. Written
+     * and read only by the sampling thread.
+     */
+    @JvmField @field:JvmSynthetic internal var countedTop: Execution? = null
+    @JvmField @field:JvmSynthetic internal var countedBy: Any? = null
+
     /** For a [COROUTINE] context, what names its coroutine in a failure; read only when one is written. */
     @JvmField @field:JvmSynthetic internal var strand: StrandName? = null
 
@@ -113,6 +121,8 @@ class Context @PublishedApi internal constructor(
         else {
             markAllClosed(innermost, bottom)
             innermost = bottom
+            // Closed on no thread: the sampler counts it open until it reads this.
+            if (parkedOn != null) slot.note(this)
         }
     }
 
@@ -257,6 +267,8 @@ internal fun OpSlot.mount(c: Context, byMount: Boolean = false): Boolean {
     }
     pushFrame(c, byMount, fine)
     setContextOpaque(c)
+    // Back from waiting: the sampler counts it on no thread until it reads this, then leaves it to the walk.
+    if (Context.PARKED_ON.getOpaque(c) != null) note(c)
     return true
 }
 
@@ -335,8 +347,14 @@ internal fun OpSlot.takeOff(c: Context, byMount: Boolean, suspending: Boolean = 
         val fi = frames[i]!!
         val ci = fi.context!!
         ci.letGo(this)
-        // Off every thread with an execution open: the sampler counts it from this thread's list.
-        if (ci.kind != WITHIN && ci.hasOpen()) park(ci)
+        // Off every thread with an execution open: listed here, where the sampler finds what waits, and a
+        // line in this thread's log, which tells it the context changed. A listed one leaving with nothing
+        // open gets its line too: the sampler may still count it from before.
+        if (ci.kind != WITHIN) {
+            val open = ci.hasOpen()
+            if (open) park(ci)
+            if (open || Context.PARKED_ON.getOpaque(ci) != null) note(ci)
+        }
         fi.context = null
     }
     val below = if (f == 0) own else frames[f - 1]!!.context!!

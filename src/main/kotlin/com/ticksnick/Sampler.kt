@@ -184,6 +184,12 @@ internal class Sampler(
      */
     var idleWaitingHits: Long = 0; private set
 
+    /** Ticks at which at least one thread was in no op: outside every label, fine and coarse. */
+    var noOpActiveTicks: Long = 0; private set
+
+    /** As `seenAt`, for [noOpActiveTicks]. */
+    private var noOpSeenAt = -1L
+
     /**
      * Ticks at which at least one thread was inside the operation — its wall-clock footprint,
      * counted once however many threads were in it.
@@ -1074,6 +1080,8 @@ internal class Sampler(
                 // nothing at all when nobody has placed a coarse label: the field is null and the
                 // branch is perfectly predicted.
                 val ctx = if (paired) pairedExecution else null
+                // In no op until a coarse execution takes the sample as its own.
+                var noOp = c < 0
                 if (ctx != null) {
                     coarseSampleHits++
                     val t = ctx.type
@@ -1115,6 +1123,7 @@ internal class Sampler(
                         // something nested in it. Counted here, where the innermost execution and the
                         // fine label are both already in hand.
                         if (c < 0) {
+                            noOp = false
                             coarseSelfHits[t]++
                             if (!waiting) coarseSelfRunningHits[t]++
                             if (coarseSelfSeenAt[t] != ticks) {
@@ -1206,6 +1215,10 @@ internal class Sampler(
                 } else if (paired && c >= 0) {
                     // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
                     labelledOutsideCoarse++
+                }
+                if (noOp && noOpSeenAt != ticks) {
+                    noOpSeenAt = ticks
+                    noOpActiveTicks++
                 }
 
                 val idx = s.index

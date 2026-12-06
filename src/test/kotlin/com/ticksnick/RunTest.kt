@@ -86,7 +86,7 @@ class RunTest {
                 minWindowDuty = 0.02, maxWindowDuty = 0.02, anomalies = 1, maxSampleNanos = 200_000,
             ),
             failure = failure, imbalances = if (failure == null) 0 else 2, openAtEnd = 1,
-            untrackedSlots = 3, reclaimedSlots = 4, idleWaitingHits = 5,
+            untrackedSlots = 3, reclaimedSlots = 4, idleWaitingHits = 5, noOpActiveTicks = 40,
             coarse = listOf(c), openExecutionsAtEnd = 1, labelledOutsideCoarse = 60,
             staleExecutionHits = 20, coarseSampleHits = 100,
             pause = Pauses(true, 90_000_000, 3, 60_000_000, gcNanos = 10_000_000),

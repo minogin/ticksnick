@@ -256,6 +256,34 @@ class ParallelismLensTest {
         assertNear(row.concurrency - 1.0, row.concurrency - row.running, 0.3, "blocked on the lock")
     }
 
+    /**
+     * Two threads working outside every label read about two running in `(no op)`, over the ticks a thread was in
+     * no op, as an operation's threads are: never under one, however short the stretch against the run.
+     */
+    @Test
+    fun `threads in no op read their count at once while any is there`() {
+        val touch = Profiler.registerFine("lens.touch")
+        Profiler.start()
+        // This thread waits inside batch, not in no op, so most of the run has no thread in no op.
+        op(batch) {
+            Thread.sleep(300)
+            val threads = (1..2).map {
+                thread {
+                    op(touch) { spinFor(1 * ms) }
+                    spinFor(150 * ms)
+                }
+            }
+            threads.forEach { it.join() }
+            Thread.sleep(300)
+        }
+        val p = Profiler.stop()
+
+        val row = p.tableRows().first { it.name == Run.NO_OPERATION }
+        assertNear(2.0, row.running, 0.3, "threads running in no op, at once")
+        assertTrue(row.concurrency >= row.running, "concurrency ${row.concurrency} under running ${row.running}")
+        assertTrue(row.activeTicks * p.stepNanos < 300 * ms, "no op's clock time: ${row.activeTicks * p.stepNanos / ms} ms")
+    }
+
     /** A run saved before Off thread was recorded loads with it unknown, and no off-thread row. */
     @Test
     fun `a run saved without off thread loads it as unknown`() {

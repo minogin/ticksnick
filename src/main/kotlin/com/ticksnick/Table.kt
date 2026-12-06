@@ -216,13 +216,13 @@ private fun Estimate.agreed(): Boolean = values.distinct().size == 1
 /**
  * **What a cell shows: a figure, [UNKNOWN] or nothing**, the one rule for every table of every report and diff.
  * No figure on the row: the column does not apply to it, blank. A figure no run could give: [Column.absent]. A
- * measured 0 in a column where it is nothing, `Paused` 0: blank, unless [zeroShown]. Every other figure prints, the
- * usual one too: `Per parent` 1, `In flight` 1.0.
+ * measured 0 in a column where it is nothing, `Paused` 0: blank. Every other figure prints, the usual one too:
+ * `Per parent` 1, `In flight` 1.0.
  */
-internal fun figureText(c: Column, f: Estimate?, zeroShown: Boolean = false): String {
+internal fun figureText(c: Column, f: Estimate?): String {
     if (f == null) return ""
     if (f.n == 0) return c.absent
-    if (c.zeroIsAbsent && f.mean == 0.0 && !zeroShown) return ""
+    if (c.zeroIsAbsent && f.mean == 0.0) return ""
     val v = f.mean
     return when (c.form) {
         Form.COUNT -> fixed(v, 0, grouped = true)
@@ -740,16 +740,17 @@ internal class DiffText(
     }
 
     /**
-     * A side's cell: as in a report, but a 0 left blank prints where the other side has a figure - `Paused` 0 -> 1.20s,
-     * `Off thread` 0.0 -> 5.7 - or the change reads against nothing.
+     * A side's cell: as in a report, but a 0 left blank prints, as `0`, where the other side has a figure - `Paused` 0
+     * -> 1.20s, `Off thread` 0 -> 5.7 - or the change reads against nothing. The other side as it is written: a figure
+     * written `?` is none.
      */
     private fun sideText(c: Column, row: Row?, other: Row?): String {
         val text = cellText(c, row)
         val f = row?.figures?.get(c)
         if (text.isNotEmpty() || f == null || f.n == 0) return text
-        val across = cellText(c, other)
+        val across = ruledText(c, other?.figures?.get(c), cellText(c, other)).first
         if (across.isEmpty() || across == UNKNOWN) return text
-        return if (c == PAUSED) "0" else figureText(c, f, zeroShown = true)
+        return "0"
     }
 
     /**

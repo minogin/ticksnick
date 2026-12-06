@@ -236,10 +236,10 @@ internal fun rangeText(low: String, high: String): String = if (low == high) low
 
 /**
  * **An interval as a range**: one figure with its margin, so its two ends in one unit, said once at the right,
- * `1.26..1.73s`, `59..67%`. Unlike [rangeText], whose ends are figures of their own, each with its unit. A change's
- * interval is [changeRange].
+ * `1.26..1.73s`, `59..67%`. Unlike [rangeText], whose ends are figures of their own, each with its unit. Two ends
+ * written alike are written once: `<0.01`, not `<0.01..<0.01`. A change's interval is [changeRange].
  */
-internal fun intervalRange(low: String, high: String, unit: String): String = "$low..$high$unit"
+internal fun intervalRange(low: String, high: String, unit: String): String = if (low == high) "$low$unit" else "$low..$high$unit"
 
 /**
  * **A change as a range: the one function** for every change range a diff writes, in its tables and its header
@@ -945,6 +945,8 @@ class Run internal constructor(
     internal val stateSampled: Boolean = false,
     /** Of [idleHits], those where the thread was not runnable. See Sampler.idleWaitingHits. */
     internal val idleWaitingHits: Long = 0,
+    /** Ticks at which at least one thread was in no op; -1 in a run saved before it was counted. */
+    internal val noOpActiveTicks: Long = -1,
     /** Threads still inside a hand-placed label when the session ended. */
     internal val openAtEnd: Int = 0,
     /**
@@ -1581,10 +1583,10 @@ class Run internal constructor(
         fun perCallNanos(): Double = if (calls == 0L) Double.NaN else hits * stepNanos / calls
 
         /** `Concurrency`: threads inside at once, averaged over the ticks where any were. NaN when never seen. */
-        val concurrency: Double get() = if (activeTicks == 0L) Double.NaN else hits.toDouble() / activeTicks
+        val concurrency: Double get() = if (activeTicks <= 0L) Double.NaN else hits.toDouble() / activeTicks
 
         /** Of [concurrency], the threads runnable: `Running`. `Blocked` is the rest. */
-        val running: Double get() = if (activeTicks == 0L) Double.NaN else runningHits.toDouble() / activeTicks
+        val running: Double get() = if (activeTicks <= 0L) Double.NaN else runningHits.toDouble() / activeTicks
 
         /**
          * `Peak threads`: the most threads seen inside at one tick, the series whose mean is [concurrency].
@@ -1627,15 +1629,14 @@ class Run internal constructor(
      * [rows], and time inside no label as a row rather than a `Coverage` line: it is the time the
      * reader has no information about, and it belongs in the ranking with everything else. Whether
      * its threads were running or blocked is the first question about it - idle threads, or work
-     * nobody labelled - and the row answers it. Its threads at once are over every tick, not only
-     * those with one in it, which the sampler does not count: on a program with a thread outside
-     * every label at nearly every tick, the same.
+     * nobody labelled - and the row answers it. Its threads at once are over the ticks with one in
+     * it, as an operation's are; unknown in a run saved before those were counted.
      */
     internal fun tableRows(): List<OperationRow> = rows() + if (unlabelledHits > 0) listOf(
         OperationRow(
             NO_OPERATION, coarse = false, hits = unlabelledHits, inclusiveHits = unlabelledHits,
             runningHits = if (stateSampled) unlabelledHits - unlabelledWaitingHits else unlabelledHits,
-            activeTicks = ticks, peakInside = 0, threads = 0, calls = 0, stuckShare = null,
+            activeTicks = noOpActiveTicks, peakInside = 0, threads = 0, calls = 0, stuckShare = null,
         )
     ) else emptyList()
 

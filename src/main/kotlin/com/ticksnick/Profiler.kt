@@ -1858,6 +1858,7 @@ object Profiler {
             unfollowedRootOthers = unfollowedOthers,
             reclaimedSlots = (reclaimedSlots() - reclaimedAtStart).coerceAtLeast(0),
             idleWaitingHits = s.idleWaitingHits,
+            noOpActiveTicks = s.noOpActiveTicks,
             coarse = coarse,
             openExecutionsAtEnd = openExecutions(),
             labelledOutsideCoarse = s.labelledOutsideCoarse,

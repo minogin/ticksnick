@@ -61,6 +61,7 @@ internal object RunStore {
         line("imbalances", p.imbalances)
         line("stateSampled", p.stateSampled)
         line("idleWaitingHits", p.idleWaitingHits)
+        if (p.noOpActiveTicks >= 0) line("noOpActiveTicks", p.noOpActiveTicks)
         line("openAtEnd", p.openAtEnd)
         line("untrackedSlots", p.untrackedSlots)
         line("unfollowedRoots", p.unfollowedRoots)
@@ -388,6 +389,8 @@ internal object RunStore {
             samplingSpanNanos = long("samplingSpanNanos"), durationNanos = long("durationNanos"),
             threads = int("threads"), duty = duty, failure = text("failure") ?: leftOpenFailure(int("imbalances")), imbalances = int("imbalances"),
             stateSampled = bool("stateSampled"), idleWaitingHits = long("idleWaitingHits"),
+            // Absent from a run saved before it was counted: the no-op row's Wall-time and Concurrency unknown.
+            noOpActiveTicks = m["noOpActiveTicks"]?.toLong() ?: -1L,
             openAtEnd = int("openAtEnd"), untrackedSlots = int("untrackedSlots"), reclaimedSlots = int("reclaimedSlots"),
             // Absent from a run saved before the warning existed: none counted.
             unfollowedRoots = m["unfollowedRoots"]?.toLong() ?: 0L,

@@ -609,17 +609,17 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     LONG_CALLS to long { _, r -> r.stuckInstances.toDouble() },
                     LONG_TIME to long { p, r -> r.stuckHits * p.stepNanos },
                     LONGEST to long { p, r -> r.longestStuckTicks * p.stepNanos },
-                    WALL_TIME to of { p, r -> r.activeTicks * p.stepNanos },
+                    WALL_TIME to of { p, r -> if (r.activeTicks < 0) Double.NaN else r.activeTicks * p.stepNanos },
                     CONCURRENCY to of { _, r -> r.concurrency },
                     OWN_RUNNING to of { p, r -> if (p.stateSampled) r.running else Double.NaN },
                     OWN_BLOCKED to of { p, r -> if (p.stateSampled) r.concurrency - r.running else Double.NaN },
                     PEAK_THREADS to of { _, r -> r.peakThreads },
                     POOL to of { _, r -> r.pool },
-                    // Time outside every operation was not called and has no peak or pool: its time, and how many
-                    // threads were in it at once, running or blocked.
+                    // Time outside every operation was not called and has no peak or pool: its time, its clock time, and
+                    // how many threads were in it at once while any was, running or blocked.
                 ).let {
                     if (rows[present.first()][label]!!.name == Run.NO_OPERATION)
-                        it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == CONCURRENCY || c == OWN_RUNNING || c == OWN_BLOCKED }
+                        it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == WALL_TIME || c == CONCURRENCY || c == OWN_RUNNING || c == OWN_BLOCKED }
                     else it
                 },
                 present.size,

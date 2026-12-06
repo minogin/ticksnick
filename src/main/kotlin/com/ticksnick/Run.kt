@@ -248,10 +248,12 @@ internal fun intervalRange(low: String, high: String, unit: String): String = if
  * `180..300%`, `-0.1..1.5pp`, `5..-40pp`. In Unicode an arrow comes first, `↓-8.2..-62%`, `↑-0.1..1.5pp`: it repeats
  * what the numbers say, for reading a column at a glance. Only a change that moved is written so ([Judged]): [low]
  * and [high] are its interval's ends, its direction its middle's, and [end] writes one end's size, unsigned, in [unit].
+ * Two ends written alike are one value, by [changeValue]: `-<0.1%`, not `-<0.1..-<0.1%`.
  */
 internal fun changeRange(low: Double, high: Double, unit: String, end: (Double) -> String): String {
     val (near, far) = if (abs(low) <= abs(high)) low to high else high to low
     fun real(x: Double) = (if (x < 0) "-" else "") + end(abs(x))
+    if (real(near) == real(far)) return changeValue(low + high, end(abs(near)) + unit)
     return (if (low + high > 0) sym.up else sym.down) + real(near) + ".." + real(far) + unit
 }
 

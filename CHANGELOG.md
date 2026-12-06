@@ -4,6 +4,23 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **The Parallelism lens says where the threads are.** In the wall table, `Parallel` is `In flight`, and three
+  columns follow it: `Threads`, the threads inside the op's executions at once, its child ops' and a caller
+  waiting on them included; `Running` and `Blocked`, which split it by the thread's state; and `Off thread`,
+  the contexts inside them waiting on no thread at once. `In flight` counts the op's own executions, and the
+  other columns include its child ops; a line under the table says so. On a row with no child ops, `In flight`
+  is `Threads` plus `Off thread`.
+- **A row `- off thread` holds an op's own time on no thread:** an execution waiting for a reply or for a
+  free thread, with no child op and no thread under it. The `-` rows of a request that waits 80 of its 100 ms
+  read 80% `off thread` and 20% on its thread, where the 80% was in no row before. An execution waiting for its
+  child ops, or for a thread working under it, leaves its time to them, and so does a thread parked while a
+  child op waits on no thread.
+- **The Waiting lens is gone, into Parallelism.** In the own table `Concurrency` splits into `Running` and
+  `Blocked`, as counts: eight threads queued on one lock read 1.0 running and 7.0 blocked. `Workers` is `Peak
+  threads`. A fine op's row in the wall table reads its threads at once in one execution under `Threads`, split
+  the same way. `Lens.WAITING` and `--lens waiting` are removed.
+- **A run saved before this** reads `Off thread`, and a fine op's `Running` and `Blocked`, as `?`.
+
 - **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
   type it gives: a profiler makes profiles. The `TickSnick` object is removed.
@@ -15,7 +32,7 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   thread by a coroutine TickSnick does not follow is named, with how many times, since it is not under the
   label that started the coroutine.
 - **A failure names a virtual thread without a name by its id,** `virtual thread #57`.
-- **An execution waiting on no thread counts in `Parallel`, and so in `Wall`.** A context taken off its thread
+- **An execution waiting on no thread counts in `In flight`, and so in `Wall`.** A context taken off its thread
   with a label open in it - a request waiting for its reply in non-blocking code, a coroutine suspended - is in
   flight, and the sampler counts it. Before, only executions a thread was inside counted, so a row of requests
   that mostly wait read a `Wall` many times the run.

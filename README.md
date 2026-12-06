@@ -180,7 +180,8 @@ fix, label one level up, where a `finally` fits.
   says what it cost.
 - `jitter` (0.25): each tick varies at random by up to this fraction, so sampling does not fall
   in step with a loop in the program.
-- `sampleState` (true): record whether each sampled thread was running or waiting.
+- `sampleState` (true): record whether each sampled thread was running or blocked, for `Running` and
+  `Blocked` in the Parallelism lens.
 - `allocations` (false): count the bytes allocated under each coarse op, for the report's `Allocated`
   columns (the Memory lens, `--lens memory`). It adds about 30 ns to each coarse execution. It needs a JVM
   that reports them, as HotSpot and OpenJ9 do; on one that does not, the session runs without and the report
@@ -238,8 +239,8 @@ runs, and on disk it is a folder of them.
 
 **A report is brief by default**: its tables show the basis - each op's time, its share, how many
 times it ran and the price of one; a certain figure is written without its interval, and a diff is one
-line a row; each table names what it leaves out. The rest are lenses - Parallelism, Waiting,
-Memory, Latency - opened one by one: `render(lenses = setOf(Lens.LATENCY))`, the same on `diff`, the CLI's
+line a row; each table names what it leaves out. The rest are lenses - Parallelism, Memory,
+Latency - opened one by one: `render(lenses = setOf(Lens.LATENCY))`, the same on `diff`, the CLI's
 `--lens latency`. `render(view = View.FULL)` and `diff(before, after, view = View.FULL)` show every lens
 with every interval; the CLI takes `--view full`. [docs/output.md](docs/output.md), "Two views".
 
@@ -304,7 +305,7 @@ java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --view full render pr
 ```
 
 In a clone of this repository: `./gradlew cli --args="render profiles/baseline"`. Before the verb,
-`--unicode`, `--view brief|full` and `--lens parallelism|waiting|memory|latency`, once for each lens, in
+`--unicode`, `--view brief|full` and `--lens parallelism|memory|latency`, once for each lens, in
 any order.
 
 ## What it does not do
@@ -351,6 +352,8 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **root op** - an op with no parent op.
 - **context** - what one line of work has open: its executions, from the innermost out. Every thread has
   its own; `within` makes one for a task, and `newContext` one that `using` carries from thread to thread.
+- **off thread** - a context between two `using`, on no thread: a request waiting for its reply, or for a
+  free thread.
 
 **Time**
 - **wall time** - time as a clock on the wall measures it.
@@ -372,7 +375,7 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **view** - what a report shows: **brief**, the default, shows the basis and the lenses you open;
   **full** shows everything.
 - **basis** - what every view shows: time, share, how many times, the cost of one.
-- **lens** - a group of columns you open when it is the problem: Parallelism, Waiting, Memory, Latency.
+- **lens** - a group of columns you open when it is the problem: Parallelism, Memory, Latency.
 - **filter** - which rows a report shows, by conditions you give, `wall >= 100ms`. Without one, every op is shown.
 - **wall table** - `NESTED WALL TIME`: the tree of ops, in wall time.
 - **own table** - `OWN THREAD-TIME`: each op's own time, in thread-time.

@@ -126,7 +126,7 @@ Work that moves from thread to thread, as an async request whose stages run on d
 context of its own, and each stage takes it onto its thread:
 
 ```kotlin
-val request = Profiler.newContext(Profiler.currentExecution())
+val request = Profiler.newContext()      // under the execution this thread is inside
 parsers.execute { using(request) { Profiler.enter(REQUEST); parse() } }
 // later, on another thread
 renderers.execute { using(request) { render(); Profiler.exit(REQUEST) } }
@@ -134,8 +134,10 @@ renderers.execute { using(request) { render(); Profiler.exit(REQUEST) } }
 request.end()
 ```
 
-For two hooks that are not one block, `request.mount()` puts it on the thread and the `close()` of what it
-returns takes it off.
+`newContext()` places the context under the execution the calling thread is inside, so call it there;
+`newContext(parent)` takes one from elsewhere, and `newContext(null)` places it under nothing. For two hooks
+that are not one block, `request.mount()` puts it on the thread and the `close()` of what it returns takes it
+off.
 
 Every label follows one rule: **a label closes as the last one open in its own context**. A context is
 what one line of work has open: a thread's own, a task's within an execution, or one made by `newContext`.

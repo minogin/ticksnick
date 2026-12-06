@@ -1203,9 +1203,24 @@ object Profiler {
      * A context for a line of work that moves between threads - an async request whose stages run on
      * different pools - placed under [parent]. Each stage runs with it on its thread, `using(context)
      * { }`, so a label it entered on one thread can be exited on another; [Context.end] ends it.
+     *
+     * A null [parent] places it under nothing: the first label it opens is a top-level op, as on a thread
+     * that has nothing open. Usually the parent is the execution this thread is inside, and [newContext]
+     * with no argument reads it for you; pass one when the parent is not open on this thread.
      */
     @JvmStatic
     fun newContext(parent: Execution?): Context = Context(NEW, parent)
+
+    /**
+     * As [newContext], placed under the execution this thread is inside right now, [currentExecution]:
+     * `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`.
+     *
+     * Call it on the thread that is inside the parent. Read anywhere else - a callback that runs outside
+     * `using(request)`, say - it gives whatever that thread is inside, often nothing, and the new context is
+     * placed there.
+     */
+    @JvmStatic
+    fun newContext(): Context = Context(NEW, currentExecution())
 
     /** For Java: `Profiler.within(parent, () -> work())`. See the Kotlin `within`. */
     @JvmStatic

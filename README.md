@@ -80,7 +80,7 @@ with `Allocated`. Label the enclosing loop instead, and pass the number of ops i
 op(LOOKUP, times = keys.size) { for (k in keys) table.find(k) }
 ```
 
-### Families, keys and chains
+### Families and keys
 
 ```kotlin
 // One row per index, or per enum constant.
@@ -93,9 +93,9 @@ op(RESOLVE[kind]) { resolve(root, kind) }
 // Keep the slowest executions with a key, so the report can name them (with the Latency lens open).
 op(REQUEST, key = { request.id }) { handle(request) }
 
-// In the middle of a chain: only the block is labelled.
-list.op(FILTER) { filter { it.valid } }
-    .op(SORT) { sorted() }
+// In the middle of a chain, with Kotlin's `let`: only the block is labelled.
+list.let { xs -> op(FILTER) { xs.filter { it.valid } } }
+    .let { xs -> op(SORT) { xs.sorted() } }
 ```
 
 ### Threads

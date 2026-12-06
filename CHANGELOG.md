@@ -27,6 +27,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **`Profiler.newContext()`**, with no argument, places the context under the execution the calling thread is
   inside: `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`. It reads what
   `newContext(Profiler.currentExecution())` passed by hand; `newContext(parent)` stays for a parent open elsewhere.
+- **The chain form `x.op(L) { }` is removed.** As an extension on every type it showed up on every object, and on
+  a context it read as "this op in this context" while it opened the op on the current thread, the context
+  ignored. In a chain, Kotlin's `let` places a label: `list.let { xs -> op(FILTER) { xs.filter { it.valid } } }`.
 
 - **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
   `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a

@@ -63,6 +63,9 @@ internal object RunStore {
         line("idleWaitingHits", p.idleWaitingHits)
         line("openAtEnd", p.openAtEnd)
         line("untrackedSlots", p.untrackedSlots)
+        line("unfollowedRoots", p.unfollowedRoots)
+        text("unfollowedRootName", p.unfollowedRootName)
+        line("unfollowedRootOthers", p.unfollowedRootOthers)
         line("reclaimedSlots", p.reclaimedSlots)
         // A key is never renamed with its field, so a saved run still loads: "Contexts" here are executions.
         line("openContextsAtEnd", p.openExecutionsAtEnd)
@@ -380,6 +383,10 @@ internal object RunStore {
             threads = int("threads"), duty = duty, failure = text("failure") ?: leftOpenFailure(int("imbalances")), imbalances = int("imbalances"),
             stateSampled = bool("stateSampled"), idleWaitingHits = long("idleWaitingHits"),
             openAtEnd = int("openAtEnd"), untrackedSlots = int("untrackedSlots"), reclaimedSlots = int("reclaimedSlots"),
+            // Absent from a run saved before the warning existed: none counted.
+            unfollowedRoots = m["unfollowedRoots"]?.toLong() ?: 0L,
+            unfollowedRootName = m["unfollowedRootName"]?.let { unescape(it) },
+            unfollowedRootOthers = m["unfollowedRootOthers"]?.toBoolean() ?: false,
             coarse = coarse, openExecutionsAtEnd = int("openContextsAtEnd"),
             labelledOutsideCoarse = long("labelledOutsideCoarse"), staleExecutionHits = long("staleContextHits"),
             coarseSampleHits = long("coarseSampleHits"), pause = pause, coarseTree = tree, clock = clock,

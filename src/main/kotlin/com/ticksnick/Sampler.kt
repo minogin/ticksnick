@@ -4,6 +4,7 @@ import java.lang.invoke.VarHandle
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.locks.LockSupport
+import kotlin.math.min
 
 /**
  * How many times the sampler reads a thread's fine label and coarse execution before it gives up on
@@ -61,6 +62,12 @@ private const val FINE_KEY = MAX_COARSE_TYPES
 private val ROOT = Any()
 
 /**
+ * Entries of the threads' lists of waiting contexts the safety net reads each tick, to find any its
+ * tables count wrong: a fixed cost a tick, so a round of the lists takes longer the more wait.
+ */
+private const val NET_PER_TICK = 64
+
+/**
  * The sampling thread. Wakes on a fixed step, reads every slot, increments the counter for
  * whatever id it found. Reads other threads' slots with opaque reads and no further
  * synchronisation, deliberately: a sample is one instant's reading and needs no ordering with
@@ -73,12 +80,6 @@ internal class Sampler(
     internal val wait: WaitStrategy = WaitStrategy.SPIN,
     private val jitterFraction: Double = 0.25,
     dutyWindowNanos: Long = DutyCycle.DEFAULT_WINDOW_NANOS,
-    /**
-     * Whether work billed to finished coarse executions stops the session. Always, from
-     * [Profiler.start]: a run whose figures are false fails. Off only for a measurement of how much
-     * work escapes, made by constructing a sampler directly, which is not a profile anyone reads.
-     */
-    private val staleStops: Boolean = true,
     /**
      * Whether each hit also records whether the owning thread was runnable.
      *
@@ -376,6 +377,316 @@ internal class Sampler(
         return stillMounted == 1
     }
 
+    // What waits on no thread: a request waiting for its reply, a coroutine suspended. Counted from tables
+    // this thread keeps, not read again each tick: the threads log each context that leaves them waiting
+    // or comes back (`OpSlot.note`), and the tables follow the lines. Each tick then adds what they hold,
+    // once per execution and once per parent with one, as the walk counts what a thread is inside - so
+    // `In flight` counts a request waiting, and the tick costs the contexts that moved, not those waiting.
+
+    /**
+     * What this session marks the contexts, executions and nodes its tables touch with: not the sampler
+     * itself, which a mark left behind after the session would keep in memory with all it holds.
+     */
+    private val session = Any()
+
+    /** Nodes the tables hold something on, so that each tick adds it; one let go once it holds nothing. */
+    private val offNodes = ArrayList<CoarsePath>()
+
+    /** Per type, the root executions the tables hold, and the node credited for the run having one. */
+    private val rootKids = IntArray(MAX_COARSE_TYPES)
+    private val rootKidNodes = arrayOfNulls<CoarsePath>(MAX_COARSE_TYPES)
+
+    /** Lines read from the threads' logs. */
+    var offLines: Long = 0; private set
+
+    /** Listed contexts the safety net read, and those it found the tables wrong for: lines missed. */
+    var netReads: Long = 0; private set
+    var netFixes: Long = 0; private set
+
+    /** Time the first tick spent reading every list, and every tick reading logs and the net, the first included. */
+    var offFirstNanos: Long = 0; private set
+    var offNanos: Long = 0; private set
+
+    private var offStarted = false
+
+    /** Where the safety net goes on from: a slot index and an entry in its list. */
+    private var netSlot = 0
+    private var netEntry = 0
+
+    /**
+     * Contexts the net found the tables wrong for, looked at again on the next tick, after the logs: a line
+     * written a moment before the net read the context is read by then. One still wrong and as the net saw
+     * it is a miss; one that has changed since may have its line still to come, so it is put right and not
+     * counted. [seen] holds what the net found open in each.
+     */
+    private val suspects = ArrayList<Context>()
+    private val seen = ArrayList<Execution?>()
+
+    /**
+     * Brings the tables up to date before the walk: on the first tick, every log taken from where it
+     * stands and every listed context read, for what waited before the session began; then the lines
+     * written since the last tick, the last ones of threads gone, and the safety net.
+     */
+    private fun followOff() {
+        val t0 = System.nanoTime()
+        if (!offStarted) {
+            offStarted = true
+            val ceiling = Profiler.slotCeiling()
+            for (i in 0..ceiling) {
+                val s = listAt(i, ceiling) ?: continue
+                OpSlot.LOG_READ.setRelease(s, OpSlot.LOG_WRITTEN.getAcquire(s) as Long)
+            }
+            for (i in 0..ceiling) {
+                val s = listAt(i, ceiling) ?: continue
+                val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
+                if (n == 0) continue
+                val a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                for (k in 0 until min(n, a.size)) {
+                    val c = a[k] ?: continue
+                    if (Context.PARKED_ON.getOpaque(c) === s) reconcile(c)
+                }
+            }
+            offFirstNanos = System.nanoTime() - t0
+        }
+        val ceiling = Profiler.slotCeiling()
+        for (i in 0..ceiling) readLog(listAt(i, ceiling) ?: continue)
+        while (true) readLog(Profiler.retiredLogs.poll() ?: break)
+        for (i in suspects.indices) {
+            val c = suspects[i]
+            val now = waitingIn(c)
+            if (reconcile(c) && now === seen[i]) netFixes++
+        }
+        suspects.clear()
+        seen.clear()
+        net()
+        offNanos += System.nanoTime() - t0
+    }
+
+    /** The slot whose list and log come [i]th of [ceiling] + 1: the threads' slots, then [Profiler.stray]. */
+    private fun listAt(i: Int, ceiling: Int): OpSlot? = if (i == ceiling) Profiler.stray else Profiler.slotAt(i)
+
+    /**
+     * The lines [s]'s thread wrote since the last read, each context brought up to date, and each line let
+     * go of once read, so that the log keeps no context that is done.
+     */
+    private fun readLog(s: OpSlot) {
+        val w = OpSlot.LOG_WRITTEN.getAcquire(s) as Long
+        var r = s.logRead
+        if (r >= w) return
+        // Read after the count: a log the thread has outgrown since holds every line below it too.
+        val a = OpSlot.LOG.getAcquire(s) as Array<Context?>
+        val m = (a.size - 1).toLong()
+        offLines += w - r
+        while (r < w) {
+            val k = (r and m).toInt()
+            val c = a[k]
+            if (c != null) reconcile(c)
+            // Before the read count moves past it: until then the thread writes no line here.
+            a[k] = null
+            r++
+        }
+        OpSlot.LOG_READ.setRelease(s, r)
+    }
+
+    /**
+     * The safety net: [NET_PER_TICK] listed contexts a tick, round all the lists. One the tables have wrong
+     * is a suspect, brought up to date on the next tick after the logs; still wrong then, it is a line
+     * missed, counted in [netFixes].
+     */
+    private fun net() {
+        var budget = NET_PER_TICK
+        val ceiling = Profiler.slotCeiling()
+        var slotsSeen = 0
+        while (budget > 0 && slotsSeen <= ceiling + 1) {
+            if (netSlot > ceiling) {
+                netSlot = 0
+                netEntry = 0
+            }
+            val s = listAt(netSlot, ceiling)
+            var n = 0
+            var a: Array<Context?>? = null
+            if (s != null) {
+                n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
+                a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                n = min(n, a.size)
+            }
+            if (s == null || a == null || netEntry >= n) {
+                netSlot++
+                netEntry = 0
+                slotsSeen++
+                continue
+            }
+            val end = min(n, netEntry + budget)
+            while (netEntry < end) {
+                val c = a[netEntry++]
+                budget--
+                if (c == null || Context.PARKED_ON.getOpaque(c) !== s) continue
+                netReads++
+                val now = waitingIn(c)
+                if (now !== counted(c)) {
+                    suspects.add(c)
+                    seen.add(now)
+                }
+            }
+        }
+    }
+
+    /**
+     * Brings the tables up to date with [c]: what is open in it now if it waits on no thread, nothing if it
+     * is on a thread or done, in place of what they count for it. Reads the context itself, so a line read
+     * twice, late, or after a later one does no harm. True if the tables were wrong.
+     */
+    private fun reconcile(c: Context): Boolean {
+        val now = waitingIn(c)
+        val old = counted(c)
+        if (now === old) return false
+        if (old != null) offChain(old, c.bottom, -1)
+        if (now != null) offChain(now, c.bottom, 1)
+        c.countedTop = now
+        c.countedBy = if (now == null) null else session
+        return true
+    }
+
+    /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
+    private fun waitingIn(c: Context): Execution? {
+        if (Context.ON.getOpaque(c) != null) return null
+        val x = Context.INNERMOST.getOpaque(c) as Execution? ?: return null
+        return if (x !== c.bottom && !x.isClosed()) x else null
+    }
+
+    /** The innermost execution the tables count open in [c], null for none. */
+    private fun counted(c: Context): Execution? = if (c.countedBy === session) c.countedTop else null
+
+    /**
+     * Adds [delta], 1 or -1, to the tables for every execution of one context from [top] down to [bottom],
+     * the one it borrowed: each one's path, and its parent's count of children of its type.
+     */
+    private fun offChain(top: Execution, bottom: Execution?, delta: Int) {
+        var e: Execution? = top
+        var d = 0
+        while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
+            val node = e.path
+            if (node != null) {
+                setHeld(e, delta > 0)
+                offNode(node).offExecs += delta
+                offKid(e.parent, e.type, node, delta)
+            }
+            e = e.parent
+            d++
+        }
+    }
+
+    /** [node], its tables this session's: zeroed and listed the first time this session touches it. */
+    private fun offNode(node: CoarsePath): CoarsePath {
+        if (node.offBy !== session) {
+            node.offBy = session
+            node.offExecs = 0
+            node.offParents = 0
+            offNodes.add(node)
+        }
+        return node
+    }
+
+    /**
+     * Adds [delta] to [parent]'s count of children of [type] the tables hold, a root's to the run's. The
+     * first one makes the parent one with a child open on [node]; the last one out takes that back from the
+     * same node, so a path's count stays whole whichever thread's tree its children are on.
+     */
+    private fun offKid(parent: Execution?, type: Int, node: CoarsePath, delta: Int) {
+        if (parent == null) {
+            val before = rootKids[type]
+            rootKids[type] = before + delta
+            if (before == 0 && delta > 0) {
+                rootKidNodes[type] = node
+                offNode(node).offParents++
+            } else if (before + delta == 0) {
+                rootKidNodes[type]?.let { it.offParents-- }
+                rootKidNodes[type] = null
+            }
+            return
+        }
+        val m = markOf(parent)
+        var k = m.kidTypes.indexOf(type)
+        if (k < 0) {
+            if (delta < 0) return
+            k = m.kidTypes.indexOf(-1)
+            if (k < 0) {
+                k = m.kidTypes.size
+                m.kidTypes = m.kidTypes.copyOf(k * 2).also { it.fill(-1, k) }
+                m.kidCounts = m.kidCounts.copyOf(k * 2)
+                m.kidNodes = m.kidNodes.copyOf(k * 2)
+            }
+            m.kidTypes[k] = type
+            m.kidCounts[k] = 0
+        }
+        val before = m.kidCounts[k]
+        m.kidCounts[k] = before + delta
+        if (before == 0 && delta > 0) {
+            m.kidNodes[k] = node
+            offNode(node).offParents++
+        } else if (before + delta == 0) {
+            m.kidNodes[k]?.let { it.offParents-- }
+            m.kidNodes[k] = null
+            m.kidTypes[k] = -1
+        }
+    }
+
+    /** Whether the tables count [e] open, waiting on no thread. */
+    private fun held(e: Execution): Boolean {
+        val o = e.off
+        return o === session || (o is OffMark && o.by === session && o.held)
+    }
+
+    private fun setHeld(e: Execution, held: Boolean) {
+        val o = e.off
+        if (o is OffMark && o.by === session) o.held = held
+        else e.off = if (held) session else null
+    }
+
+    /** [e]'s mark, made for this session the first time a child of it is counted. */
+    private fun markOf(e: Execution): OffMark {
+        val o = e.off
+        if (o is OffMark && o.by === session) return o
+        return OffMark(session).also {
+            it.held = o === session
+            e.off = it
+        }
+    }
+
+    /** Whether the tables hold a child of [type] under [parent], a root under the run. */
+    private fun kidsHeld(parent: Execution?, type: Int): Boolean {
+        if (parent == null) return rootKids[type] > 0
+        val o = parent.off
+        if (o !is OffMark || o.by !== session) return false
+        val k = o.kidTypes.indexOf(type)
+        return k >= 0 && o.kidCounts[k] > 0
+    }
+
+    /**
+     * What the tables hold, added to every node they hold something on: once per execution, once per parent
+     * with one. A node that holds nothing any more leaves the list, so the tick costs what waits now, not
+     * every node that ever waited; it comes back, zeroed, when something on it waits again.
+     */
+    private fun countOff() {
+        var i = 0
+        while (i < offNodes.size) {
+            val n = offNodes[i]
+            if (n.offExecs == 0 && n.offParents == 0) {
+                n.offBy = null
+                val last = offNodes.removeAt(offNodes.size - 1)
+                if (last !== n) offNodes[i] = last
+                continue
+            }
+            n.instanceTicks += n.offExecs
+            n.coveredTicks += n.offParents
+            i++
+        }
+    }
+
+    /** Executions the tables count open, and nodes they hold something on: for tests, once the sampler has stopped. */
+    internal fun offHeld(): Int = offNodes.sumOf { it.offExecs }
+    internal fun offNodeCount(): Int = offNodes.size
+
     /** Types already credited while walking one parent chain. Reused; never escapes the tick loop. */
     private val chain = IntArray(MAX_COARSE_DEPTH)
 
@@ -612,6 +923,9 @@ internal class Sampler(
             loop()
         } catch (e: Throwable) {
             fail(samplerErrorMessage(e))
+        } finally {
+            // Nothing reads the threads' logs from here on, failed or stopped: they stop writing them.
+            Profiler.logging = false
         }
     }
 
@@ -641,6 +955,8 @@ internal class Sampler(
             duty.everyTick(now, lateNanos)
 
             val walkStart = System.nanoTime()
+            // Before the walk, so that it knows what the tables count already.
+            followOff()
             var live = 0
             // A plain indexed loop and not forEachSlot: this body is large, and inlining it into an
             // already-large run() costs more than the lambda saves - measured at 2.7x the walk.
@@ -790,8 +1106,12 @@ internal class Sampler(
                             // parent - CoarseNode.parallel.
                             if (p.nodeStamp != ticks) {
                                 p.nodeStamp = ticks
-                                node.instanceTicks++
-                                if (firstUnder(p.parent ?: ROOT, pt)) node.coveredTicks++
+                                // One the tables count, on no thread when last they heard, is theirs
+                                // this tick; and so is a parent they hold a child of this path under.
+                                if (!held(p)) {
+                                    node.instanceTicks++
+                                    if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks++
+                                }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                             f[fine]++
@@ -897,6 +1217,7 @@ internal class Sampler(
                 pendingNode[k] = null
             }
             pending = 0
+            countOff()
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
             if (live > maxSlots) maxSlots = live
@@ -906,10 +1227,6 @@ internal class Sampler(
             if (now >= nextReclaim) {
                 Profiler.reclaimDeadSlots()
                 nextReclaim = now + RECLAIM_NANOS
-                // Once a second and not per tick: it divides two running totals, and the answer
-                // cannot become interesting in a millisecond. This is the second thing that stops a
-                // session, and the only one the sampler decides for itself.
-                if (staleStops) checkStaleExecutions()
             }
 
             if (prev == 0L) {
@@ -940,37 +1257,12 @@ internal class Sampler(
     }
 
     /**
-     * Stops the session if too much work is being billed to executions that have finished.
-     *
-     * **Both halves of the condition matter**, and the share alone would be unusable. A helper that
-     * finishes a few microseconds after the join it was supposed to beat is a harmless race, and
-     * every fan-out has them; stopping a correct run over three samples is the loudest wrong answer
-     * this tool can give. So a minimum count keeps a handful of samples from being evidence of anything, and the share
-     * keeps a long run from tripping on an absolute number it was always going to reach.
-     *
-     * Fatal rather than a warning because of the direction: a below-floor label reports a number too
-     * imprecise to rank, which costs the reader nothing if ignored, while this one reports work
-     * belonging to an execution that had already ended — a plausible number that is simply false.
-     * That is the same category as a leaked label, and it gets the same treatment.
-     */
-    private fun checkStaleExecutions() {
-        if (staleExecutionHits < STALE_MIN_HITS) return
-        if (coarseSampleHits <= 0L) return
-        val share = staleExecutionHits.toDouble() / coarseSampleHits
-        if (share <= STALE_MAX_SHARE) return
-        var worst = -1
-        for (t in 0 until MAX_COARSE_TYPES) {
-            if (worst < 0 || coarseStaleHits[t] > coarseStaleHits[worst]) worst = t
-        }
-        fail(staleExecutionMessage(Profiler.coarseNameOf(worst), share))
-    }
-
-    /**
      * Stops the session and records why. Called from whatever noticed, on whatever thread.
      *
-     * Two conditions reach here: a leaked label — see [Profiler.expectBalanced] — and work billed
-     * to finished executions, from [checkStaleExecutions]. A label under the timing floor does not:
-     * its number is too imprecise to rank, not false, and it is listed in [Run.tooSmall].
+     * A leaked label reaches here - see [Profiler.expectBalanced]. Work billed to finished executions
+     * does not: the walk keeps it out of every figure, so nothing printed is false, and the report's
+     * warning says how much was left out. Nor does a label under the timing floor: its number is too
+     * imprecise to rank, not false, and it is listed in [Run.tooSmall].
      *
      * Stops sampling rather than the application: this is somebody else's process.
      */
@@ -1073,9 +1365,6 @@ internal class Sampler(
             }
         }
         if (interrupted) Thread.currentThread().interrupt()
-        // Once more over the whole session, since the loop checks once a second: a run shorter than
-        // that, or stale work in its last second, fails as any other.
-        if (staleStops) checkStaleExecutions()
     }
 
     /** Total samples taken: one per slot per tick. */
@@ -1085,19 +1374,6 @@ internal class Sampler(
         /** Once a second: this walks the whole ceiling, so it is not a per-tick cost. */
         const val RECLAIM_NANOS = 1_000_000_000L
 
-        /**
-         * Stale samples below which nothing is concluded, however large the share.
-         *
-         * A ratio taken against a small number is not evidence: a handful of samples early in a run
-         * can clear any share and mean nothing whatever.
-         */
-        const val STALE_MIN_HITS = 20L
-
-        /**
-         * Of the time spent inside coarse executions, the most that may be inside finished ones
-         * before the session stops.
-         */
-        const val STALE_MAX_SHARE = 0.01
     }
 
 }

@@ -143,6 +143,9 @@ A label closed anywhere else, or left open when its context ends, fails the run.
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
+A fine op stays in one line of work: no other context may come onto its thread while it is open, by
+`using` or `mount()`, and the run fails if one does.
+
 ### A boundary that is not a block
 
 ```kotlin
@@ -313,10 +316,11 @@ any order.
   work moves somewhere else.
 - **It does not follow coroutines yet.** A coroutine that suspends inside a coarse op and resumes on
   another thread fails the run; resumed on the same thread, after other coroutines ran there, its time
-  can go to the wrong op unnoticed. A fine label must not contain a suspension, and TickSnick does not
-  catch one that does. Virtual threads are threads like any other.
+  can go to the wrong op unnoticed.
+- **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
+  there are many.
 - Up to 256 fine and 64 coarse ops, and up to 1024 threads at once. A thread past that is not sampled, and the
-  report says so.
+  report says so; a request it sets down to wait still counts.
 - The CPU clock is recorded on Windows and Linux. On macOS it needs root, so the report says it was
   not measured.
 - **GraalVM Native Image is not supported.** It compiles the program ahead of time, and much of the

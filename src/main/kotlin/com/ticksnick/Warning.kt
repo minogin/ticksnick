@@ -68,10 +68,9 @@ internal enum class Kind(val text: (List<String>) -> String) {
         else "${g[0]}: ${g[1]} $were still open at `stop()` and $are left out of its figures${sym.dash}call `stop()` after the work is done"
     }),
     STALE_TIME({ g ->
-        val tasks = "came from tasks that an execution handed off and that ran on after the execution ended; that time is left out"
-        val wait = "${sym.dash}wait for the tasks inside the block that starts them"
-        if (g[1].isEmpty()) "${g[0]} of the coarse time $tasks$wait"
-        else "${g[0]} of the coarse time, mostly ${g[1]}'s, $tasks$wait"
+        val wait = "; that time is left out${sym.dash}wait for them inside the block that starts them"
+        if (g[1].isEmpty()) "${g[0]} of the coarse time came from tasks still working within an op after it ended$wait"
+        else "${g[0]} of the coarse time, mostly ${g[1]}'s, came from tasks still working within it after it ended$wait"
     }),
 
     // Limits on the whole run.
@@ -106,6 +105,10 @@ internal enum class Kind(val text: (List<String>) -> String) {
     }),
 
     // Labels in the wrong place or tier.
+    COROUTINES_UNFOLLOWED({ g ->
+        "${g[0]} opened ${if (g[1] == "1") "once" else "${g[1]} times"} at the top of a coroutine pool thread, in coroutines TickSnick does not follow, " +
+                "so not under the labels that started them"
+    }),
     OUTSIDE_COARSE({ g ->
         "${g[0]} of the fine ops' time${if (g[1].isEmpty()) "" else ", mostly ${g[1]},"} ran inside no coarse op${sym.dash}" +
                 "that is expected where no coarse label encloses the code; on other threads, wrap their tasks with `propagating()`"

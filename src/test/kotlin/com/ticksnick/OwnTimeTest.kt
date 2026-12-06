@@ -126,6 +126,36 @@ class OwnTimeTest {
         assertTrue(share(p, JOB, "unlabelled") < 0.1, "the driver parked on its helpers was counted as the job's own time")
     }
 
+    /**
+     * Eight requests set down off their thread, each with a statement open under it, waiting for a reply
+     * on no thread: all eight are in flight the whole time, so they count at once, and each row's Wall is
+     * the time they span, not eight times it.
+     */
+    @Test
+    fun `executions waiting on no thread count in flight, and Wall is the time they span`() {
+        val request = Profiler.registerCoarse(JOB)
+        val statement = Profiler.registerCoarse(PART)
+        Profiler.start()
+        val opened = System.nanoTime()
+        val requests = (1..8).map { Profiler.newContext(null).also { c -> using(c) { Profiler.enter(request) } } }
+        val statements = requests.map { r ->
+            Profiler.newContext(using(r) { Profiler.currentExecution() }).also { c -> using(c) { Profiler.enter(statement) } }
+        }
+        Thread.sleep(300)
+        statements.forEach { c -> using(c) { Profiler.exit(statement) }; c.end() }
+        requests.forEach { c -> using(c) { Profiler.exit(request) }; c.end() }
+        val spanned = (System.nanoTime() - opened).toDouble()
+        val p = Profiler.stop()
+
+        val walls = p.wallsOf()
+        val req = nodeOf(p, JOB)
+        val stmt = nodeOf(p, PART)
+        assertNear(8.0, req.parallel, 0.8, "requests at a time")
+        assertNear(1.0, stmt.parallel, 0.1, "statements at a time in one request")
+        assertNear(1.0, walls.getValue(req) / spanned, 0.1, "the requests' Wall against the time they spanned")
+        assertNear(1.0, walls.getValue(stmt) / walls.getValue(req), 0.1, "the statements of the requests")
+    }
+
     /** A request that forks three coarse parts, waits, then merges on its own thread. */
     @Test
     fun `a fine label beside forked coarse children is the parent's remaining time`() {

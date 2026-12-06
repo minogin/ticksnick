@@ -5,6 +5,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -78,7 +79,7 @@ class SamplerCoarseTest {
     // --- work under an execution that has finished -----------------------------------
 
     /**
-     * The failure the stale detector exists for, driven through the sampler rather than asserted of
+     * The warning the stale detector exists for, driven through the sampler rather than asserted of
      * the flag alone.
      *
      * A task is wrapped inside a request, the request ends, and only then does the task run — which
@@ -111,10 +112,11 @@ class SamplerCoarseTest {
             stat.inclusiveHits * 20 < stat.staleHits,
             "stale work reached the totals: ${stat.inclusiveHits} credited against ${stat.staleHits} stale"
         )
-        // Nearly all of the coarse time is stale, far over 1%, so the run fails, though it is shorter
-        // than the second between the sampler's own checks: `stop()` checks once more.
-        val failure = assertNotNull(report.failure, "a run with most of its coarse time stale did not fail")
-        assertTrue("mostly `sampler-stale`'s" in failure, failure)
+        // Nearly all of the coarse time is stale, and still the run does not fail: nothing it prints is
+        // false, and the warning says how much was left out, and whose.
+        assertNull(report.failure, "a run with stale work failed")
+        assertTrue(report.warnings().any { it.kind == Kind.STALE_TIME }, report.render())
+        assertTrue("mostly `sampler-stale`'s, came from tasks still working within it" in report.render(), report.render())
     }
 
     /**

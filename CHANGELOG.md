@@ -4,6 +4,23 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
+  `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a
+  `mount()` and still open at its `close()` fails as left open.
+- **A warning for coroutines that are not followed:** a coarse label opened at the top of a coroutine pool
+  thread by a coroutine TickSnick does not follow is named, with how many times, since it is not under the
+  label that started the coroutine.
+- **A failure names a virtual thread without a name by its id,** `virtual thread #57`.
+- **An execution waiting on no thread counts in `Parallel`, and so in `Wall`.** A context taken off its thread
+  with a label open in it - a request waiting for its reply in non-blocking code, a coroutine suspended - is in
+  flight, and the sampler counts it. Before, only executions a thread was inside counted, so a row of requests
+  that mostly wait read a `Wall` many times the run.
+- **Work still running within an op after it ended no longer fails the run.** It was always left out of every
+  figure, so nothing printed was false, and its share of the threads' time inside ops is small in non-blocking
+  code, where a few samples crossed the 1% that failed it. A warning says how much was left out and whose:
+  ``0.3% of the coarse time, mostly `db`'s, came from tasks still working within it after it ended; that time is
+  left out - wait for them inside the block that starts them``.
+
 - **No label is singled out as the program's batch.** The run list shows each run's file, wall time and
   clock, without a column of the heaviest root operation's executions; the header has no `runBatch 6.34s
   per execution` line, in a report or a diff. That operation's `Mean` is in the wall table, as every

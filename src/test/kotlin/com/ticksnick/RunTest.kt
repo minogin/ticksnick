@@ -60,7 +60,6 @@ class RunTest {
         check("in use", inUseMessage("the context made by `newContext`", "thread `x`", "thread `y`"))
         check("block moved", blockMovedMessage("`within`", "thread `x`", "thread `y`"))
         check("mount left", blockMountLeftMessage("`using`", "the context made by `newContext`") + mountLeftMessage("a", "x", "y"))
-        check("stale", staleExecutionMessage("req", 0.42))
         // And a report carrying as many of the optional blocks at once as one can.
         check("render", loadedRun().render())
         check("render, failed", loadedRun(failure = leftOpenMessage("op", "`expectBalanced()` on thread `worker-1`")).render())

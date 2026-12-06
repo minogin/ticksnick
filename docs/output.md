@@ -159,14 +159,18 @@ The common ones:
   or the setup, so they are not one profile. Split the folder. It is
   always the last warning.
 - `Runs: 2 of 4 shared a JVM` - two sessions of one JVM are not independent, so every interval is too narrow.
+- `` `fetch` opened 120 times at the top of a coroutine pool thread, in coroutines TickSnick does not follow `` -
+  the figures are right, but each execution sits at the top instead of under the label that started its
+  coroutine.
 
 Warnings go up. A report over several runs shows each run's own warnings, and the same warning from
 several runs is one line ending in `(2 of 4 runs)`, its figures as ranges, `1.04pp..1.29pp`. A diff
 shows the warnings of both its profiles, `(2 of 4 runs in 'naive')`.
 
 A run that **failed** is not a warning: a label closed while it was not the last one open in its own
-context, a label left open when its context ended, work billed to a closed execution or an error in the
-sampler stopped it, since its figures would be false. The README's Threads section has the rule. It is saved and left out of its profile, and the report opens with a `FAILED`
+context, a label left open when its context ended, a fine op left open while another context came onto
+its thread or its strand left it, or an error in the sampler stopped it, since its figures would be false.
+The README's Threads section has the rules. It is saved and left out of its profile, and the report opens with a `FAILED`
 banner naming it; when no run is left, the banner is the whole report.
 
 ### Tags and Setup
@@ -239,8 +243,9 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   `runBatch`, three `resolve` per `resolveRoot`, one `select` per `resolve`. Blank on a root op, which
   has no parent op.
 - **Mean** (Cost) - measured per execution.
-- **Parallel** (Parallelism) - how many of its executions ran at the same time under one execution of
-  the parent op: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
+- **Parallel** (Parallelism) - how many of its executions were open at the same time under one execution of
+  the parent op, on a thread or not - a request whose context is off every thread, waiting for a reply,
+  counts: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
   reads 1.0 too, since a tenth over one is noise. `?` where no sample caught the op open. Read it beside
   `Per parent`: `30,889` with `4.0` is 30,889 started, four at a time.
 - **Waiting** - of the samples inside the op, the share whose thread was parked, blocked or

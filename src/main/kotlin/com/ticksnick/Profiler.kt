@@ -10,6 +10,15 @@ import kotlin.math.min
 /** Slot value meaning "this thread is not inside any instrumented operation right now". */
 internal const val NO_OP = -1
 
+/** The class of kotlinx-coroutines' pool threads, `Dispatchers.Default`'s and `Dispatchers.IO`'s. */
+internal const val COROUTINE_WORKER = "kotlinx.coroutines.scheduling.CoroutineScheduler\$Worker"
+
+/** Room a thread's list of contexts set down off it starts with; see [OpSlot.park]. */
+internal const val PARKED_ROOM = 64
+
+/** Lines a thread's log of contexts that left it or came onto it starts with, a power of two; see [OpSlot.note]. */
+internal const val LOG_ROOM = 1024
+
 /**
  * Processors from which the sampler spins by default. Below this a spinning sampler holds a large
  * share of the machine - half of it on two - so it parks instead and samples less punctually.
@@ -118,6 +127,14 @@ internal class OpSlot(
     @JvmField
     val thread: java.lang.ref.WeakReference<Thread> =
         java.lang.ref.WeakReference(Thread.currentThread())
+
+    /**
+     * Whether the thread is one of kotlinx-coroutines' pool threads: a coarse label opened at the top of
+     * one with only the thread's own context on it ran in a coroutine TickSnick does not follow, which the
+     * report warns about. Known once, as the slot is made.
+     */
+    @JvmField
+    val onCoroutinePool: Boolean = Thread.currentThread().javaClass.name == COROUTINE_WORKER
 
     @JvmField var p1: Long = 0
     @JvmField var p2: Long = 0
@@ -270,29 +287,154 @@ internal class OpSlot(
 
     /**
      * The context on this thread now: [own], or one put on it by `within`, `using` or `mount`. The
-     * executions it opens belong to it, and only it closes them. Written and read by the owner only.
+     * executions it opens belong to it, and only it closes them; its innermost is what the thread is
+     * inside (see [executionOpaque]). Written by the owner, after raising [executionChanges]; read by
+     * the sampler.
      */
     @JvmField
     var context: Context = own
 
     /**
-     * The innermost coarse execution of [context], or null: what the thread is inside right now.
-     *
-     * Where the two tiers meet. The sampler reads this and [current] in the same visit, so every
-     * sample carries the pair *(which physical operation, under which logical one)* — which is the
-     * cross-tabulation, and neither tier can produce it alone.
-     *
-     * Accessed opaquely for the identical reason [current] is: no fence on either side, and the
-     * publication safety comes from [Execution]'s final fields rather than from ordering here.
-     * A stack is not needed beside it — the execution chains to its parent, so restoring on exit is
-     * one field write.
+     * The contexts put on this thread over [own], innermost last, [frameCount] of them, each with what
+     * its mount saved; [context] is the last. Kept on the thread, not on the context: a coroutine's
+     * context can be on a second thread before the first has taken it off, and each thread puts back
+     * its own. Written by the owner; a thread taking a context over reads the top one.
      */
     @JvmField
-    var execution: Execution? = null
+    var frames = arrayOfNulls<Frame>(MOUNT_FRAMES)
+
+    /** How many of [frames] are in use. Written with a release store, read by a taking thread with an acquire. */
+    @JvmField
+    var frameCount: Int = 0
 
     /**
-     * How many times [execution] has changed, so the sampler can take [current] and [execution] as one
-     * instant.
+     * The contexts this thread took off with an execution still open in them, [parkedCount] of them: a
+     * request waiting for its reply, on no thread. Where the sampler finds what waits: all of it when a
+     * session starts, a few each tick after that to check its tables (see [log] for what keeps them).
+     * Written by this thread only, read by the sampler: nothing is shared between threads that run work.
+     * See [park].
+     */
+    @JvmField
+    var parked = arrayOfNulls<Context>(PARKED_ROOM)
+
+    /** How many of [parked] are in use. Written with a release store, read by the sampler with an acquire. */
+    @JvmField
+    var parkedCount: Int = 0
+
+    /**
+     * Lists [c], about to leave this thread with an execution open in it, for the sampler: on this
+     * thread's list, or on [Profiler.stray]'s for a thread the sampler does not read.
+     */
+    internal fun park(c: Context) {
+        if (index >= 0) list(c) else synchronized(Profiler.stray) { Profiler.stray.list(c) }
+    }
+
+    /**
+     * Lists [c] here: once, while it is listed here - its `parkedOn` says where it is listed. A full list
+     * is copied without the contexts that are done here: those waiting with nothing open, or listed by
+     * another thread since. One on a thread stays: until it is taken off, the sampler may still count it
+     * from before, and the thread that has it writes its line only while it is listed. Copied and not
+     * compacted in place, so the sampler reading the old one reads it whole.
+     */
+    internal fun list(c: Context) {
+        if (Context.PARKED_ON.getOpaque(c) === this) return
+        var a = parked
+        var n = parkedCount
+        if (n == a.size) {
+            val b = arrayOfNulls<Context>(a.size)
+            var m = 0
+            for (e in a) {
+                if (e == null) continue
+                if (stays(e)) b[m++] = e
+                else Context.PARKED_ON.compareAndSet(e, this, null)
+            }
+            a = if (m > a.size / 2) b.copyOf(a.size * 2) else b
+            n = m
+            PARKED.setRelease(this, a)
+        }
+        a[n] = c
+        Context.PARKED_ON.setOpaque(c, this)
+        PARKED_COUNT.setRelease(this, n + 1)
+    }
+
+    /** Whether [e], on this list, stays on it: listed here still, and on a thread or waiting with something open. */
+    private fun stays(e: Context): Boolean =
+        Context.PARKED_ON.getOpaque(e) === this && (Context.ON.getOpaque(e) != null || e.hasOpen())
+
+    /**
+     * Moves what stays on this list to [to]'s, as this thread ends, and lets the rest go: the sampler
+     * reads no list of a thread gone, and a context waiting on it would be counted by none.
+     */
+    internal fun handOver(to: OpSlot) {
+        val a = PARKED.getAcquire(this) as Array<Context?>
+        val n = minOf(PARKED_COUNT.getAcquire(this) as Int, a.size)
+        for (k in 0 until n) {
+            val e = a[k] ?: continue
+            if (stays(e)) to.list(e) else Context.PARKED_ON.compareAndSet(e, this, null)
+        }
+    }
+
+    /**
+     * The contexts that left this thread with something open, or came onto it after waiting, in order:
+     * line `q` at `q % log.size`, [logWritten] lines so far, the sampler past [logRead] of them. A line
+     * says only that a context changed; the sampler reads the context itself to see how, so a line read
+     * twice or late does no harm. Written by this thread, read by the sampler; [logRead] the other way.
+     */
+    @JvmField
+    var log = arrayOfNulls<Context>(LOG_ROOM)
+
+    /** Lines written to [log]. Written with a release store, read by the sampler with an acquire. */
+    @JvmField
+    var logWritten: Long = 0
+
+    /** Lines of [log] the sampler has read. Written by the sampler with a release store, read here with an acquire. */
+    @JvmField
+    var logRead: Long = 0
+
+    /** [logRead] as this thread last read it: the log is full only if it is full against this. */
+    @JvmField
+    var logReadSeen: Long = 0
+
+    /**
+     * Writes a line for [c], which left this thread with something open in it or came onto it after
+     * waiting, while a session runs: to this thread's log, or to [Profiler.stray]'s for a thread the
+     * sampler does not read.
+     */
+    internal fun note(c: Context) {
+        if (!Profiler.logging) return
+        if (index >= 0) write(c) else synchronized(Profiler.stray) { Profiler.stray.write(c) }
+    }
+
+    /**
+     * Writes a line to [log] for [c]. A log the sampler is behind on is copied into one twice the size,
+     * the unread lines to their places: nothing is dropped, and the old one, never written again, still
+     * holds every line the sampler may be reading from it.
+     */
+    private fun write(c: Context) {
+        var a = log
+        val w = logWritten
+        if (w - logReadSeen >= a.size) {
+            logReadSeen = LOG_READ.getAcquire(this) as Long
+            if (w - logReadSeen >= a.size) {
+                val b = arrayOfNulls<Context>(a.size * 2)
+                val am = (a.size - 1).toLong()
+                val bm = (b.size - 1).toLong()
+                var q = logReadSeen
+                while (q < w) {
+                    b[(q and bm).toInt()] = a[(q and am).toInt()]
+                    q++
+                }
+                a = b
+                LOG.setRelease(this, b)
+            }
+        }
+        a[(w and (a.size - 1).toLong()).toInt()] = c
+        LOG_WRITTEN.setRelease(this, w + 1)
+    }
+
+    /**
+     * How many times the execution the thread is inside has changed - its context's innermost, or its
+     * context - so the sampler can take [current] and that execution as one instant.
      *
      * The sampler reads the two one after the other, and the thread does not wait for it: caught in a
      * fine label inside a coarse child, it can close the label and the child before the second read,
@@ -416,12 +558,39 @@ internal class OpSlot(
         @JvmStatic
         val COUNTS: VarHandle = MethodHandles.arrayElementVarHandle(LongArray::class.java)
 
-        /** The coarse half of the pair. Static final for the same constant-folding reason as [CURRENT]. */
+        /** [context], read by the sampler. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
-        val EXECUTION: VarHandle =
-            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "execution", Execution::class.java)
+        val CONTEXT: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "context", Context::class.java)
 
-        /** The count of [execution]'s changes. Static final for the same constant-folding reason as [CURRENT]. */
+        /** [frameCount], read by a thread taking a context over. */
+        @JvmStatic
+        val FRAME_COUNT: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "frameCount", Int::class.javaPrimitiveType)
+
+        /** [parked] and [parkedCount], for the sampler's read. */
+        @JvmStatic
+        val PARKED: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parked", Array<Context?>::class.java)
+
+        @JvmStatic
+        val PARKED_COUNT: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parkedCount", Int::class.javaPrimitiveType)
+
+        /** [log], [logWritten] and [logRead]: the thread writes the first two, the sampler the third. */
+        @JvmStatic
+        val LOG: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "log", Array<Context?>::class.java)
+
+        @JvmStatic
+        val LOG_WRITTEN: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "logWritten", Long::class.javaPrimitiveType)
+
+        @JvmStatic
+        val LOG_READ: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "logRead", Long::class.javaPrimitiveType)
+
+        /** The count of execution changes. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
         val CHANGES: VarHandle =
             MethodHandles.lookup().findVarHandle(OpSlot::class.java, "executionChanges", Int::class.javaPrimitiveType)
@@ -439,13 +608,25 @@ internal fun OpSlot.getOpaque(): Int = OpSlot.CURRENT.getOpaque(this) as Int
 /** How many times this thread has entered [id], read from another thread. See [OpSlot.COUNTS]. */
 internal fun OpSlot.countOpaque(id: Int): Long = OpSlot.COUNTS.getOpaque(counts, id + OpSlot.COUNT_PAD) as Long
 
-/** The coarse execution this thread is inside, or null. No fence — see [OpSlot.execution]. */
+/**
+ * The coarse execution this thread is inside, or null: the innermost of the context on it.
+ *
+ * Where the two tiers meet. The sampler reads this and [OpSlot.current] in the same visit, so every
+ * sample carries the pair *(which physical operation, under which logical one)* — which is the
+ * cross-tabulation, and neither tier can produce it alone.
+ *
+ * Kept in the context, not copied onto the thread: a context comes onto a thread and off it by one
+ * field, and a coroutine's context on two threads for a moment - resumed on one before the other has
+ * let it go - has one innermost, not two. Opaque reads for the reason [OpSlot.current]'s are: no fence
+ * on either side, and the publication safety comes from [Execution]'s final fields.
+ */
 @PublishedApi
-internal fun OpSlot.executionOpaque(): Execution? = OpSlot.EXECUTION.getOpaque(this) as Execution?
+internal fun OpSlot.executionOpaque(): Execution? =
+    Context.INNERMOST.getOpaque(OpSlot.CONTEXT.getOpaque(this) as Context) as Execution?
 
 /**
- * Publishes [ctx] as this thread's current coarse execution, counting the change first. See
- * [OpSlot.execution] and [OpSlot.executionChanges].
+ * Publishes [ctx] as this thread's current coarse execution, its context's innermost, counting the
+ * change first. See [executionOpaque] and [OpSlot.executionChanges].
  *
  * The count is raised with a release store, so a sampler that sees it raised also sees every fine
  * label closed before it, and the fence keeps the execution from being seen before the count. On x86
@@ -455,7 +636,14 @@ internal fun OpSlot.executionOpaque(): Execution? = OpSlot.EXECUTION.getOpaque(t
 internal fun OpSlot.setExecutionOpaque(ctx: Execution?) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
-    OpSlot.EXECUTION.setOpaque(this, ctx)
+    Context.INNERMOST.setOpaque(context, ctx)
+}
+
+/** Puts [c] on this thread, counting the change first, as [setExecutionOpaque] does: its innermost is now the thread's. */
+internal fun OpSlot.setContextOpaque(c: Context) {
+    OpSlot.CHANGES.setRelease(this, executionChanges + 1)
+    VarHandle.storeStoreFence()
+    OpSlot.CONTEXT.setOpaque(this, c)
 }
 
 /** The count of execution changes, read by the sampler before the pair. See [OpSlot.executionChanges]. */
@@ -556,6 +744,31 @@ object Profiler {
 
     @Volatile
     private var sampler: Sampler? = null
+
+    /** The session's sampler, for tests that look at its tables once it has stopped. */
+    internal fun runningSampler(): Sampler? = sampler
+
+    /**
+     * Whether a session runs, so threads log the contexts that leave them waiting ([OpSlot.note]): with no
+     * sampler to read the logs they would only grow. Read at every take-off and mount of a context that waits.
+     */
+    @Volatile
+    @JvmField @field:JvmSynthetic
+    internal var logging = false
+
+    /**
+     * Slots retired while a session runs, for the sampler to read the last lines of their logs: a thread
+     * that ends right after letting a context go must not take that line with it.
+     */
+    internal val retiredLogs = java.util.concurrent.ConcurrentLinkedQueue<OpSlot>()
+
+    /**
+     * The list and log of the threads the sampler does not read: a thread past [MAX_SLOTS] writes its lines
+     * and lists its contexts here, and a thread that ends leaves here what still waits on its list. The
+     * sampler reads it as one more slot. Written under its lock, by any thread; no thread runs on it.
+     */
+    internal val stray = OpSlot(-1)
+
     /** This session's number if it counts allocated bytes, else 0. Read at every coarse boundary. */
     @Volatile
     @JvmField @field:JvmSynthetic
@@ -763,6 +976,8 @@ object Profiler {
             }
         }
         retire(s.coarseRoot)
+        synchronized(stray) { s.handOver(stray) }
+        if (logging) retiredLogs.add(s)
     }
 
     /** Folds one departing thread's tree into [retiredCoarse]. */
@@ -862,14 +1077,14 @@ object Profiler {
     /** Threads inside a coarse execution right now, which at the end of a session is a leak. */
     internal fun openExecutions(): Int {
         var n = 0
-        forEachSlot { if (it.execution != null) n++ }
+        forEachSlot { if (it.executionOpaque() != null) n++ }
         return n
     }
 
     /** [openExecutions] by coarse label, each with how many threads are inside one. */
     internal fun openExecutionsByName(): Map<String, Int> {
         val byName = java.util.TreeMap<String, Int>()
-        forEachSlot { s -> s.execution?.let { byName.merge(coarseNameOf(it.type), 1, Int::plus) } }
+        forEachSlot { s -> s.executionOpaque()?.let { byName.merge(coarseNameOf(it.type), 1, Int::plus) } }
         return byName
     }
 
@@ -1068,7 +1283,7 @@ object Profiler {
     }
 
     /** How a failure names the calling thread. */
-    private fun thisThread(): String = "thread ${code(Thread.currentThread().name)}"
+    private fun thisThread(): String = describeThread(Thread.currentThread())
 
     /**
      * A fine `exit(id)` that found [current] open, not `id`: `id` entered below it and an `exit` of
@@ -1188,6 +1403,13 @@ object Profiler {
     /** Fails the run for [label] still open at [place], where its context ended. */
     internal fun failLeftOpen(label: String, place: String) = fail(leftOpenMessage(label, place))
 
+    /**
+     * Fails the run for a fine op left open across a switch of strands on its thread: [label] still open
+     * when [context] [suspended], or when [context] came onto the thread.
+     */
+    internal fun failFineSwitch(label: String, context: String, suspended: Boolean) =
+        fail(if (suspended) fineSuspendedMessage(label, context) else fineCameOnMessage(label, context))
+
     /** Fails the run for [c] put on [slot]'s thread while it is on a thread already. */
     internal fun failInUse(c: Context, slot: OpSlot) {
         val other = c.on
@@ -1225,7 +1447,7 @@ object Profiler {
         // execution borrowed by `within`, is open by design and cannot leak. Named by what was
         // entered, innermost first, not by the label the thread is in now.
         val entered = openIn(top, c.bottom) { it.byEnter }
-        val base = if (c === s.own) 0 else c.savedDepth
+        val base = if (s.frameCount == 0) 0 else s.frames[s.frameCount - 1]!!.savedDepth
         val leaked = when {
             // The coarse half is named first when both leaked, because a coarse execution left open
             // collects a whole request's worth of samples rather than one label's.
@@ -1314,6 +1536,31 @@ object Profiler {
      * per arm in one JVM hits this on every round after the first.
      */
     private var imbalancesAtStart = 0
+
+    /**
+     * Coarse labels opened at the top of a kotlinx pool thread with only the thread's own context on it,
+     * for the life of the process: each in a coroutine TickSnick does not follow. See [Run.unfollowedRoots].
+     */
+    private val unfollowedRoots = java.util.concurrent.atomic.AtomicLong()
+
+    /** [unfollowedRoots] as it stood when the current session began. */
+    private var unfollowedAtStart = 0L
+
+    /** The coarse type of the first of them this session, or -1; and whether there were others. */
+    @Volatile
+    private var unfollowedFirst = -1
+
+    @Volatile
+    private var unfollowedOthers = false
+
+    /** Counts a coarse label of [type] opened at the top of a kotlinx pool thread, in a coroutine not followed. */
+    @PublishedApi
+    internal fun noteUnfollowedRoot(type: Int) {
+        unfollowedRoots.incrementAndGet()
+        val first = unfollowedFirst
+        if (first < 0) unfollowedFirst = type
+        else if (first != type) unfollowedOthers = true
+    }
 
     /** [untrackedSlots] as it stood when the current session began. See [Run.untrackedSlots]. */
     private var untrackedAtStart = 0
@@ -1491,7 +1738,13 @@ object Profiler {
         for (id in 0 until MAX_OPERATIONS) strayFineAtStart[id] = strayFine.get(id)
         for (t in 0 until MAX_COARSE_TYPES) strayCoarseAtStart[t] = strayCoarse.get(t)
         untrackedAtStart = untrackedSlots()
+        unfollowedAtStart = unfollowedRoots.get()
+        unfollowedFirst = -1
+        unfollowedOthers = false
         reclaimedAtStart = reclaimedSlots()
+        // Before the sampler's first tick, which takes every log from where it stands then.
+        retiredLogs.clear()
+        logging = true
         sampler = Sampler((tickMillis * 1_000_000).toLong(), wait, jitter, sampleState = sampleState)
             .also { it.start() }
         clock = ClockProbe().also { it.start() }
@@ -1514,6 +1767,8 @@ object Profiler {
         Logo.once()
         val s = checkNotNull(sampler) { "not sampling" }
         s.shutdown()
+        logging = false
+        retiredLogs.clear()
         // Before the run is built: an op exited where it was not open and still open now fails it.
         strayFailure()?.let { imbalances.incrementAndGet(); s.fail(it) }
         sampler = null
@@ -1596,6 +1851,9 @@ object Profiler {
             stats, s.counters[NO_OP_INDEX], s.ticks, s.span, duration, s.maxSlots, s.duty(), s.failure,
             imbalances = imbalances.get() - imbalancesAtStart, openAtEnd = openSpans(), stateSampled = s.sampleState,
             untrackedSlots = (untrackedSlots() - untrackedAtStart).coerceAtLeast(0),
+            unfollowedRoots = unfollowedRoots.get() - unfollowedAtStart,
+            unfollowedRootName = unfollowedFirst.takeIf { it >= 0 }?.let { coarseNameOf(it) },
+            unfollowedRootOthers = unfollowedOthers,
             reclaimedSlots = (reclaimedSlots() - reclaimedAtStart).coerceAtLeast(0),
             idleWaitingHits = s.idleWaitingHits,
             coarse = coarse,

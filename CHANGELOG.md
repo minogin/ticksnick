@@ -31,6 +31,16 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   a context it read as "this op in this context" while it opened the op on the current thread, the context
   ignored. In a chain, Kotlin's `let` places a label: `list.let { xs -> op(FILTER) { xs.filter { it.valid } } }`.
 
+- **Coroutines, with the new `com.ticksnick:ticksnick-co`.** `Profiler.Coroutines` in a coroutine's context gives
+  it a context of its own, and every coroutine started under it too: a label opened in a coroutine stays with it
+  across suspensions and threads, the coroutines it starts are placed under the label open where they start,
+  and a label left open when the coroutine ends fails the run. Add it once where the coroutines start:
+  `runBlocking(Profiler.Coroutines) { }`, `CoroutineScope(Dispatchers.IO + Profiler.Coroutines)`. It needs
+  kotlinx-coroutines 1.7.0 or later. A fine op open when its coroutine suspends fails the run, and so does one
+  open when a coroutine is resumed or started on its thread, or `runBlocking` runs there. A coroutine is named
+  in a failure by kotlinx's name in its debug mode, `coroutine#5 launched in 'resolve'`, and otherwise by a
+  number given as the failure names it; a failure caused by a coroutine ends with `TickSnick follows coroutines
+  only where ticksnick-co is switched on`.
 - **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
   `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a
   `mount()` and still open at its `close()` fails as left open.

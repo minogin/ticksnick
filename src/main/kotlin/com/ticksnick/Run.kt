@@ -371,8 +371,8 @@ internal fun coarseFloorRaised(fineLabels: Int, allocations: Boolean, bodyNanos:
 internal fun coarseFloorNanos(share: Double, flatFloorNanos: Double, executionNanos: Double): Double =
     maxOf(flatFloorNanos, executionNanos / COARSE_MAX_RUN_SHARE * share)
 
-/** Where a failure says coroutines are the cause: TickSnick does not carry a label across a coroutine's switch. */
-internal const val NO_COROUTINES = "TickSnick does not follow coroutines yet"
+/** Where a failure says a coroutine is the cause: one ticksnick-co follows cannot be, so this one is not followed. */
+internal const val NO_COROUTINES = "TickSnick follows coroutines only where ticksnick-co is switched on"
 
 // A label closed wrong (`closed-wrong`): it was not the last one open in its own context, so time
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names

@@ -219,7 +219,7 @@ class ContextTest {
         assertFails(
             failure,
             "`ctx:9download` opened in thread `worker-1` and closed in thread `worker-3`",
-            "a coroutine suspended inside it; TickSnick does not follow coroutines yet",
+            "a coroutine suspended inside it; TickSnick follows coroutines only where ticksnick-co is switched on",
         )
     }
 

@@ -107,7 +107,7 @@ internal enum class Kind(val text: (List<String>) -> String) {
     // Labels in the wrong place or tier.
     COROUTINES_UNFOLLOWED({ g ->
         "${g[0]} opened ${if (g[1] == "1") "once" else "${g[1]} times"} at the top of a coroutine pool thread, in coroutines TickSnick does not follow, " +
-                "so not under the labels that started them"
+                "so not under the labels that started them${sym.dash}add `Profiler.Coroutines` where those coroutines start, from ticksnick-co"
     }),
     OUTSIDE_COARSE({ g ->
         "${g[0]} of the fine ops' time${if (g[1].isEmpty()) "" else ", mostly ${g[1]},"} ran inside no coarse op${sym.dash}" +

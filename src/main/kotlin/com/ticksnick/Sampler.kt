@@ -241,7 +241,7 @@ internal class Sampler(
     /** Ticks at which at least one thread was doing this type's own work. */
     internal val coarseSelfActiveTicks = LongArray(MAX_COARSE_TYPES)
 
-    /** The most threads seen doing this type's own work at one tick: its row's `Workers`. */
+    /** The most threads seen doing this type's own work at one tick: its row's `Peak threads`. */
     internal val coarseSelfPeak = IntArray(MAX_COARSE_TYPES)
 
     /** As `seenAt`, for [coarseSelfActiveTicks]. */
@@ -340,10 +340,14 @@ internal class Sampler(
     private val pendingNode = arrayOfNulls<CoarsePath>(MAX_SLOTS)
     private var pending = 0
 
-    /** One sample of fine label [f] in [ctx]'s own time, on its path [node]. See `CoarsePath.ownFine`. */
-    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int) {
+    /**
+     * One sample of fine label [f] in [ctx]'s own time, on its path [node], its thread [running] or not. See
+     * `CoarsePath.ownFine`.
+     */
+    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, running: Boolean) {
         val own = node.ownFine ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFine = it }
         own[f]++
+        if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f]++
         if (bump(ctx, FINE_KEY + f) == 1) {
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
             covered[f]++
@@ -541,9 +545,14 @@ internal class Sampler(
         val old = counted(c)
         if (now === old) return false
         if (old != null) offChain(old, c.bottom, -1)
-        if (now != null) offChain(now, c.bottom, 1)
-        c.countedTop = now
-        c.countedBy = if (now == null) null else session
+        // Counted as nothing between the two, so that [isTop] never takes [old]'s parent for the top.
+        c.countedTop = null
+        c.countedBy = null
+        if (now != null) {
+            offChain(now, c.bottom, 1)
+            c.countedTop = now
+            c.countedBy = session
+        }
         return true
     }
 
@@ -558,23 +567,49 @@ internal class Sampler(
     private fun counted(c: Context): Execution? = if (c.countedBy === session) c.countedTop else null
 
     /**
-     * Adds [delta], 1 or -1, to the tables for every execution of one context from [top] down to [bottom],
-     * the one it borrowed: each one's path, and its parent's count of children of its type.
+     * Adds [delta], 1 or -1, to the tables for one context waiting on no thread, [top] its innermost execution:
+     * for every execution of it, down to [bottom], the one it borrowed, its path and its parent's count of children
+     * of its type; for every execution it is inside, its own and those above [bottom] too, a context on no thread
+     * inside it; and [top]'s path one more waiting with its innermost execution there.
      */
     private fun offChain(top: Execution, bottom: Execution?, delta: Int) {
+        top.path?.let { n ->
+            offNode(n).offOwn += delta
+            if (kidsOf(top) > 0) n.offOwnKids += delta
+        }
         var e: Execution? = top
         var d = 0
-        while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
+        var own = true
+        while (e != null && d < MAX_COARSE_DEPTH) {
+            if (e === bottom) own = false
             val node = e.path
             if (node != null) {
-                setHeld(e, delta > 0)
-                offNode(node).offExecs += delta
-                offKid(e.parent, e.type, node, delta)
+                if (own) {
+                    setHeld(e, delta > 0)
+                    offNode(node).offExecs += delta
+                    offKid(e.parent, e.type, node, delta)
+                }
+                offNode(node).offStrands += delta
             }
             e = e.parent
             d++
         }
     }
+
+    /** [e]'s child executions the tables hold, of every type. */
+    private fun kidsOf(e: Execution): Int {
+        val o = e.off
+        return if (o is OffMark && o.by === session) o.kidTotal else 0
+    }
+
+    /** Whether [e] is the innermost execution of a context the tables count waiting on no thread. */
+    private fun isTop(e: Execution): Boolean {
+        val c = e.context ?: return false
+        return counted(c) === e
+    }
+
+    /** Whether [e] waits on no thread as its context's innermost execution, with no child execution held. */
+    private fun bareTop(e: Execution): Boolean = isTop(e) && kidsOf(e) == 0
 
     /** [node], its tables this session's: zeroed and listed the first time this session touches it. */
     private fun offNode(node: CoarsePath): CoarsePath {
@@ -582,6 +617,10 @@ internal class Sampler(
             node.offBy = session
             node.offExecs = 0
             node.offParents = 0
+            node.offStrands = 0
+            node.offOwn = 0
+            node.offOwnKids = 0
+            node.offOwnBusy = 0
             offNodes.add(node)
         }
         return node
@@ -621,6 +660,11 @@ internal class Sampler(
         }
         val before = m.kidCounts[k]
         m.kidCounts[k] = before + delta
+        val total = m.kidTotal
+        m.kidTotal = total + delta
+        // A waiting innermost execution that gets its first child waiting, or loses its last, moves between waiting
+        // for that child and waiting on its own.
+        if ((total == 0) != (total + delta == 0) && isTop(parent)) parent.path?.let { it.offOwnKids += if (total == 0) 1 else -1 }
         if (before == 0 && delta > 0) {
             m.kidNodes[k] = node
             offNode(node).offParents++
@@ -664,14 +708,15 @@ internal class Sampler(
 
     /**
      * What the tables hold, added to every node they hold something on: once per execution, once per parent
-     * with one. A node that holds nothing any more leaves the list, so the tick costs what waits now, not
-     * every node that ever waited; it comes back, zeroed, when something on it waits again.
+     * with one, once per context inside one, and once per execution waiting with nothing under it. A node
+     * that holds nothing any more leaves the list, so the tick costs what waits now, not every node that ever
+     * waited; it comes back, zeroed, when something on it waits again.
      */
     private fun countOff() {
         var i = 0
         while (i < offNodes.size) {
             val n = offNodes[i]
-            if (n.offExecs == 0 && n.offParents == 0) {
+            if (n.offExecs == 0 && n.offParents == 0 && n.offStrands == 0 && n.offOwn == 0) {
                 n.offBy = null
                 val last = offNodes.removeAt(offNodes.size - 1)
                 if (last !== n) offNodes[i] = last
@@ -679,6 +724,9 @@ internal class Sampler(
             }
             n.instanceTicks += n.offExecs
             n.coveredTicks += n.offParents
+            n.offThreadTicks += n.offStrands
+            n.offOwnTicks += n.offOwn - n.offOwnKids - n.offOwnBusy
+            n.offOwnBusy = 0
             i++
         }
     }
@@ -1061,7 +1109,7 @@ internal class Sampler(
                                 pendingCtx[pending] = ctx
                                 pendingNode[pending] = own
                                 pending++
-                            } else countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c)
+                            } else countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c, !waiting)
                         }
                         // No fine label open, so this sample is the span's own work rather than
                         // something nested in it. Counted here, where the innermost execution and the
@@ -1111,6 +1159,9 @@ internal class Sampler(
                                 if (!held(p)) {
                                     node.instanceTicks++
                                     if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks++
+                                } else if (bareTop(p)) {
+                                    // Waiting on no thread, and a thread under it: it waits for that thread.
+                                    node.offOwnBusy++
                                 }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
@@ -1209,10 +1260,11 @@ internal class Sampler(
                 prevCount[idx] = n
             }
             // A waiting thread with somebody else under the same execution is waiting for them, and
-            // that time is theirs, already counted under their labels; alone, it is its own.
+            // that time is theirs, already counted under their labels; alone, it is its own. Somebody
+            // else is another thread, or a child execution waiting on no thread.
             for (k in 0 until pending) {
                 val x = pendingCtx[k]!!
-                if (countOf(x, OCCUPIED) <= 1) countOwn(x, pendingNode[k]!!, NO_OP_INDEX)
+                if (countOf(x, OCCUPIED) <= 1 && kidsOf(x) == 0) countOwn(x, pendingNode[k]!!, NO_OP_INDEX, false)
                 pendingCtx[k] = null
                 pendingNode[k] = null
             }

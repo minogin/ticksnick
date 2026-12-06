@@ -157,6 +157,9 @@ internal class OffMark(@JvmField val by: Any) {
     /** Counted open by the sampler's tables, as part of a context waiting on no thread. */
     @JvmField var held = false
 
+    /** The child executions held, of every type: [kidCounts] added up. */
+    @JvmField var kidTotal = 0
+
     /** The child types with an execution held, [kidCounts] of each, [kidNodes] the node credited for it. */
     @JvmField var kidTypes = IntArray(2) { -1 }
     @JvmField var kidCounts = IntArray(2)
@@ -424,7 +427,24 @@ internal class CoarsePath(
      */
     @JvmField var offExecs: Int = 0
     @JvmField var offParents: Int = 0
+    /**
+     * Also the tables', and added every tick: [offStrands] contexts waiting on no thread with an execution open
+     * on this path or under it, into [offThreadTicks]; [offOwn] waiting with their innermost execution here, of
+     * which [offOwnKids] have a child execution waiting too, and [offOwnBusy] this tick a thread under them - the
+     * rest, waiting with nothing under them, into [offOwnTicks].
+     */
+    @JvmField var offStrands: Int = 0
+    @JvmField var offOwn: Int = 0
+    @JvmField var offOwnKids: Int = 0
+    @JvmField var offOwnBusy: Int = 0
     @JvmField var offBy: Any? = null
+    /** Ticks times the contexts on no thread inside an execution on this path: `Off thread`. See `CoarseNode.offThread`. */
+    @JvmField var offThreadTicks: Long = 0
+    /**
+     * Ticks an execution on this path waited on no thread with nothing under it, one per execution per tick: its
+     * own time off thread, the `- off thread` row.
+     */
+    @JvmField var offOwnTicks: Long = 0
     /** Inclusive hits by the fine operation they caught, last entry no fine label. Allocated on the first hit. */
     @JvmField var fine: LongArray? = null
     /** Fine calls made directly under this path, by fine id. Written by the owner at coarse boundaries. */
@@ -445,6 +465,8 @@ internal class CoarsePath(
     @JvmField var ownFine: LongArray? = null
     /** Of those, one per execution per tick: the executions on this path with that label running. */
     @JvmField var ownFineCovered: LongArray? = null
+    /** Of [ownFine], the samples whose thread was runnable. */
+    @JvmField var ownFineRunning: LongArray? = null
     /**
      * Pause time charged to this node: every pause the sampler saw, charged once to every path
      * open at the tick that followed it, on the node of one of the threads that had it open. See
@@ -522,6 +544,8 @@ internal class CoarsePath(
         runningInclusiveHits += o.runningInclusiveHits
         instanceTicks += o.instanceTicks
         coveredTicks += o.coveredTicks
+        offThreadTicks += o.offThreadTicks
+        offOwnTicks += o.offOwnTicks
         pausedNanos += o.pausedNanos
         val of = o.fine
         if (of != null) {
@@ -537,6 +561,11 @@ internal class CoarsePath(
         if (oc != null) {
             val f = ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { ownFineCovered = it }
             for (i in f.indices) f[i] += oc[i]
+        }
+        val or = o.ownFineRunning
+        if (or != null) {
+            val f = ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { ownFineRunning = it }
+            for (i in f.indices) f[i] += or[i]
         }
         val ocalls = o.calls
         if (ocalls != null) {
@@ -565,9 +594,12 @@ internal class CoarsePath(
         runningInclusiveHits = 0
         instanceTicks = 0
         coveredTicks = 0
+        offThreadTicks = 0
+        offOwnTicks = 0
         fine?.fill(0L)
         ownFine?.fill(0L)
         ownFineCovered?.fill(0L)
+        ownFineRunning?.fill(0L)
         calls?.fill(0L)
         pausedNanos = 0
         slowNanos?.fill(0L)

@@ -403,7 +403,11 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             mapOf(
                 EXECUTIONS to overAll { _, n -> n.count.toDouble() },
                 PER_PARENT to overAll { i, n -> parents[i]?.takeIf { it.count > 0 }?.let { n.count.toDouble() / it.count } ?: Double.NaN },
-                PARALLEL to overAll { _, n -> parallelFigure(n.parallel) },
+                IN_FLIGHT to overAll { _, n -> parallelFigure(n.parallel) },
+                THREADS to overAll { _, n -> n.threads },
+                RUNNING to overAll { i, n -> if (runs[i].stateSampled) n.running else Double.NaN },
+                BLOCKED to overAll { i, n -> if (runs[i].stateSampled) n.threads - n.running else Double.NaN },
+                OFF_THREAD to overAll { _, n -> n.offThread },
                 WALL to wall(m),
                 PARENT_SHARE to estimateOf(m) { i, n ->
                     val parent = parents[i]
@@ -417,20 +421,12 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 P90 to timed { it.percentileNanos(0.90) },
                 P99 to timed { it.percentileNanos(0.99) },
                 MAX to timed { it.spanMaxNanos.toDouble() },
-                WALL_WAITING to overAll { i, n -> waiting(runs[i], n.inclusiveHits, n.runningInclusiveHits) },
             ).filterKeys { (it != PARENT_SHARE || parents.any { p -> p != null }) && counted(it) },  // a root has no parent to be a share of
             nodes.size,
             children = (children + drawn).sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 },
             slowest = m.nodes.flatMap { it?.slowest.orEmpty() }.sortedByDescending { it.nanos }.take(m.nodes.maxOf { it?.slowest?.size ?: 0 }),
         )
     }
-
-    /**
-     * The waiting share of a row in [run]: NaN, left out of the mean, where the run did not read the
-     * thread state or caught the row in no sample. Neither is a measured 0% waiting.
-     */
-    private fun waiting(run: Run, inclusive: Long, running: Long): Double =
-        if (!run.stateSampled || inclusive == 0L) Double.NaN else (inclusive - running).toDouble() / inclusive
 
     /**
      * The fine labels in the own time of the row [m], in the runs [nodes]: every one any run has, none left out. A
@@ -442,7 +438,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             val of = nodes.associateWith { i -> rows[i]!!.firstOrNull { it.name == name } }
             fun anyOver0(v: List<Double>) = Estimate(v.takeIf { it.any { x -> x > 0 } } ?: emptyList())
             val calls = nodes.mapNotNull { i ->
-                val c = of[i]?.calls ?: if (name != "unlabelled" && m.nodes[i]!!.calls.isNotEmpty()) 0L else -1L
+                val c = of[i]?.calls ?: if (name != UNLABELLED_ROW && name != OFF_THREAD_ROW && m.nodes[i]!!.calls.isNotEmpty()) 0L else -1L
                 c.takeIf { it >= 0 }?.let { i to it }
             }
             val ofTimed = m.present
@@ -454,7 +450,9 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                         calls.takeIf { it.size == nodes.size }.orEmpty().filter { m.nodes[it.first]!!.count > 0 }
                             .map { (i, c) -> c.toDouble() / m.nodes[i]!!.count }
                     ),
-                    PARALLEL to Estimate(nodes.mapNotNull { of[it]?.parallel }.map(::parallelFigure).filter { !it.isNaN() }),
+                    THREADS to Estimate(nodes.mapNotNull { of[it]?.threads }.filter { !it.isNaN() }),
+                    RUNNING to Estimate(nodes.mapNotNull { of[it]?.running }.filter { !it.isNaN() }),
+                    BLOCKED to Estimate(nodes.mapNotNull { i -> of[i]?.let { it.threads - it.running } }.filter { !it.isNaN() }),
                     WALL to anyOver0(ofTimed.map { of[it]?.wallNanos ?: 0.0 }),
                     PARENT_SHARE to anyOver0(ofTimed.map { i -> of[i]?.share?.takeIf { !it.isNaN() }?.times(100) ?: 0.0 }),
                     // A run where the label was called and never sampled counts at 0, as in Wall; never
@@ -462,11 +460,17 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     MEAN to anyOver0(nodes.mapNotNull { i ->
                         of[i]?.perCallNanos?.takeIf { !it.isNaN() } ?: calls.firstOrNull { it.first == i }?.second?.takeIf { it > 0 }?.let { 0.0 }
                     }),
-                ).let { if (name == "unlabelled") it - listOf(EXECUTIONS, PER_PARENT, MEAN) else it },  // no label: nothing called
+                ).let {
+                    when (name) {
+                        UNLABELLED_ROW -> it - listOf(EXECUTIONS, PER_PARENT, MEAN)  // no label: nothing called
+                        OFF_THREAD_ROW -> it.filterKeys { c -> c == WALL || c == PARENT_SHARE }  // no label and no thread
+                        else -> it
+                    }
+                },
                 nodes.count { of[it] != null },
                 own = true,
             )
-            if (name != "unlabelled" && nodes.any { runs[it].ownRowsOf(m.nodes[it]!!) != null }) counted += row
+            if (name != UNLABELLED_ROW && name != OFF_THREAD_ROW && nodes.any { runs[it].ownRowsOf(m.nodes[it]!!) != null }) counted += row
             row
         }
     }
@@ -509,11 +513,21 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     P90 to of { _, c, _ -> c.percentileNanos(0.90) },
                     P99 to of { _, c, _ -> c.percentileNanos(0.99) },
                     MAX to of { _, c, _ -> c.spanMaxNanos.toDouble() },
-                    WALL_WAITING to of { i, c, _ -> waiting(runs[i], c.inclusiveHits, c.runningInclusiveHits) },
+                    // Over every parent op: the threads inside it, against the time any parent had one open.
+                    THREADS to of { _, _, n -> perCovered(n) { it.inclusiveHits } },
+                    RUNNING to of { i, _, n -> if (runs[i].stateSampled) perCovered(n) { it.runningInclusiveHits } else Double.NaN },
+                    BLOCKED to of { i, _, n -> if (runs[i].stateSampled) perCovered(n) { it.inclusiveHits - it.runningInclusiveHits } else Double.NaN },
+                    OFF_THREAD to of { _, _, n -> if (n.any { it.offThreadTicks < 0 }) Double.NaN else perCovered(n) { it.offThreadTicks } },
                 ).filterKeys(::counted),
                 with.size,
             )
         }
+    }
+
+    /** [f] summed over [nodes], at once: over the ticks a parent execution had one of them open. NaN if none did. */
+    private fun perCovered(nodes: List<CoarseNode>, f: (CoarseNode) -> Long): Double {
+        val covered = nodes.sumOf { it.coveredTicks }
+        return if (covered == 0L) Double.NaN else nodes.sumOf(f).toDouble() / covered
     }
 
     /**
@@ -590,7 +604,6 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 mapOf(
                     THREAD_SHARE to of { _, r -> r.shareOf() * 100 },
                     THREAD_TIME to of { p, r -> r.hits * p.stepNanos },
-                    OWN_WAITING to of { p, r -> if (p.stateSampled) r.waitingShare else Double.NaN },
                     CALLS to of { _, r -> r.calls.toDouble() },
                     PER_CALL to of { _, r -> r.perCallNanos() },
                     LONG_CALLS to long { _, r -> r.stuckInstances.toDouble() },
@@ -598,10 +611,17 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     LONGEST to long { p, r -> r.longestStuckTicks * p.stepNanos },
                     WALL_TIME to of { p, r -> r.activeTicks * p.stepNanos },
                     CONCURRENCY to of { _, r -> r.concurrency },
-                    WORKERS to of { _, r -> r.workers },
+                    OWN_RUNNING to of { p, r -> if (p.stateSampled) r.running else Double.NaN },
+                    OWN_BLOCKED to of { p, r -> if (p.stateSampled) r.concurrency - r.running else Double.NaN },
+                    PEAK_THREADS to of { _, r -> r.peakThreads },
                     POOL to of { _, r -> r.pool },
-                    // Time outside every operation was not called and ran on no workers: only its time applies.
-                ).let { if (rows[present.first()][label]!!.name == Run.NO_OPERATION) it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == OWN_WAITING } else it },
+                    // Time outside every operation was not called and has no peak or pool: its time, and how many
+                    // threads were in it at once, running or blocked.
+                ).let {
+                    if (rows[present.first()][label]!!.name == Run.NO_OPERATION)
+                        it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == CONCURRENCY || c == OWN_RUNNING || c == OWN_BLOCKED }
+                    else it
+                },
                 present.size,
                 coarse = rows[present.first()][label]!!.coarse,
             )
@@ -691,14 +711,24 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             wallTable.rows.forEach { walk(it) }
         }
         val anyOwn = all.any { it.own }
+        val parallelism = view.shows(Lens.PARALLELISM, lenses)
+        // A sum across the two kinds holds only on a row with no child ops, so the line comes with the first parent.
+        if (all.any { r -> !r.own && r.children.any { !it.own } }) add(
+            "  ${if (parallelism) "In flight, Executions" else "Executions"} and Per parent count the row's own executions;" +
+                    " every other column includes its child ops"
+        )
         if (wallTable.splitLeaves && anyOwn) add(
             "  Rows marked $SPLIT_MARK split their parent op's time by the innermost fine op. Each sample counts once, so they add up" +
                     " to 100%. A fine op with child ops shows only its own time"
         )
         if (!wallTable.splitLeaves && anyOwn) add(
             "  A row marked $SPLIT_MARK shows a fine op in its parent op's own time, outside the parent op's coarse child ops. " +
-                    (if (view.shows(Lens.PARALLELISM, lenses)) "Its Parallel is how many threads ran it at once in one execution of the parent op. " else "") +
+                    (if (parallelism) "Its Threads counts the threads that ran it at once in one execution of the parent op. " else "") +
                     "A fine op with child ops shows only its own time"
+        )
+        if (all.any { it.own && it.name == OFF_THREAD_ROW }) add(
+            "  $SPLIT_MARK $OFF_THREAD_ROW is the parent op's own time on no thread: an execution waiting for a reply or for a free" +
+                    " thread, with no child op and no thread under it"
         )
         if (all.any { it.own && (it.figures[EXECUTIONS]?.n ?: 0) != 0 }) add(
             "  On a row marked $SPLIT_MARK, Executions is the op's calls at that place in the tree, and Per parent is its calls per" +

@@ -52,13 +52,13 @@ class BriefViewTest {
         assertEquals(2, heads.size, lines.joinToString("\n"))
         val (wall, own) = heads
         for (name in listOf("Executions", "Per parent", "Wall v", "% parent", "Mean")) assertTrue(name in wall, wall)
-        for (name in listOf("Parallel", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
+        for (name in listOf("In flight", "Threads", "Off thread", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
         for (name in listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call")) assertTrue(name in own, own)
-        for (name in listOf("Waiting", "Long calls", "Longest", "Wall-time", "Concurrency", "Workers", "Pool")) assertFalse(name in own, own)
+        for (name in listOf("Long calls", "Longest", "Wall-time", "Concurrency", "Running", "Peak threads", "Pool")) assertFalse(name in own, own)
         fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
         val full = "--view full shows every lens and every interval"
-        assertEquals("Lenses not shown: Parallelism, Waiting, Memory, Latency - open one with --lens; $full", after("NESTED WALL TIME"))
-        assertEquals("Lenses not shown: Parallelism, Waiting, Latency - open one with --lens; $full", after("OWN THREAD-TIME"))
+        assertEquals("Lenses not shown: Parallelism, Memory, Latency - open one with --lens; $full", after("NESTED WALL TIME"))
+        assertEquals("Lenses not shown: Parallelism, Latency - open one with --lens; $full", after("OWN THREAD-TIME"))
     }
 
     /**
@@ -76,10 +76,10 @@ class BriefViewTest {
             fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
             val (wall, own) = lines.filter { it.startsWith("Op ") }
             for (name in listOf("p50", "p90", "p99", "Max")) assertTrue(name in wall, wall)
-            for (name in listOf("Parallel", "Paused", "Waiting")) assertFalse(name in wall, wall)
+            for (name in listOf("In flight", "Threads", "Paused", "Waiting")) assertFalse(name in wall, wall)
             for (name in listOf("Long calls", "Long time", "Longest")) assertTrue(name in own, own)
-            assertEquals("Lenses not shown: Parallelism, Waiting, Memory - open one with --lens; $full", after("NESTED WALL TIME"))
-            assertEquals("Lenses not shown: Parallelism, Waiting - open one with --lens; $full", after("OWN THREAD-TIME"))
+            assertEquals("Lenses not shown: Parallelism, Memory - open one with --lens; $full", after("NESTED WALL TIME"))
+            assertEquals("Lenses not shown: Parallelism - open one with --lens; $full", after("OWN THREAD-TIME"))
         }
         val all = b.render(lenses = Lens.entries.toSet()).lines()
         assertEquals("All lenses shown; --view full also shows every interval", all[all.indexOfFirst { it.startsWith("NESTED WALL TIME") } + 1])
@@ -196,11 +196,11 @@ class BriefViewTest {
         for (view in View.entries) {
             val full = view == View.FULL
             val wallHeads = listOf("Wall v", "% parent", "Executions", "Per parent", "Mean") +
-                    if (full) listOf("Parallel", "Waiting", "Paused", "p50", "p90", "p99", "Max") else emptyList()
+                    if (full) listOf("In flight", "Threads", "[Running", "Blocked]", "Off thread", "Paused", "p50", "p90", "p99", "Max") else emptyList()
             val ownHeads = listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call") +
-                    if (full) listOf("Wall-time", "Concurrency", "Workers", "Pool", "Waiting", "Long calls", "Long time", "Longest") else emptyList()
-            val wallBand = basis + if (full) listOf("Parallelism", "Waiting", "Memory", "Latency") else emptyList()
-            val ownBand = basis + if (full) listOf("Parallelism", "Waiting", "Latency") else emptyList()
+                    if (full) listOf("Wall-time", "Concurrency", "[Running", "Blocked]", "Peak threads", "Pool", "Long calls", "Long time", "Longest") else emptyList()
+            val wallBand = basis + if (full) listOf("Parallelism", "Memory", "Latency") else emptyList()
+            val ownBand = basis + if (full) listOf("Parallelism", "Latency") else emptyList()
             for (text in listOf(b.render(view = view), Profile.diff(b, a, view = view))) {
                 val lines = text.lines()
                 // A table's heads have the band right above them; the block under the wall table has none.
@@ -329,7 +329,7 @@ class BriefViewTest {
         val latency = out("--lens", "latency", "render", before.toString())
         assertTrue("p99" in latency && "Concurrency" !in latency, latency)
         val two = out("--lens", "LATENCY", "--unicode", "--lens", "parallelism", "render", before.toString())
-        assertTrue("p99" in two && "Concurrency" in two && "Lenses not shown: Waiting, Memory" in two, two)
+        assertTrue("p99" in two && "Concurrency" in two && "Lenses not shown: Memory" in two, two)
         assertEquals(2, Cli.run(arrayOf("--lens", "speed", "render", before.toString())))
         assertEquals(2, Cli.run(arrayOf("--lens")))
     }

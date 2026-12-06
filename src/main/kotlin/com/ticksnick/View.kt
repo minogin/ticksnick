@@ -23,11 +23,11 @@ enum class View {
  * is the problem. [Profile.render] and [Profile.diff] take the ones to open; the full view has them all.
  */
 enum class Lens {
-    /** How an operation spreads over threads: how many at once, how many in all. */
+    /**
+     * How an operation spreads over threads, and how it waits: how many of it at once, how many threads inside,
+     * running or blocked, and how much waited on no thread.
+     */
     PARALLELISM,
-
-    /** How much of its time it was parked, blocked or in I/O. */
-    WAITING,
 
     /** What it allocated, and the collector's pauses charged to it. */
     MEMORY,

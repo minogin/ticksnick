@@ -220,8 +220,11 @@ internal object RunStore {
             line(k + "pausedNanos", n.pausedNanos)
             line(k + "instanceTicks", n.instanceTicks)
             line(k + "coveredTicks", n.coveredTicks)
+            if (n.offThreadTicks >= 0) line(k + "offThreadTicks", n.offThreadTicks)
+            if (n.offOwnTicks >= 0) line(k + "offOwnTicks", n.offOwnTicks)
             if (n.ownFine.isNotEmpty()) sparse(k + "ownFine", n.ownFine)
             if (n.ownFineCovered.isNotEmpty()) sparse(k + "ownFineCovered", n.ownFineCovered)
+            if (n.ownFineRunning.isNotEmpty()) sparse(k + "ownFineRunning", n.ownFineRunning)
             if (n.calls.isNotEmpty()) sparse(k + "calls", n.calls)
             if (n.allocated != 0L) line(k + "allocated", n.allocated)
             if (n.allocatedUnknown) line(k + "allocatedUnknown", true)
@@ -364,6 +367,9 @@ internal object RunStore {
                 // Optional: without them a node has no own fine rows (see Run.ownRowsOf).
                 ownFine = if (k + "ownFine" in m) sparse(k + "ownFine", MAX_OPERATIONS + 1) else LongArray(0),
                 ownFineCovered = if (k + "ownFineCovered" in m) sparse(k + "ownFineCovered", MAX_OPERATIONS + 1) else LongArray(0),
+                // Optional: without them Off thread, Running and Blocked are unknown, and there is no off-thread row.
+                ownFineRunning = if (k + "ownFineRunning" in m) sparse(k + "ownFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
+                offThreadTicks = m[k + "offThreadTicks"]?.toLong() ?: -1L, offOwnTicks = m[k + "offOwnTicks"]?.toLong() ?: -1L,
                 // Optional: without them a fine row under a coarse one has no calls (see Run.ownRowsOf).
                 calls = if (k + "calls" in m) sparse(k + "calls", MAX_OPERATIONS) else LongArray(0),
                 // Optional: only a session that counted them has any.

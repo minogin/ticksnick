@@ -5,7 +5,7 @@ import kotlin.system.exitProcess
 
 internal const val USAGE =
     "usage: [options] render <folder> | [options] diff <before folder> <after folder>; " +
-            "options: --unicode, --view brief|full, --lens parallelism|waiting|memory|latency (repeatable), " +
+            "options: --unicode, --view brief|full, --lens parallelism|memory|latency (repeatable), " +
             "--filter \"<condition>\" (repeatable), such as --filter \"wall >= 100ms\" or --filter \"change(wall) <= -5%\""
 
 /**

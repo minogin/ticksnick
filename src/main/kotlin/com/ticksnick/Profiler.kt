@@ -1835,9 +1835,11 @@ object Profiler {
             spanMinNanos = if (n.count == 0L) 0L else n.minNanos, spanMaxNanos = n.maxNanos,
             spans = n.spans, inclusiveHits = n.inclusiveHits, runningInclusiveHits = n.runningInclusiveHits,
             instanceTicks = n.instanceTicks, coveredTicks = n.coveredTicks,
+            offThreadTicks = n.offThreadTicks, offOwnTicks = n.offOwnTicks,
             // Zeros rather than empty for a path never caught in its own time: empty means a run
             // saved without these, and such a path still has its calls to show.
             ownFine = n.ownFine ?: LongArray(MAX_OPERATIONS + 1), ownFineCovered = n.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1),
+            ownFineRunning = n.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1),
             calls = n.calls ?: LongArray(MAX_OPERATIONS),
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,

@@ -743,7 +743,7 @@ internal fun labelledDuty(
             // reader who is told that is in a different position from one who is not.
             invisible += max(0.0, f - w) * hits
             // Only the off-CPU the state read cannot see, and no more of it than there is labelled
-            // time reading RUNNABLE. The visible waiting is left out: each row's Waiting shows it.
+            // time reading RUNNABLE. The visible waiting is left out: each row's Blocked shows it.
             labelledRunnable += slotLabelled[i] - slotLabelledWaiting[i]
             runnableStall += hiddenSamples(hits, slotLabelled[i], slotWaiting[i], slotLabelledWaiting[i], cpuNanos[i], wall)
             // Capped by `f` as well, so that using the state read can never produce a *worse*
@@ -784,7 +784,7 @@ internal class Duty internal constructor(
      *
      * [labelledDuty] counts the waiting the state read saw inside labels as possibly not CPU, which
      * is right for a share read as CPU, and so it stays the ceiling on `working`. But that
-     * warning is about `Runnable`, and that waiting is not hidden in it: each row's `Waiting` shows it.
+     * warning is about `Runnable`, and that waiting is not hidden in it: each row's `Blocked` shows it.
      * A thread parked in `Future.get()` inside a label is almost all waiting, in plain sight, and
      * counted in [labelledDuty] it can make up half the bound.
      */

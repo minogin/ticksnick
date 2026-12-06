@@ -11,11 +11,16 @@ import kotlin.math.sqrt
 internal const val SPLIT_MARK = "-"
 
 /**
- * Executions at once - or, on a row in a coarse op's own time, threads at once in one execution - under
- * which a row reads 1.0, in `Parallel` and in what Wall is divided by. Sampled figures, so a tenth over
- * one is noise rather than work running side by side. See [parallelFigure].
+ * Executions at once under which a row reads 1.0, in `In flight` and in what Wall is divided by. Sampled
+ * figures, so a tenth over one is noise rather than work running side by side. See [parallelFigure].
  */
 internal const val PARALLEL_NOISE = 1.1
+
+/** The row in a coarse op's own time under no fine label. */
+internal const val UNLABELLED_ROW = "unlabelled"
+
+/** The row of a coarse op's own time on no thread: waiting, with nothing under it. See [Run.ownRowsOf]. */
+internal const val OFF_THREAD_ROW = "off thread"
 
 /** How far the achieved step may be from the one asked before the `Sampling` line names both. */
 internal const val ASKED_STEP_TOLERANCE = 0.05
@@ -182,7 +187,7 @@ internal fun perParentText(perParent: Double): String = when {
 }
 
 /**
- * **A sampled parallelism as `Parallel` prints it, and as a coarse row's Wall is divided by it**, the one
+ * **A sampled parallelism as `In flight` prints it, and as a coarse row's Wall is divided by it**, the one
  * rule for both: 1.0 under [PARALLEL_NOISE], so a row that ran one at a time reads 1.0 and never 1.05;
  * NaN where it is not known, a path no sample caught open.
  */
@@ -724,6 +729,13 @@ internal class CoarseNode internal constructor(
     val instanceTicks: Long = 0,
     /** Ticks with a parent execution holding at least one execution on this path open, one per parent per tick. */
     val coveredTicks: Long = 0,
+    /** Ticks times the contexts waiting on no thread inside an execution on this path; -1 in a run saved without it. See [offThread]. */
+    val offThreadTicks: Long = -1,
+    /**
+     * Ticks an execution on this path waited on no thread with nothing under it, one per execution per tick; -1 in
+     * a run saved without it. The `- off thread` row; see [Run.ownRowsOf].
+     */
+    val offOwnTicks: Long = -1,
     /**
      * This path's own time by fine label, last entry no label: samples whose innermost execution was
      * one here, and of those, one per execution per tick. Empty in a run saved without
@@ -731,6 +743,8 @@ internal class CoarseNode internal constructor(
      */
     internal val ownFine: LongArray = LongArray(0),
     internal val ownFineCovered: LongArray = LongArray(0),
+    /** Of [ownFine], the samples whose thread was runnable; empty in a run saved without them. */
+    internal val ownFineRunning: LongArray = LongArray(0),
     /**
      * Fine calls made directly under an execution on this path, by fine id: counted, not sampled.
      * Empty in a run saved without them.
@@ -753,6 +767,23 @@ internal class CoarseNode internal constructor(
      * ran at a time at all. Sampled; NaN for a path never caught open.
      */
     val parallel: Double get() = if (coveredTicks == 0L) Double.NaN else instanceTicks.toDouble() / coveredTicks
+
+    /**
+     * **`Threads`: how many threads were inside this path's executions at once,** over the same ticks as
+     * [parallel] - while the parent execution had one of them open: child ops' and forks' threads included, and a
+     * caller waiting on its workers, which holds its own thread. NaN for a path never caught open.
+     */
+    val threads: Double get() = if (coveredTicks == 0L) Double.NaN else inclusiveHits.toDouble() / coveredTicks
+
+    /** Of [threads], those runnable: `Running`. `Blocked` is the rest. */
+    val running: Double get() = if (coveredTicks == 0L) Double.NaN else runningInclusiveHits.toDouble() / coveredTicks
+
+    /**
+     * **`Off thread`: how many contexts inside this path's executions waited on no thread at once,** over the
+     * same ticks as [parallel]: the row's own and its child ops'. NaN for a path never caught open, or a run saved
+     * without it.
+     */
+    val offThread: Double get() = if (coveredTicks == 0L || offThreadTicks < 0) Double.NaN else offThreadTicks.toDouble() / coveredTicks
 
     /** As [CoarseStat.percentileNanos]. */
     fun percentileNanos(p: Double): Double = spanPercentile(spans, count, spanMinNanos, spanMaxNanos, p)
@@ -1290,12 +1321,13 @@ class Run internal constructor(
 
     /**
      * One fine label in a coarse row's own time: its wall, how many threads ran it at a time in one
-     * execution, its share of the row; its calls on the row's path, counted, -1 for unlabelled time
-     * or a run saved without them; and its own thread-time per call, NaN without either.
+     * execution and of those how many were runnable, its share of the row; its calls on the row's path,
+     * counted, -1 for unlabelled time or a run saved without them; and its own thread-time per call, NaN
+     * without either. Or the row's own time on no thread, [OFF_THREAD_ROW], with its wall and share only.
      */
     internal class OwnRow internal constructor(
-        val name: String, val wallNanos: Double, val parallel: Double, val share: Double,
-        val calls: Long = -1, val perCallNanos: Double = Double.NaN,
+        val name: String, val wallNanos: Double, val threads: Double, val share: Double,
+        val calls: Long = -1, val perCallNanos: Double = Double.NaN, val running: Double = Double.NaN,
     )
 
     /**
@@ -1317,15 +1349,21 @@ class Run internal constructor(
      * A label with calls on the path and no sample there is a row too, at no time: too short or too
      * rare to be caught, and still run here. Without it a label that ran under two rows would look
      * as if it had one.
+     *
+     * **And the row's own time on no thread, [OFF_THREAD_ROW]:** the ticks an execution of the row waited on
+     * no thread as the innermost of its context, with nothing under it - no thread, no child execution
+     * waiting -, turned into wall time as a label's are. An execution waiting for its children is waiting
+     * for them, and that time is theirs, as a caller parked on its join is.
      */
     internal fun ownRowsOf(n: CoarseNode): List<OwnRow>? {
         if (n.ownFineCovered.isEmpty()) return null
         val d = divisors[n] ?: return null
         val wall = n.spanSumNanos / d
         val counted = n.calls.isNotEmpty()
+        val split = n.ownFineRunning.isNotEmpty() && stateSampled
         fun callsOf(f: Int): Long = if (counted && f < MAX_OPERATIONS) n.calls[f] else -1L
-        return (0..MAX_OPERATIONS).filter { n.ownFineCovered[it] > 0 || callsOf(it) > 0 }.map { f ->
-            val name = if (f == NO_OP_INDEX) "unlabelled" else operations.firstOrNull { it.id == f }?.name ?: "#$f"
+        val labels = (0..MAX_OPERATIONS).filter { n.ownFineCovered[it] > 0 || callsOf(it) > 0 }.map { f ->
+            val name = if (f == NO_OP_INDEX) UNLABELLED_ROW else operations.firstOrNull { it.id == f }?.name ?: "#$f"
             val calls = callsOf(f)
             if (n.ownFineCovered[f] == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, calls)
             else {
@@ -1333,9 +1371,14 @@ class Run internal constructor(
                 OwnRow(
                     name, w, n.ownFine[f].toDouble() / n.ownFineCovered[f], if (wall > 0) w / wall else Double.NaN,
                     calls, if (calls > 0) n.ownFine[f] * stepNanos / calls else Double.NaN,
+                    if (split) n.ownFineRunning[f].toDouble() / n.ownFineCovered[f] else Double.NaN,
                 )
             }
-        }.sortedByDescending { it.wallNanos }
+        }
+        val off = if (n.offOwnTicks > 0) (n.offOwnTicks * stepNanos / d).let { w ->
+            listOf(OwnRow(OFF_THREAD_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
+        } else emptyList()
+        return (labels + off).sortedByDescending { it.wallNanos }
     }
 
     /** This run as a folder of one: a run's report is its profile's. */
@@ -1349,7 +1392,7 @@ class Run internal constructor(
         if (n.children.isNotEmpty() || n.inclusiveHits <= 0) return emptyList()
         val wall = wallsOf()[n] ?: n.spanSumNanos.toDouble()
         return operations.map { it.name to n.fine[it.id] }
-            .plus("unlabelled" to n.fine[NO_OP_INDEX])
+            .plus(UNLABELLED_ROW to n.fine[NO_OP_INDEX])
             .filter { it.second > 0 }
             .sortedByDescending { it.second }
             .map { (name, hits) -> (hits.toDouble() / n.inclusiveHits).let { OwnRow(name, if (n.count > 0) wall * it else 0.0, Double.NaN, it) } }
@@ -1471,8 +1514,8 @@ class Run internal constructor(
         appendLine()
         appendLine("HOW TO READ THIS")
         appendLine("  thread-time is sampled and summed over all threads, in ACTIVE time; it is NOT CPU time")
-        appendLine("  waiting is part of the thread-time next to it, NOT extra to it")
-        appendLine("  concurrency is how many threads are INSIDE an op at once, running or parked; it is NOT a speedup")
+        appendLine("  in flight counts executions, NOT threads: an execution waiting off thread holds none")
+        appendLine("  concurrency is how many threads are INSIDE an op at once, running or blocked; it is NOT a speedup")
         appendLine("  a share is where time went, NOT what removing the op would save")
         appendLine("  every column explained: docs/output.md")
     }
@@ -1540,12 +1583,15 @@ class Run internal constructor(
         /** `Concurrency`: threads inside at once, averaged over the ticks where any were. NaN when never seen. */
         val concurrency: Double get() = if (activeTicks == 0L) Double.NaN else hits.toDouble() / activeTicks
 
+        /** Of [concurrency], the threads runnable: `Running`. `Blocked` is the rest. */
+        val running: Double get() = if (activeTicks == 0L) Double.NaN else runningHits.toDouble() / activeTicks
+
         /**
-         * `Workers`: the most threads seen inside at one tick, the series whose mean is [concurrency].
+         * `Peak threads`: the most threads seen inside at one tick, the series whose mean is [concurrency].
          * Detected rather than measured, so a lower bound: a burst between two ticks is not seen.
          * NaN when never seen.
          */
-        val workers: Double get() = if (peakInside <= 0) Double.NaN else peakInside.toDouble()
+        val peakThreads: Double get() = if (peakInside <= 0) Double.NaN else peakInside.toDouble()
 
         /**
          * `Pool`: the distinct threads that ever called the operation, counted by the hook, so exact:
@@ -1579,15 +1625,17 @@ class Run internal constructor(
 
     /**
      * [rows], and time inside no label as a row rather than a `Coverage` line: it is the time the
-     * reader has no information about, and it belongs in the ranking with everything else. Its
-     * `Waiting` is the first question about it - idle threads, or work nobody labelled -
-     * and the row answers it.
+     * reader has no information about, and it belongs in the ranking with everything else. Whether
+     * its threads were running or blocked is the first question about it - idle threads, or work
+     * nobody labelled - and the row answers it. Its threads at once are over every tick, not only
+     * those with one in it, which the sampler does not count: on a program with a thread outside
+     * every label at nearly every tick, the same.
      */
     internal fun tableRows(): List<OperationRow> = rows() + if (unlabelledHits > 0) listOf(
         OperationRow(
             NO_OPERATION, coarse = false, hits = unlabelledHits, inclusiveHits = unlabelledHits,
             runningHits = if (stateSampled) unlabelledHits - unlabelledWaitingHits else unlabelledHits,
-            activeTicks = 0, peakInside = 0, threads = 0, calls = 0, stuckShare = null,
+            activeTicks = ticks, peakInside = 0, threads = 0, calls = 0, stuckShare = null,
         )
     ) else emptyList()
 

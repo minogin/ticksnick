@@ -122,7 +122,7 @@ class OwnTimeTest {
         assertNear(2.0, nodeOf(p, JOB).parallel, 0.4, "jobs at a time")
         assertNear(0.5, share(p, JOB, "own.a"), 0.12, "a, on the job's own thread")
         assertNear(0.5, share(p, JOB, "own.b"), 0.12, "b, on two helpers at once")
-        assertNear(2.0, ownOf(p, JOB, "own.b")!!.parallel, 0.5, "b's threads at a time in one job")
+        assertNear(2.0, ownOf(p, JOB, "own.b")!!.threads, 0.5, "b's threads at a time in one job")
         assertTrue(share(p, JOB, "unlabelled") < 0.1, "the driver parked on its helpers was counted as the job's own time")
     }
 
@@ -194,7 +194,7 @@ class OwnTimeTest {
 
         assertNear(4.0, nodeOf(p, JOB).parallel, 0.8, "requests at a time")
         assertNear(1.0, share(p, JOB, "own.sidework"), 0.12, "the work of the request")
-        assertTrue(ownOf(p, JOB, "own.sidework")!!.parallel < PARALLEL_NOISE, "one thread per request read as parallel")
+        assertTrue(ownOf(p, JOB, "own.sidework")!!.threads < PARALLEL_NOISE, "one thread per request read as parallel")
     }
 
     /**

@@ -15,7 +15,7 @@ private const val STATEMENT = "sampler-inner"
 /**
  * Executions waiting on no thread: requests set down off their thread, statements open under them, each in a
  * context of its own, as a non-blocking server holds them. The sampler counts them from tables it keeps by
- * the threads' logs. Each test knows how many wait at once and checks `Parallel`, and Wall where it says more.
+ * the threads' logs. Each test knows how many wait at once and checks `In flight`, and Wall where it says more.
  */
 class OffThreadTest {
 

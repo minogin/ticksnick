@@ -4,6 +4,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
+  after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
+  type it gives: a profiler makes profiles. The `TickSnick` object is removed.
+
 - **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
   `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a
   `mount()` and still open at its `close()` fails as left open.

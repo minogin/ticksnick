@@ -1696,7 +1696,7 @@ class Run internal constructor(
     /**
      * Writes this run as a new file in [folder], named by the time it is saved -
      * `<folder>/<time>.tsr`, see [RunStore.saveNew] - and returns the file. A folder holds the runs
-     * of one profile, and is what [TickSnick.load] reads: the only way to look at a run is to save
+     * of one profile, and is what [Profile.load] reads: the only way to look at a run is to save
      * it and load its folder.
      */
     fun save(folder: java.nio.file.Path): java.nio.file.Path =

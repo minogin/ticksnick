@@ -212,10 +212,10 @@ class AllocationsTest {
             nested()
             Profiler.stop().save(after)
         }
-        val runs = TickSnick.load(before)
+        val runs = Profile.load(before)
         val across = runs.render(view = View.FULL)
         assertTrue(across.lines().any { it.startsWith("alloc.outer") && "3.00 MB" in it && "MB +-" !in it }, across)
-        val row = diffRow(TickSnick.diff(runs, TickSnick.load(after), view = View.FULL), "alloc.outer")
+        val row = diffRow(Profile.diff(runs, Profile.load(after), view = View.FULL), "alloc.outer")
         assertTrue("3.00 MB" in row[0] && "3.00 MB" in row[1] && "MB +-" !in row[0], row.toString())
     }
 
@@ -472,7 +472,7 @@ class AllocationsTest {
             session(true).save(before)
             session(false).save(after)
         }
-        val diff = TickSnick.diff(TickSnick.load(before), TickSnick.load(after), view = View.FULL)
+        val diff = Profile.diff(Profile.load(before), Profile.load(after), view = View.FULL)
         assertTrue("Allocated: counted on one side only" in diff, diff)
         val row = diffRow(diff, "alloc.outer")
         assertTrue("3.00 MB" in row[0] && "MB" !in row[1], row.toString())
@@ -490,7 +490,7 @@ class AllocationsTest {
             session(false).save(before)
             session(false).save(after)
         }
-        val diff = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val diff = Profile.diff(Profile.load(before), Profile.load(after))
         assertFalse("Allocated" in diff, diff)
         assertFalse("allocations" in diff, diff)
     }
@@ -500,7 +500,7 @@ class AllocationsTest {
         val folder = Files.createTempDirectory("alloc-some")
         session(true).save(folder)
         session(false).save(folder)
-        val text = TickSnick.load(folder).render(view = View.FULL)
+        val text = Profile.load(folder).render(view = View.FULL)
         assertTrue(text.lines().any { it.startsWith("alloc.outer") && "3.00 MB" in it }, text)
     }
 
@@ -519,7 +519,7 @@ class AllocationsTest {
             with().save(before)
             without().save(after)
         }
-        val two = diffRow(TickSnick.diff(TickSnick.load(before), TickSnick.load(after), view = View.FULL), "alloc.gone")
+        val two = diffRow(Profile.diff(Profile.load(before), Profile.load(after), view = View.FULL), "alloc.gone")
         assertTrue("1.00 MB" in two[0] && "MB" !in two[1], two.toString())
     }
 

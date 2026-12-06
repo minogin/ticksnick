@@ -2,10 +2,10 @@
 
 TickSnick prints three kinds of report:
 
-- **One run**: `TickSnick.load(folder).render()` on a folder that holds one saved run.
+- **One run**: `Profile.load(folder).render()` on a folder that holds one saved run.
 - **Several runs**: the same call on a folder of several runs. Each figure is the mean of the runs,
   with its 95% interval.
-- **A diff**: `TickSnick.diff(before, after)` on two folders.
+- **A diff**: `Profile.diff(before, after)` on two folders.
 
 Each is brief by default; "Two views" below.
 
@@ -26,10 +26,10 @@ Every report comes in two views of the same figures:
 
 - **Brief**, the default: the everyday look. The tables show the basis - each op's time, its
   share, how many times it ran and the price of one - and the lenses opened, and name the ones left out.
-  A lens is opened by name: `render(lenses = setOf(Lens.LATENCY))`, the same on `TickSnick.diff`, or
+  A lens is opened by name: `render(lenses = setOf(Lens.LATENCY))`, the same on `Profile.diff`, or
   `--lens latency` on the command line, once for each lens.
 - **Full**: every lens and every interval, and a diff three lines a row. `render(view = View.FULL)`,
-  `TickSnick.diff(before, after, view = View.FULL)`, or `--view full` on the command line.
+  `Profile.diff(before, after, view = View.FULL)`, or `--view full` on the command line.
 
 A view only leaves out, so the brief view never says what the full one contradicts. The brief one drops a
 certain figure's interval, the header lines' included, and writes a certain or small change as one value;
@@ -457,7 +457,7 @@ differ. With three runs t is 4.30, with four 3.18: few runs give a wide interval
 
 ## The diff
 
-`TickSnick.diff(before, after)` compares two profiles, every run of one folder with every run of the
+`Profile.diff(before, after)` compares two profiles, every run of one folder with every run of the
 other: each figure is the mean of its side's runs, and the change has a 95% interval by Welch's t,
 which does not assume the two sides vary alike.
 
@@ -552,8 +552,8 @@ bound, every one of which must hold.
 
 ```
 --filter "wall >= 100ms"                  # the CLI, once for each condition
-render(filter = Filter.of("wall >= 100ms"))           # the API; TickSnick.diff takes the same
-TickSnick.diff(before, after, filter = Filter.of("change(wall) <= -5%"))
+render(filter = Filter.of("wall >= 100ms"))           # the API; Profile.diff takes the same
+Profile.diff(before, after, filter = Filter.of("change(wall) <= -5%"))
 ```
 
 - **The keys so far:** `wall`, the Wall column, a time in `ns`, `us`, `ms` or `s`; and in a diff `change(wall)`,

@@ -135,7 +135,7 @@ class SetupTest {
     fun `a report shows its tags and setup under the warnings, above the numbers`() = inTemp { dir ->
         val folder = dir.resolve("naive")
         run(tags = mapOf("warmups" to "2"), setup = setup("18 GB", "1@1")).save(folder)
-        val lines = TickSnick.load(folder).render().lines()
+        val lines = Profile.load(folder).render().lines()
         val tags = lines.indexOfFirst { it.startsWith("Tags") }
         val setup = lines.indexOfFirst { it.startsWith("Setup") }
         assertTrue(lines.indexOf("WARNINGS") in 0 until tags && tags < setup, lines.joinToString("\n"))
@@ -230,7 +230,7 @@ class SetupTest {
         save(before, "a", run())
         save(before, "b", run(failure = "a label leaked"))
         save(after, "a", run())
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue("FAILED: 1 of 2 runs in 'before' failed and is left out of the profile" in text, text)
         assertTrue(text.indexOf("FAILED") < text.indexOf("Diff"), "the banner did not lead: $text")
     }
@@ -241,7 +241,7 @@ class SetupTest {
         val after = dir.resolve("after")
         save(before, "a", run())
         save(after, "a", run(failure = "a label leaked"))
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue("FAILED: the run in 'after' failed, so there is no profile" in text, text)
         assertFalse("Diff" in text, "a diff with no profile on one side was drawn: $text")
     }
@@ -254,7 +254,7 @@ class SetupTest {
         save(before, "b", run(tags = mapOf("warmups" to "2")))
         save(after, "a", run(openAtEnd = 2))
         save(after, "b", run(openAtEnd = 2))
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue("(1 of 2 runs in 'before')" in text, text)
         assertTrue("(2 of 2 runs in 'after')" in text, text)
         assertTrue("Runs in 'before': they differ in warmups" in text, text)
@@ -268,11 +268,11 @@ class SetupTest {
             save(before, "a$i", run(openAtEnd = i, tags = mapOf("warmups" to "$i")))
             save(after, "a$i", run(openAtEnd = 100 + i, tags = mapOf("batches" to "$i")))
         }
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue("more" in text.lines().first { it.contains("... and") }, text)
         assertTrue("Runs in 'before': they differ in warmups" in text, text)
         assertTrue("Runs in 'after': they differ in batches" in text, text)
-        val report = TickSnick.load(before).render()
+        val report = Profile.load(before).render()
         assertTrue("Runs: they differ in warmups" in report, report)
         assertTrue(report.lines().indexOfFirst { "... and" in it } < report.lines().indexOfFirst { "they differ in" in it }, report)
     }
@@ -283,7 +283,7 @@ class SetupTest {
         val after = dir.resolve("after")
         run(openAtEnd = 1).save(before)
         run(openAtEnd = 2).save(after)
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue("(in 'before')" in text && "(in 'after')" in text, text)
     }
 
@@ -295,7 +295,7 @@ class SetupTest {
             save(before, name, run(tags = mapOf("step" to "naive", "batches" to "3"), setup = setup("12 GB", "1$name")))
             save(after, name, run(tags = mapOf("step" to "centralEdges", "batches" to "3"), setup = setup("18 GB", "2$name")))
         }
-        val text = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         assertTrue(text.lines().any { it.startsWith("Tags") && it.endsWith("step: naive -> centralEdges; batches: 3 =") }, text)
         assertTrue(text.lines().any { it.startsWith("Setup") && it.endsWith("Heap: 12 GB -> 18 GB") }, text)
         assertFalse("they differ in" in text, text)
@@ -311,8 +311,8 @@ class SetupTest {
             save(after, name, run(setup = setup("18 GB", "2$name")))
             save(none, name, run())
         }
-        assertFalse(TickSnick.diff(TickSnick.load(before), TickSnick.load(after)).lines().any { it.startsWith("Setup") })
-        assertFalse(TickSnick.diff(TickSnick.load(before), TickSnick.load(none)).lines().any { it.startsWith("Setup") })
+        assertFalse(Profile.diff(Profile.load(before), Profile.load(after)).lines().any { it.startsWith("Setup") })
+        assertFalse(Profile.diff(Profile.load(before), Profile.load(none)).lines().any { it.startsWith("Setup") })
     }
 
     private fun inTemp(body: (Path) -> Unit) {

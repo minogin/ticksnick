@@ -884,9 +884,19 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         }
     }
 
+    /**
+     * Reading what [Run.save] wrote: [load] a folder of runs and render it, or [diff] two.
+     *
+     * **A folder is the only thing read**, as it is the only thing written: one folder per profile,
+     * every file in it one run. Choosing which runs count is done on the folder - a run not to count is
+     * moved out - and not in the tool. One run renders too, with a warning saying its times have
+     * no interval.
+     */
     companion object {
-        /** The profile in [folder]: every run in it. See [RunStore.runs]. */
-        internal fun load(folder: Path): Profile {
+        /** The profile in [folder]: every run in it, oldest first. See [RunStore.runs]. */
+        @JvmStatic
+        fun load(folder: Path): Profile {
+            Logo.once()
             require(java.nio.file.Files.isDirectory(folder)) {
                 if (java.nio.file.Files.exists(folder)) "'$folder' is not a profile: a profile is a folder" else "no profile at '$folder': no such folder"
             }
@@ -896,5 +906,17 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             val name = folder.toAbsolutePath().normalize().let { (it.fileName ?: it).toString() }
             return Profile(name, files, files.map { Run.load(it) })
         }
+
+        /**
+         * [before] -> [after]: each side the mean of its runs, each change judged on its 95% interval once both have two.
+         * [unicode], [view], [lenses] and [filter] as in [render]: brief by default, one line a row, every op shown.
+         * A row passes [filter] when either side may, or its change may: `Filter.of("change(wall) <= -5%")`.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun diff(
+            before: Profile, after: Profile, unicode: Boolean = false, view: View = View.BRIEF, lenses: Set<Lens> = emptySet(),
+            filter: Filter = Filter.NONE,
+        ): String = withSymbols(unicode) { diffText(before, after, view, lenses, filter) }.also { Logo.once() }
     }
 }

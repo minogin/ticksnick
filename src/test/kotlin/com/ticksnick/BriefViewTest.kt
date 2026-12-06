@@ -41,7 +41,7 @@ class BriefViewTest {
         val b = Profile.load(before)
         val a = Profile.load(after)
         assertEquals(b.render(false, View.BRIEF), b.render())
-        assertEquals(TickSnick.diff(b, a, false, View.BRIEF), TickSnick.diff(b, a))
+        assertEquals(Profile.diff(b, a, false, View.BRIEF), Profile.diff(b, a))
         assertTrue("Lenses not shown" in b.render() && "Lenses not shown" !in b.render(view = View.FULL))
     }
 
@@ -71,7 +71,7 @@ class BriefViewTest {
         val b = Profile.load(before)
         val a = Profile.load(after)
         val full = "--view full shows every lens and every interval"
-        for (text in listOf(b.render(lenses = setOf(Lens.LATENCY)), TickSnick.diff(b, a, lenses = setOf(Lens.LATENCY)))) {
+        for (text in listOf(b.render(lenses = setOf(Lens.LATENCY)), Profile.diff(b, a, lenses = setOf(Lens.LATENCY)))) {
             val lines = text.lines()
             fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
             val (wall, own) = lines.filter { it.startsWith("Op ") }
@@ -93,7 +93,7 @@ class BriefViewTest {
     /** An open lens's columns in a brief diff are `before -> after` and the change, as Time and Share; Work's the change only. */
     @Test
     fun `an open lens in a brief diff shows both sides`() = folders { before, after ->
-        val text = TickSnick.diff(Profile.load(before), Profile.load(after), lenses = setOf(Lens.LATENCY))
+        val text = Profile.diff(Profile.load(before), Profile.load(after), lenses = setOf(Lens.LATENCY))
         val row = text.lines().first { it.startsWith("runBatch ") && "|" in it }
         val cells = row.split("|").map { it.trim() }
         assertTrue(cells.last().count { it == '>' } == 4, row)
@@ -132,14 +132,14 @@ class BriefViewTest {
     fun `a diff is one line a row, a certain change its one value, the sides on the arrow`() = folders { before, after ->
         val b = Profile.load(before)
         val a = Profile.load(after)
-        val ascii = TickSnick.diff(b, a)
-        val unicode = TickSnick.diff(b, a, unicode = true)
+        val ascii = Profile.diff(b, a)
+        val unicode = Profile.diff(b, a, unicode = true)
         val row = ascii.lines().first { it.startsWith("runBatch ") && "|" in it }
         // Before -> after, then the change: certain, so the point estimate with its direction, not a range.
         assertTrue(Regex("""10\.1s -> 8\.10s +-20% """).containsMatchIn(row), row)
         assertTrue(Regex("""10\.1s → 8\.10s +↓-20% """).containsMatchIn(unicode.lines().first { it.startsWith("runBatch ") && "|" in it }), unicode)
         // The full view still gives the certain change its range, by its real values.
-        val full = diffRow(TickSnick.diff(b, a, view = View.FULL), "runBatch")[2]
+        val full = diffRow(Profile.diff(b, a, view = View.FULL), "runBatch")[2]
         assertTrue(Regex("""-[0-9.]+\.\.-[0-9.]+%""").containsMatchIn(full), full)
         // One line a row: the child's line follows the root's.
         val lines = ascii.lines()
@@ -157,7 +157,7 @@ class BriefViewTest {
 
     @Test
     fun `every heading is right-aligned over its column's right edge`() = folders { before, after ->
-        val text = TickSnick.diff(Profile.load(before), Profile.load(after))
+        val text = Profile.diff(Profile.load(before), Profile.load(after))
         val lines = text.lines()
         val head = lines.first { it.startsWith("Op ") }
         val row = lines.first { it.startsWith("runBatch ") && "|" in it }
@@ -171,7 +171,7 @@ class BriefViewTest {
     fun `brief leaves out the slowest lists and the keys to what it does not show`() = folders { before, after ->
         val b = Profile.load(before)
         val a = Profile.load(after)
-        for (text in listOf(b.render(), TickSnick.diff(b, a))) {
+        for (text in listOf(b.render(), Profile.diff(b, a))) {
             assertFalse("Max is the mean of each run's longest execution" in text, text)
             assertFalse("  Long calls are calls longer than a tick" in text, text)
             assertFalse("+- in percentage points" in text, text)
@@ -201,7 +201,7 @@ class BriefViewTest {
                     if (full) listOf("Wall-time", "Concurrency", "Workers", "Pool", "Waiting", "Long calls", "Long time", "Longest") else emptyList()
             val wallBand = basis + if (full) listOf("Parallelism", "Waiting", "Memory", "Latency") else emptyList()
             val ownBand = basis + if (full) listOf("Parallelism", "Waiting", "Latency") else emptyList()
-            for (text in listOf(b.render(view = view), TickSnick.diff(b, a, view = view))) {
+            for (text in listOf(b.render(view = view), Profile.diff(b, a, view = view))) {
                 val lines = text.lines()
                 // A table's heads have the band right above them; the block under the wall table has none.
                 val heads = lines.indices.filter { lines[it].startsWith("Op ") && "|" in lines[it - 1] && !lines[it - 1].startsWith("Op ") }
@@ -232,7 +232,7 @@ class BriefViewTest {
             fun line(text: String) = text.lines().first { it.startsWith("Wall time ") }
             assertTrue(line(b.render()).startsWith("Wall time     10.1s = "), line(b.render()))
             assertTrue(line(b.render(view = View.FULL)).startsWith("Wall time     10.1s +-2.5% = "), line(b.render(view = View.FULL)))
-            val diff = line(TickSnick.diff(b, Profile.load(after)))
+            val diff = line(Profile.diff(b, Profile.load(after)))
             assertTrue(Regex("""10\.1s -> 8\.10s\s+-2\.00s\s+-20%""").containsMatchIn(diff), diff)
         } finally {
             dir.toFile().deleteRecursively()
@@ -251,11 +251,11 @@ class BriefViewTest {
         assertTrue(report.none { it == changes })
         // The first of the notes: right after the table's closing rule.
         report.indices.filter { report[it] == figures }.forEach { assertTrue(report[it - 1].startsWith("----"), report[it - 1]) }
-        val diff = TickSnick.diff(b, a, unicode = true).lines()
+        val diff = Profile.diff(b, a, unicode = true).lines()
         assertEquals(2, diff.count { it == figures })
         assertEquals(2, diff.count { it == changes }, "the example stays (-40%) in Unicode too")
         assertEquals(diff.indexOf(figures) + 1, diff.indexOf(changes))
-        assertTrue(figures !in b.render(view = View.FULL).lines() && changes !in TickSnick.diff(b, a, view = View.FULL).lines())
+        assertTrue(figures !in b.render(view = View.FULL).lines() && changes !in Profile.diff(b, a, view = View.FULL).lines())
     }
 
     /** Where the one-run line is, plain does not mean certain: no key. With two runs it does, and the key stays. */
@@ -278,7 +278,7 @@ class BriefViewTest {
             }
             assertFalse("A plain figure" in single, single)
             assertTrue("A plain figure" in pair, pair)
-            val mixed = TickSnick.diff(Profile.load(one), Profile.load(two))
+            val mixed = Profile.diff(Profile.load(one), Profile.load(two))
             val lines = under(mixed, "NESTED WALL TIME")
             // One line: with a side of one run no change has an interval, and the advice is the same.
             assertTrue(lines[0].startsWith("1 run before: ") && lines[1].startsWith("Lenses"), mixed)
@@ -297,7 +297,7 @@ class BriefViewTest {
             val after = dir.resolve("after").also { Files.createDirectories(it) }
             beforeBatches.forEachIndexed { i, t -> save(before, i, listOf(node("runBatch", listOf(t), listOf(node("gone", listOf(t / 2)))))) }
             afterBatches.forEachIndexed { i, t -> save(after, i, listOf(node("runBatch", listOf(t)))) }
-            val text = TickSnick.diff(Profile.load(before), Profile.load(after))
+            val text = Profile.diff(Profile.load(before), Profile.load(after))
             val gone = text.lines().first { it.trimStart().startsWith("gone ") && "|" in it }
             assertTrue("3 -> 0 runs" in gone && "->" !in gone.substringAfter("|"), gone)
             val root = text.lines().first { it.startsWith("runBatch ") && "|" in it }
@@ -354,7 +354,7 @@ class BriefViewTest {
                 save(after, i, listOf(node("runBatch", listOf(8_000_000L))), span = 8_000_000L)
             }
             for (view in View.entries) {
-                val text = TickSnick.diff(Profile.load(before), Profile.load(after), unicode = true, view = view)
+                val text = Profile.diff(Profile.load(before), Profile.load(after), unicode = true, view = view)
                 val header = text.lines().first { it.startsWith("Wall time ") }
                 assertTrue("↓-2.00ms" in header && "↓-20%" in header, header)
             }

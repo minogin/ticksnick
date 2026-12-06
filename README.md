@@ -23,7 +23,7 @@ dependencies { implementation("com.ticksnick:ticksnick:0.7.0") }
 
 ```kotlin
 import com.ticksnick.Profiler
-import com.ticksnick.TickSnick
+import com.ticksnick.Profile
 import com.ticksnick.op
 import java.nio.file.Path
 
@@ -40,16 +40,16 @@ fun main() {
     }
     Profiler.stop().save(Path.of("profiles", "baseline"))   // a new run in the folder
 
-    println(TickSnick.load(Path.of("profiles", "baseline")).render())
+    println(Profile.load(Path.of("profiles", "baseline")).render())
 }
 ```
 
 After a change, save the next runs into a new folder, then compare the two folders:
 
 ```kotlin
-val before = TickSnick.load(Path.of("profiles", "baseline"))
-val after = TickSnick.load(Path.of("profiles", "presized"))
-println(TickSnick.diff(before, after))
+val before = Profile.load(Path.of("profiles", "baseline"))
+val after = Profile.load(Path.of("profiles", "presized"))
+println(Profile.diff(before, after))
 ```
 
 [docs/output.md](docs/output.md) explains every part of the report.
@@ -201,10 +201,10 @@ try (var b = Profiler.coarse(BATCH)) {
     for (var line : input) try (var p = Profiler.fine(PARSE)) { parse(line); }
 }
 Profiler.stop().save(Path.of("profiles", "baseline"));
-System.out.println(TickSnick.load(Path.of("profiles", "baseline")).render());
+System.out.println(Profile.load(Path.of("profiles", "baseline")).render());
 // The full view, and the brief one with a lens open:
-System.out.println(TickSnick.load(Path.of("profiles", "baseline")).render(false, View.FULL));
-System.out.println(TickSnick.diff(before, after, false, View.BRIEF, Set.of(Lens.LATENCY)));
+System.out.println(Profile.load(Path.of("profiles", "baseline")).render(false, View.FULL));
+System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LATENCY)));
 ```
 
 - A fine and a coarse handle are both `int`, so Java cannot tell them apart. The calls name the
@@ -231,9 +231,9 @@ runs, and on disk it is a folder of them.
   named by the time. A save never overwrites another run.
 - **A folder holds one profile.** Save a run that differs in code, workload or setup to a new folder.
   If a run should not count, move it out of the folder. Each run should come from its own JVM.
-- `TickSnick.load(folder).render()` reports the profile: each figure is the mean of the runs, with its
+- `Profile.load(folder).render()` reports the profile: each figure is the mean of the runs, with its
   95% interval.
-- `TickSnick.diff(before, after)` compares two profiles and judges each change on its 95% interval.
+- `Profile.diff(before, after)` compares two profiles and judges each change on its 95% interval.
   Which of code, workload or setup differs between the two is the question it answers.
 
 **A report is brief by default**: its tables show the basis - each op's time, its share, how many

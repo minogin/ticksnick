@@ -9,8 +9,8 @@ internal const val USAGE =
             "--filter \"<condition>\" (repeatable), such as --filter \"wall >= 100ms\" or --filter \"change(wall) <= -5%\""
 
 /**
- * The library jar as a command, for the two things a folder of runs is for - [TickSnick.load] and
- * render it, or [TickSnick.diff] two:
+ * The library jar as a command, for the two things a folder of runs is for - [Profile.load] and
+ * render it, or [Profile.diff] two:
  *
  * ```
  * ./gradlew :cli --args="render profiles/presized"                # every run in the folder, the brief view
@@ -57,9 +57,9 @@ object Cli {
         }
         val filter = if (conditions.isEmpty()) Filter.NONE else Filter.of(*conditions.toTypedArray())
         when {
-            args.size == 2 && args[0] == "render" -> println(TickSnick.load(Path.of(args[1])).render(unicode, view, lenses, filter))
+            args.size == 2 && args[0] == "render" -> println(Profile.load(Path.of(args[1])).render(unicode, view, lenses, filter))
             args.size == 3 && args[0] == "diff" ->
-                println(TickSnick.diff(TickSnick.load(Path.of(args[1])), TickSnick.load(Path.of(args[2])), unicode, view, lenses, filter))
+                println(Profile.diff(Profile.load(Path.of(args[1])), Profile.load(Path.of(args[2])), unicode, view, lenses, filter))
             else -> throw IllegalArgumentException(USAGE)
         }
         0

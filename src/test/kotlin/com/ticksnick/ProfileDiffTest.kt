@@ -205,9 +205,9 @@ class ProfileDiffTest {
                 listOf(
                     "one run, $v" to { u: Boolean -> one.render(u, v) },
                     "three runs, $v" to { u: Boolean -> three.render(u, v) },
-                    "diff 1:1, $v" to { u: Boolean -> TickSnick.diff(one, otherOne, u, v) },
-                    "diff 3:1, $v" to { u: Boolean -> TickSnick.diff(three, otherOne, u, v) },
-                    "diff 3:3, $v" to { u: Boolean -> TickSnick.diff(three, other, u, v) },
+                    "diff 1:1, $v" to { u: Boolean -> Profile.diff(one, otherOne, u, v) },
+                    "diff 3:1, $v" to { u: Boolean -> Profile.diff(three, otherOne, u, v) },
+                    "diff 3:3, $v" to { u: Boolean -> Profile.diff(three, other, u, v) },
                 )
             }
             val unicodeSymbols = UNICODE_SYMBOLS.run { plusMinus + micro + arrow + dash + ellipsis + times + down + up }

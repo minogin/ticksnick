@@ -1,7 +1,7 @@
 package com.ticksnick
 
 /**
- * **What a report shows**, of the same profile and in the same words: [Profile.render] and [TickSnick.diff]
+ * **What a report shows**, of the same profile and in the same words: [Profile.render] and [Profile.diff]
  * take one. A view only leaves out; how a figure is written is the same in every view, so a brief report
  * never says what the full one contradicts.
  */
@@ -20,7 +20,7 @@ enum class View {
 
 /**
  * **A group of measures the brief view shows only when asked**: one question about the operations, opened when it
- * is the problem. [Profile.render] and [TickSnick.diff] take the ones to open; the full view has them all.
+ * is the problem. [Profile.render] and [Profile.diff] take the ones to open; the full view has them all.
  */
 enum class Lens {
     /** How an operation spreads over threads: how many at once, how many in all. */

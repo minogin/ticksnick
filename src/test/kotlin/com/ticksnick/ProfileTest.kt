@@ -178,7 +178,7 @@ class ProfileTest {
         val dir = Files.createTempDirectory("ticksnick")
         try {
             profile(listOf(node("runBatch", listOf(1_000L, 2_000L)))).save(dir.resolve("naive"))
-            val lines = TickSnick.load(dir.resolve("naive")).render().lines()
+            val lines = Profile.load(dir.resolve("naive")).render().lines()
             val heading = lines.indexOf("WARNINGS")
             assertTrue(heading in 1..lines.indexOfFirst { it.startsWith("Wall time") }, "the warnings are not above the numbers:\n" + lines.joinToString("\n"))
             assertEquals("  Runs: only 1 in 'naive', so no figure has an interval - run at least 3 times", lines[heading + 1])
@@ -198,7 +198,7 @@ class ProfileTest {
         val dir = Files.createTempDirectory("ticksnick")
         try {
             val file = profile(listOf(node("runBatch", listOf(1_000L)))).save(dir)
-            assertFailsWith<IllegalArgumentException> { TickSnick.load(file) }
+            assertFailsWith<IllegalArgumentException> { Profile.load(file) }
         } finally {
             dir.toFile().deleteRecursively()
         }

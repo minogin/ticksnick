@@ -107,7 +107,7 @@ public final class JavaCaller {
     /** Saves {@code profile} into {@code folder} and renders the folder, alone and against itself. */
     static String report(Run profile, Path folder) {
         profile.save(folder);
-        Profile runs = TickSnick.load(folder);
-        return runs.render() + TickSnick.diff(runs, runs);
+        Profile runs = Profile.load(folder);
+        return runs.render() + Profile.diff(runs, runs);
     }
 }

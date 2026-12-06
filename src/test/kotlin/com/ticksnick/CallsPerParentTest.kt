@@ -135,7 +135,7 @@ class CallsPerParentTest {
         val after = Files.createTempDirectory("calls-after")
         repeat(2) { run(plans = 4).save(before) }
         repeat(2) { run(plans = 2).save(after) }
-        val diff = TickSnick.diff(TickSnick.load(before), TickSnick.load(after), view = View.FULL)
+        val diff = Profile.diff(Profile.load(before), Profile.load(after), view = View.FULL)
         println(diff)
 
         checkDiff(diff)
@@ -191,7 +191,7 @@ class CallsPerParentTest {
         val after = Files.createTempDirectory("calls-b")
         a.save(before)
         b.save(after)
-        val diff = TickSnick.diff(TickSnick.load(before), TickSnick.load(after))
+        val diff = Profile.diff(Profile.load(before), Profile.load(after))
         println("=== A: 10 plans\n$reportA\n=== B: 2 plans\n$reportB\n=== diff A -> B\n$diff")
 
         val wrong = check("A", 10, reportA) + check("B", 2, reportB)

@@ -96,7 +96,7 @@ class FilterTest {
         val after = dir.resolve("after").also { Files.createDirectories(it) }
         save(before, 0, listOf(node("root", listOf(100 * ms), listOf(node("grew", listOf(2 * ms)), node("fell", listOf(6 * ms)), node("small", listOf(2 * ms))))))
         save(after, 0, listOf(node("root", listOf(100 * ms), listOf(node("grew", listOf(6 * ms)), node("fell", listOf(2 * ms)), node("small", listOf(4 * ms))))))
-        val text = TickSnick.diff(Profile.load(before), Profile.load(after), filter = Filter.of("wall >= 5ms"))
+        val text = Profile.diff(Profile.load(before), Profile.load(after), filter = Filter.of("wall >= 5ms"))
         assertTrue(text.lines().any { it.startsWith("  grew ") } && text.lines().any { it.startsWith("  fell ") }, text)
         assertTrue(text.lines().none { it.startsWith("  small ") } && text.lines().any { it == "  not shown: small" }, text)
     }
@@ -108,7 +108,7 @@ class FilterTest {
         val after = dir.resolve("after").also { Files.createDirectories(it) }
         save(before, 0, listOf(node("root", listOf(100 * ms), listOf(node("faster", listOf(10 * ms)), node("same", listOf(10 * ms)), node("gone", listOf(10 * ms))))))
         save(after, 0, listOf(node("root", listOf(100 * ms), listOf(node("faster", listOf(8 * ms)), node("same", listOf(10 * ms))))))
-        val text = TickSnick.diff(Profile.load(before), Profile.load(after), filter = Filter.of("change(wall) <= -5%"))
+        val text = Profile.diff(Profile.load(before), Profile.load(after), filter = Filter.of("change(wall) <= -5%"))
         assertTrue(text.lines().any { it.startsWith("  faster ") }, text)
         assertTrue(text.lines().any { it.startsWith("  not shown: ") && "same" in it && "gone" in it }, text)
         // root did not move, and stays as the context of `faster`.

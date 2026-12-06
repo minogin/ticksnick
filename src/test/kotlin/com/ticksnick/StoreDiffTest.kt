@@ -274,12 +274,12 @@ class StoreDiffTest {
                 Files.writeString(it.resolve("2026-01-01T00-00-00$RUN_EXTENSION"), text)
             }
             val old = folderWith("old", "ticksnick-profile 1\nidleHits\t0\n")
-            val e = assertFailsWith<IllegalArgumentException> { TickSnick.load(old) }
+            val e = assertFailsWith<IllegalArgumentException> { Profile.load(old) }
             assertTrue("ticksnick-profile 1" in e.message!! && RUN_FORMAT in e.message!!, e.message)
             val junk = folderWith("junk", "garbage\n")
-            assertTrue("is not a TickSnick run" in assertFailsWith<IllegalArgumentException> { TickSnick.load(junk) }.message!!)
+            assertTrue("is not a TickSnick run" in assertFailsWith<IllegalArgumentException> { Profile.load(junk) }.message!!)
             val empty = dir.resolve("empty").also { Files.createDirectories(it) }
-            assertTrue("no run in" in assertFailsWith<IllegalArgumentException> { TickSnick.load(empty) }.message!!)
+            assertTrue("no run in" in assertFailsWith<IllegalArgumentException> { Profile.load(empty) }.message!!)
 
             // The command line: the message and the usage on stderr, code 2, no stack trace.
             val err = ByteArrayOutputStream()

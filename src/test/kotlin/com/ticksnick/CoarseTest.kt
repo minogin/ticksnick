@@ -833,6 +833,26 @@ class CoarseTest {
     }
 
     /**
+     * `- unlabelled` alone under an op with no child ops is the op's own time again, all of it, and is not drawn;
+     * beside a fine op it says how much of the op ran under no label, and is.
+     */
+    @Test
+    fun `unlabelled alone under a leaf is not drawn, beside a fine op it is`() {
+        fun of(name: String, id: Int) =
+            stat(count = 1, sumNanos = 1_000_000_000, hits = 0, running = 0, inclusive = 1000, runningInclusive = 1000, name = name, id = id)
+        val alone = of("alone", 0)
+        val mixed = of("mixed", 1)
+        val aloneFine = LongArray(MAX_OPERATIONS + 1).also { it[NO_OP_INDEX] = 1000 }
+        val mixedFine = LongArray(MAX_OPERATIONS + 1).also { it[0] = 600; it[NO_OP_INDEX] = 400 }
+        val text = report(listOf(alone, mixed), labelled = 600, tree = listOf(node(alone, fine = aloneFine), node(mixed, fine = mixedFine))).render()
+        val lines = text.lines()
+        fun under(op: String) = lines.dropWhile { !it.startsWith("$op ") }.drop(1).takeWhile { it.trimStart().startsWith("- ") }
+            .map { it.trim().split(Regex(" +"))[1] }
+        assertEquals(emptyList(), under("alone"), "a lone unlabelled row repeats its op: $text")
+        assertEquals(setOf("fine", "unlabelled"), under("mixed").toSet(), "beside a fine op: $text")
+    }
+
+    /**
      * The table is the tree: `query` nested in `batch` nested in `run`, each taking all of the
      * time of the one around it. Three rows, indented, each once, the fine steps under the leaf
      * only, the pauses on the rows they were charged to.

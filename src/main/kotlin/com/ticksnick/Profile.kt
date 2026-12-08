@@ -394,8 +394,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         val nodes = m.nodes.indices.filter { m.nodes[it] != null }
         fun overAll(f: (Int, CoarseNode) -> Double) = Estimate(nodes.map { f(it, m.nodes[it]!!) }.filter { !it.isNaN() })
         fun timed(f: (CoarseNode) -> Double) = estimateOf(m) { _, n -> f(n) }
-        val drawn = ownRows(m, nodes, counted)
         val children = childrenOf(m.nodes.map { it?.children ?: emptyList() }).map { coarseRow(it, m.nodes, counted) }
+        val drawn = ownRows(m, nodes, counted).let { if (children.isEmpty() && aloneUnlabelled(it)) emptyList() else it }
         return Row(
             m.name,
             mapOf(
@@ -429,6 +429,13 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
      */
     private fun waiting(run: Run, inclusive: Long, running: Long): Double =
         if (!run.stateSampled || inclusive == 0L) Double.NaN else (inclusive - running).toDouble() / inclusive
+
+    /**
+     * Whether the own rows [rows] are `- unlabelled` alone. Under a row with no child ops it is the row's own time
+     * again, all of it, and says nothing the row does not, so it is not drawn; beside a fine op or a child op it says
+     * how much of the row was its own code.
+     */
+    private fun aloneUnlabelled(rows: List<Row>): Boolean = rows.size == 1 && rows[0].name == "unlabelled"
 
     /**
      * The fine labels in the own time of the row [m], in the runs [nodes]: every one any run has, none left out. A

@@ -4,6 +4,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **No `- unlabelled` row alone under an op with no child ops.** It was the op's own time again, 100% of it,
+  and said nothing the op's row did not. Beside a fine op or a child op it stays.
 - **A cell shows one of three marks: a figure, `?` or blank.** A 0 is a figure that is zero for certain, and it
   prints: `Paused` 0 and `Waiting` 0% were blank. `?` is a figure that exists and TickSnick does not know.
   Blank is only a column that does not apply to the row: a root op's `Per parent` and `% parent`, a coarse op's

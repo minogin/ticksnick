@@ -289,7 +289,8 @@ Op                             | Wall v |   % root | Executions              |  
 - **Mean** - its own time per call: `visit` is 205 us under `plan` and 972 us under `cleanup`.
 - A label called at a place and never sampled there still has its row, with `?` for its time:
   `rare` ran once per `cleanup`, too briefly to be caught.
-- `unlabelled` is time under no fine label.
+- `unlabelled` is time under no fine label. An op with no fine op and no child op has no such row: it would
+  be the op's own time again, all of it.
 - **Every fact about a row is in one parenthesis on its name:** `(2 parents)` when an op has
   more than one parent op, with a row under each and its part there, and `(2 of 3 runs)` when some
   runs do not have it. A diff writes the same with `->` where the sides differ: `(3 parents, 3 -> 0

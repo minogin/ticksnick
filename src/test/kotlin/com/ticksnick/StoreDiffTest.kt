@@ -68,7 +68,7 @@ class StoreDiffTest {
     }
 
     @Test
-    fun `a stall shows in the Latency group and a smooth operation shows nothing there`() {
+    fun `a stall shows in the Latency group and a smooth operation shows no long call there`() {
         val p = session()
         val stalls = p.operations.first { it.name == "store-stalls" }
         assertTrue(stalls.stuckInstances >= 1, "the stall was not seen as a long execution")
@@ -82,7 +82,8 @@ class StoreDiffTest {
         val from = head.lastIndexOf('|', head.indexOf("Long calls")) + 1
         val longOf = { row: String -> row.padEnd(head.length).substring(from).trim() }
         assertTrue(longOf(stallRow).first().isDigit(), "the Latency group is empty on the stalled row: $stallRow")
-        assertEquals("", longOf(smoothRow), "the smooth row has figures in Latency: $smoothRow")
+        // None of its own: 0 with no long call at all, `?` where the few it had are within the noise.
+        assertTrue(longOf(smoothRow).split(Regex(" +")).let { it == listOf("0", "0", "0") || it == listOf("?", "?", "?") }, "the smooth row has figures in Latency: $smoothRow")
     }
 
     @Test

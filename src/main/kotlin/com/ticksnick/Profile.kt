@@ -418,7 +418,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 P99 to timed { it.percentileNanos(0.99) },
                 MAX to timed { it.spanMaxNanos.toDouble() },
                 WALL_WAITING to overAll { i, n -> waiting(runs[i], n.inclusiveHits, n.runningInclusiveHits) },
-            ).filterKeys { (it != PARENT_SHARE || parents.any { p -> p != null }) && counted(it) },  // a root has no parent to be a share of
+            ).filterKeys { (it != PARENT_SHARE && it != PER_PARENT || parents.any { p -> p != null }) && counted(it) },  // a root has no parent op
             nodes.size,
             children = (children + drawn).sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 },
             slowest = m.nodes.flatMap { it?.slowest.orEmpty() }.sortedByDescending { it.nanos }.take(m.nodes.maxOf { it?.slowest?.size ?: 0 }),
@@ -584,7 +584,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             // any other. Left out, only the runs it was lucky in remain, and the mean reads high.
             val present = runs.indices.filter { i -> rows[i][label]?.let { it.hits > 0 || it.calls > 0 } == true }
             fun of(f: (Run, Run.OperationRow) -> Double) = Estimate(present.map { f(runs[it], rows[it][label]!!) }.filter { !it.isNaN() })
-            fun long(f: (Run, Run.OperationRow) -> Double) = of { p, r -> if (r.longShown) f(p, r) else Double.NaN }
+            // A run whose long calls are within the noise does not know them, and is left out of the mean.
+            fun long(f: (Run, Run.OperationRow) -> Double) = of { p, r -> if (r.longKnown) f(p, r) else Double.NaN }
             Row(
                 rows[present.first()][label]!!.name,
                 mapOf(
@@ -600,8 +601,16 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     CONCURRENCY to of { _, r -> r.concurrency },
                     WORKERS to of { _, r -> r.workers },
                     POOL to of { _, r -> r.pool },
-                    // Time outside every operation was not called and ran on no workers: only its time applies.
-                ).let { if (rows[present.first()][label]!!.name == Run.NO_OPERATION) it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == OWN_WAITING } else it },
+                    // Time outside every operation was not called and ran on no workers: only its time applies. A coarse
+                    // op's executions are timed in the wall table, so the long calls of a fine op do not apply to it.
+                ).let {
+                    val row = rows[present.first()][label]!!
+                    when {
+                        row.name == Run.NO_OPERATION -> it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == OWN_WAITING }
+                        row.coarse -> it - setOf(LONG_CALLS, LONG_TIME, LONGEST)
+                        else -> it
+                    }
+                },
                 present.size,
                 coarse = rows[present.first()][label]!!.coarse,
             )
@@ -807,7 +816,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             String.format(
                 Locale.ROOT,
                 "  Long calls are calls longer than a tick. They hold %s of all thread-time in this run. Preemption and GC pauses alone" +
-                        " could make that %s, so an op whose share is %s or less is left blank",
+                        " could make that %s, so where an op's share is %s or less its long calls show $UNKNOWN: they cannot be told from the noise",
                 percent(runs.map { it.stuckBaseline }.average() * 100), percent(runs.map { it.machineFloor }.average() * 100),
                 percent(runs.map { it.machineFloor }.average() * 100)
             )

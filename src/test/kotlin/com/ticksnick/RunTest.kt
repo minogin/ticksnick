@@ -197,6 +197,33 @@ class RunTest {
         )
     }
 
+    /**
+     * What `Long calls`, `Long time` and `Longest` say of a fine op: with no long call, 0 for certain; with long calls
+     * holding no more of its time than the machine gives every op, `?`, since its own cannot be told from the noise;
+     * above that, its figures. A `Waiting` where nothing waited is 0% too, not blank.
+     */
+    @Test
+    fun `long calls print 0 with none and unknown within the noise`() {
+        val blocker = stat("blocks", hits = 10_000, calls = 10_000, stuck = 8_861, instances = 500)
+        val quiet = List(6) { stat("quiet$it", hits = 10_000, calls = 1_000_000, stuck = 20, instances = 2) }
+        val noise = stat("noise", hits = 10_000, calls = 1_000_000, stuck = 10, instances = 1)
+        val none = stat("none", hits = 10_000, calls = 1_000_000)
+        val r = report(listOf(blocker, noise, none) + quiet)
+        assertTrue(noise.stuckShare < r.machineFloor, "the floor is ${r.machineFloor}")
+        val lines = r.render().lines()
+        val header = lines.first { it.startsWith("Op ") && "Long calls" in it }
+        fun cell(row: String, heading: String): String {
+            val end = header.indexOf(heading) + heading.length
+            val line = lines.dropWhile { it != header }.first { it.startsWith("$row ") }
+            return line.padEnd(end).substring(0, end).substringAfterLast(' ')
+        }
+        val long = listOf("Long calls", "Long time", "Longest")
+        assertEquals(listOf("0", "0", "0"), long.map { cell("none", it) }, "no long call is a zero for certain")
+        assertEquals(listOf("?", "?", "?"), long.map { cell("noise", it) }, "within the noise is unknown")
+        assertEquals("500", cell("blocks", "Long calls"))
+        assertEquals("0%", cell("none", "Waiting"), "nothing waited")
+    }
+
     // ---------------------------------------------------------------- rendering invariants
 
     /**

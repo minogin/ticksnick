@@ -852,8 +852,8 @@ class CoarseTest {
         assertTrue(iRun in 0 until iBatch && iBatch < iQuery, "the tree is not drawn in order: $text")
         assertEquals(1, lines.count { it.trim().startsWith("query ") }, "an operation is printed more than once: $text")
         val fineRow = lines[iQuery + 1].split(Regex(" +")).filter { it.isNotEmpty() && it != "|" }
-        // A split row's calls, time per call and parallelism were not saved: unknown, not blank.
-        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
+        // A split row's calls, calls per parent, time per call and parallelism were not saved: unknown, not blank.
+        assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
         assertTrue(text.contains("Rows marked - split their parent op's time by the innermost fine op"), "the split rows have no key: $text")
         assertFalse(lines[iQuery].trim().startsWith("fine "), "the fine row is not under its leaf")
         assertTrue(lines[iBatch + 1].trim().startsWith("query "), "a parent repeats its children's breakdown: ${lines[iBatch + 1]}")
@@ -887,12 +887,12 @@ class CoarseTest {
     }
 
     /**
-     * A blank cell holds nothing: a column that does not apply to the row, or a zero. `Parallel` prints what Wall is
-     * divided by - 2.5 for a fork, 1.0 for executions one at a time, a sampled 1.05 included - and is `?` where no
-     * sample caught the op open: unknown, not nothing. `Paused` 0 is blank; a pause prints.
+     * A blank cell is a column that does not apply to the row. `Parallel` prints what Wall is divided by - 2.5 for a
+     * fork, 1.0 for executions one at a time, a sampled 1.05 included - and is `?` where no sample caught the op open:
+     * it exists, and is unknown. A pause prints, and no pause prints `0`: a zero for certain.
      */
     @Test
-    fun `a usual figure prints, and only nothing is blank`() {
+    fun `a usual figure and a zero print, and only a column that does not apply is blank`() {
         fun of(name: String, id: Int, count: Long, sumNanos: Long) =
             stat(count = count, sumNanos = sumNanos, hits = 0, running = 0, inclusive = 1000, runningInclusive = 1000, name = name, id = id)
         val run = of("run", 0, 10, 4_000_000_000)
@@ -921,7 +921,21 @@ class CoarseTest {
         assertEquals("3", cell("fork", "Per parent"))
         assertEquals("1", cell("serial", "Per parent"))
         assertEquals("20.0ms", cell("fork", "Paused"))
-        assertEquals("", cell("serial", "Paused"), "no pause is nothing")
+        assertEquals("0", cell("serial", "Paused"), "no pause is a zero for certain")
+    }
+
+    /** A coarse op's own row is blank in `Long calls`: its executions are timed in the wall table, so the columns do not apply. */
+    @Test
+    fun `a coarse op's own row has no long calls`() {
+        val own = CoarseStat(
+            0, "req", 10, 1_000_000_000, 0, 0, Spans(), 500, 500, 500, 500, 500, 500, LongArray(MAX_OPERATIONS + 1),
+            selfHits = 500, selfRunningHits = 500, selfActiveTicks = 500, selfPeak = 1,
+        )
+        val lines = report(listOf(own)).render().lines()
+        val header = lines.first { it.startsWith("Op ") && "Long calls" in it }
+        val from = header.lastIndexOf('|', header.indexOf("Long calls")) + 1
+        val row = lines.dropWhile { it != header }.first { it.startsWith("req *") }
+        assertEquals("", row.padEnd(header.length).substring(from).trim(), row)
     }
 
     /** A diff prints each side's figure as a report does: a `Per parent` of 1 and a `Parallel` of 1.0 on both sides, `=` between. */

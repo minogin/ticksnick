@@ -9,12 +9,13 @@ TickSnick prints three kinds of report:
 
 Each is brief by default; "Two views" below.
 
-**A cell holds a figure, `?` or nothing.** `?` is a figure TickSnick could not measure, or measured
-too little of to say: a p90 with under 10 executions, a label never sampled where it was called, a
-figure whose interval is as wide as the figure itself. More runs, more executions or another setup
-would give it. A blank cell holds nothing: the column does not apply to the row, as a root op's
-`Per parent`, or nothing happened there, as `Paused` 0 or `Waiting` where nothing waited. A usual figure
-still prints: `Per parent` 1, `Parallel` 1.0. A 0 is a measured nothing.
+**A cell holds a figure, `?` or nothing.** `?` is a figure that exists but TickSnick does not know:
+it could not measure it, or measured too little of it to say - a p90 with under 10 executions, a label
+never sampled where it was called, a figure whose interval is as wide as the figure itself, long calls
+within the noise. More runs, more executions or another setup would give it. A blank cell holds nothing:
+the column does not apply to the row, as a root op's `Per parent` or a coarse op's `Long calls`. A 0 is a
+figure that is zero for certain: `Paused` 0 where no pause fell, `Waiting` 0% where nothing waited,
+`Long calls` 0 where no call was long. A usual figure prints too: `Per parent` 1, `Parallel` 1.0.
 
 The examples come from a program that resolves Java classpaths over the Maven Central dependency
 graph. It runs on four threads in three batches of about 27 s each. Its coarse labels are `runBatch`,
@@ -220,11 +221,11 @@ The full view shows every lens and every interval; --view brief shows the basis,
 Op                                 | Wall v | % parent | Executions   Per parent |   Mean |    Parallel | Waiting | Paused |    p50      p90      p99     Max
 -----------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+---------------------------------
 runBatch                           |  82.0s |          |          3              |  27.3s |         1.0 |   20.0% |  4.20s |  27.4s        ?        ?   27.6s
-  resolveRoot                      |  82.0s |     100% |     92,667       30,889 | 3.53ms |         4.0 |         |  4.20s |  602us   7.50ms   61.6ms   434ms
-    resolve                        |  82.0s |     100% |    278,001            3 | 1.18ms |         1.0 |         |  4.20s |  146us   2.57ms   19.0ms   358ms
-      select                       |  42.5s |      52% |    278,001            1 |  611us |         1.0 |         |  3.90s | 62.7us   1.27ms   11.6ms   348ms
-      via                          |  28.1s |      34% |    278,001            1 |  404us |         1.0 |         |  2.99s | 47.9us    856us   6.06ms   339ms
-      reach                        |  10.1s |      12% |    278,001            1 |  145us |         1.0 |         |  1.15s | 27.8us    362us   1.65ms   166ms
+  resolveRoot                      |  82.0s |     100% |     92,667       30,889 | 3.53ms |         4.0 |      0% |  4.20s |  602us   7.50ms   61.6ms   434ms
+    resolve                        |  82.0s |     100% |    278,001            3 | 1.18ms |         1.0 |      0% |  4.20s |  146us   2.57ms   19.0ms   358ms
+      select                       |  42.5s |      52% |    278,001            1 |  611us |         1.0 |      0% |  3.90s | 62.7us   1.27ms   11.6ms   348ms
+      via                          |  28.1s |      34% |    278,001            1 |  404us |         1.0 |      0% |  2.99s | 47.9us    856us   6.06ms   339ms
+      reach                        |  10.1s |      12% |    278,001            1 |  145us |         1.0 |      0% |  1.15s | 27.8us    362us   1.65ms   166ms
 ```
 
 The table is a tree: each op sits under its parent op, and its figures cover the
@@ -249,7 +250,7 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   reads 1.0 too, since a tenth over one is noise. `?` where no sample caught the op open. Read it beside
   `Per parent`: `30,889` with `4.0` is 30,889 started, four at a time.
 - **Waiting** - of the samples inside the op, the share whose thread was parked, blocked or
-  waiting: a part of the op's time, not added to it. Blank where nothing waited. `runBatch` is 20%
+  waiting: a part of the op's time, not added to it. 0% where nothing waited. `runBatch` is 20%
   waiting: the main thread waits for the workers.
 - **Paused** (Memory) - GC pauses that fell inside its executions. A pause is charged to every
   execution it interrupted, not to the one that caused it.
@@ -263,16 +264,16 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
                                |  Time  |  Share   |          Work           |  Cost  | Parallelism | Waiting | Memory |            Latency
 Op                             | Wall v | % parent | Executions   Per parent |   Mean |    Parallel | Waiting | Paused |    p50      p90   p99      Max
 -------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+-------------------------------
-batch                          |  1.14s |          |          1              |  1.14s |         1.0 |         |        |      ?        ?     ?    1.14s
-  plan                         |  984ms |      87% |         10           10 | 98.4ms |         1.0 |         |        | 98.3ms   98.6ms     ?   99.5ms
+batch                          |  1.14s |          |          1              |  1.14s |         1.0 |      0% |      0 |      ?        ?     ?    1.14s
+  plan                         |  984ms |      87% |         10           10 | 98.4ms |         1.0 |      0% |      0 | 98.3ms   98.6ms     ?   99.5ms
     - rule                     |  682ms |      69% |      3,400          340 |  201us |         1.0 |         |        |
     - visit (2 parents)        |  205ms |      21% |      1,000          100 |  205us |         1.0 |         |        |
     - rare (2 parents)         | 97.2ms |      10% |        500           50 |  194us |         1.0 |         |        |
     - tiny                     | 2.00ms |      <1% |         20            2 |  100us |         1.0 |         |        |
-  cleanup                      |  150ms |      13% |         10           10 | 15.0ms |         1.0 |         |        | 15.0ms   15.0ms     ?   15.1ms
+  cleanup                      |  150ms |      13% |         10           10 | 15.0ms |         1.0 |      0% |      0 | 15.0ms   15.0ms     ?   15.1ms
     - visit (2 parents)        | 97.2ms |      65% |        100           10 |  972us |         1.0 |         |        |
     - unlabelled               | 51.1ms |      34% |                         |        |         1.0 |         |        |
-    - rare (2 parents)         |      ? |        ? |         10            1 |      ? |             |         |        |
+    - rare (2 parents)         |      ? |        ? |         10            1 |      ? |           ? |         |        |
 -------------------------------+--------+----------+-------------------------+--------+-------------+---------+--------+-------------------------------
 Under multiple parents - each op here is summed over all its parent ops
 Op                             | Wall v |   % root | Executions              |   Mean |             |         |        |
@@ -341,12 +342,12 @@ The full view shows every lens and every interval; --view brief shows the basis,
                            |     Time      |    Share     |    Work     |         Cost         |               Parallelism                | Waiting |             Latency
 Op                         | Thread-time v | Thread-time% |       Calls | Thread-time per call | Wall-time   Concurrency   Workers   Pool | Waiting | Long calls   Long time   Longest
 ---------------------------+---------------+--------------+-------------+----------------------+------------------------------------------+---------+---------------------------------
-onCentral                  |          117s |        28.1% | 569,233,860 |                205ns |     65.5s          1.78         4     12 |         |          8      10.0ms    2.00ms
+onCentral                  |          117s |        28.1% | 569,233,860 |                205ns |     65.5s          1.78         4     12 |      0% |          8      10.0ms    2.00ms
 runBatch *                 |         77.8s |        18.8% |           3 |                25.9s |     77.8s          1.00         2      1 |   99.8% |
-merge                      |         58.4s |        14.1% | 199,138,728 |                293ns |     43.1s          1.36         4     12 |         |          5      7.01ms    2.00ms
-visit                      |         58.2s |        14.0% | 562,928,865 |                103ns |     43.5s          1.34         4     12 |         |
+merge                      |         58.4s |        14.1% | 199,138,728 |                293ns |     43.1s          1.36         4     12 |      0% |          5      7.01ms    2.00ms
+visit                      |         58.2s |        14.0% | 562,928,865 |                103ns |     43.5s          1.34         4     12 |      0% |          ?           ?         ?
 (no op)                    |         26.4s |        6.37% |             |                      |                                          |  0.950% |
-passedOn                   |         24.9s |        6.00% | 222,178,167 |                112ns |     21.9s          1.14         4     12 |         |
+passedOn                   |         24.9s |        6.00% | 222,178,167 |                112ns |     21.9s          1.14         4     12 |      0% |          ?           ?         ?
 ```
 
 One row per op, across the whole run, in its **own** time: time inside it and outside its child ops.
@@ -373,15 +374,16 @@ The groups are the wall table's, in the same order. **Time, Share, Work, Cost** 
 - **Pool** - every thread that ever called the label, exact.
 
 **Waiting** - the part of that thread-time whose thread was parked, blocked or waiting, not added to
-it; blank where nothing waited. The rest could run, which is an upper bound on work: a thread waiting
+it; 0% where nothing waited. The rest could run, which is an upper bound on work: a thread waiting
 for a core, or inside a native call, also reads runnable.
 
 **Latency** - calls of the label that lasted over a sampling tick: how many (**Long calls**), the time
 they held (**Long time**), and the **Longest**. A fine call is counted and not timed, so this is what
-stands in for the wall table's percentiles, and a coarse row is blank there. A short op with a
-few long calls is usually a rehash, a lock or a GC pause. Blank means they hold no more than preemption
-and pauses alone would explain; the footnote, `Long calls: calls over a tick hold ...`, says how much
-that is.
+stands in for the wall table's percentiles, and a coarse row is blank there: the columns do not apply to
+it. A short op with a few long calls is usually a rehash, a lock or a GC pause. `0` means no call was
+long. `?` means the long calls hold no more than preemption and pauses alone would explain, so TickSnick
+cannot tell the op's own from the noise; the footnote, `Long calls are calls longer than a tick ...`, says
+how much that is.
 
 ### Sampled
 
@@ -415,9 +417,9 @@ The full view shows every lens and every interval; --view brief shows the basis,
 Op                                 |       Wall v |       % parent | Executions   Per parent |          Mean |    Parallel |        Waiting |       Paused |           p50             p90             p99            Max
 -----------------------------------+--------------+----------------+-------------------------+---------------+-------------+----------------+--------------+-------------------------------------------------------------
 runBatch                           | 82.4s +-0.9% |                |          3              |  27.5s +-0.9% |         1.0 | 20.0% +-<0.1pp | 4.29s +-5.2% |  27.5s +-1.2%               ?               ?   27.7s +-1.6%
-  resolveRoot                      | 82.4s +-0.9% |  100% +-<0.1pp |     92,667       30,889 | 3.55ms +-0.9% | 4.0 +-<0.1% |                | 4.29s +-5.2% |         602us   7.54ms +-0.8%   61.3ms +-1.4%    405ms +-18%
-    resolve                        | 82.4s +-0.9% |  100% +-<0.1pp |    278,001            3 | 1.18ms +-0.9% |         1.0 |                | 4.29s +-5.2% |  148us +-1.1%          2.57ms   18.9ms +-1.1%   339ms +-8.5%
-      select                       | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |         1.0 |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
+  resolveRoot                      | 82.4s +-0.9% |  100% +-<0.1pp |     92,667       30,889 | 3.55ms +-0.9% | 4.0 +-<0.1% |             0% | 4.29s +-5.2% |         602us   7.54ms +-0.8%   61.3ms +-1.4%    405ms +-18%
+    resolve                        | 82.4s +-0.9% |  100% +-<0.1pp |    278,001            3 | 1.18ms +-0.9% |         1.0 |             0% | 4.29s +-5.2% |  148us +-1.1%          2.57ms   18.9ms +-1.1%   339ms +-8.5%
+      select                       | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |         1.0 |             0% | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
 ```
 
 **Each run is one sample.** Batches inside one JVM share its compiled code, its heap and the CPU
@@ -482,8 +484,8 @@ The full view shows every lens and every interval; --view brief shows the basis,
                                              |     Time     |     Share      |          Work           |     Cost      |  Parallelism  |    Waiting     |    Memory    |                           Latency
 Op                                           |       Wall v |       % parent | Executions   Per parent |          Mean |      Parallel |        Waiting |       Paused |           p50             p90             p99            Max
 ---------------------------------------------+--------------+----------------+-------------------------+---------------+---------------+----------------+--------------+-------------------------------------------------------------
-      select                                 | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |           1.0 |                | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
-                                             | 33.1s +-2.9% |    57% +-0.6pp |    278,001            1 |  475us +-2.9% |           1.0 |                | 3.70s +-8.0% | 49.9us +-3.5%    995us +-2.8%   8.75ms +-3.0%   188ms +-1.0%
+      select                                 | 42.5s +-1.1% |    52% +-0.4pp |    278,001            1 |  611us +-1.1% |           1.0 |             0% | 4.01s +-9.1% | 62.8us +-0.6%   1.28ms +-1.2%   11.7ms +-1.0%   330ms +-8.6%
+                                             | 33.1s +-2.9% |    57% +-0.6pp |    278,001            1 |  475us +-2.9% |           1.0 |             0% | 3.70s +-8.0% | 49.9us +-3.5%    995us +-2.8%   8.75ms +-3.0%   188ms +-1.0%
                                              |    -20..-24% |     4.7..5.9pp |          =            = |     -20..-24% |             = |              = |    1.8..-17% |     -18..-23%       -20..-24%       -23..-27%      -34..-52%
 
 OWN THREAD-TIME - Each op's own time, in thread-time. An op is matched between the sides by its name, and the rows are sorted by the change. Each side is the mean of its runs, and each change has its 95% interval
@@ -491,14 +493,14 @@ The full view shows every lens and every interval; --view brief shows the basis,
                            |     Time      |      Share      |    Work     |         Cost         |                  Parallelism                   |    Waiting     |                 Latency
 Op                         | Thread-time v |    Thread-time% |       Calls | Thread-time per call |    Wall-time    Concurrency     Workers   Pool |        Waiting | Long calls        Long time      Longest
 ---------------------------+---------------+-----------------+-------------+----------------------+------------------------------------------------+----------------+-----------------------------------------
-onCentral (4 -> 0 runs)    |   118s +-1.6% |   28.3% +-0.3pp | 569,233,860 |         207ns +-1.6% | 65.9s +-1.4%    1.78 +-0.2%           4     12 |                |          ?                ?            ?
+onCentral (4 -> 0 runs)    |   118s +-1.6% |   28.3% +-0.3pp | 569,233,860 |         207ns +-1.6% | 65.9s +-1.4%    1.78 +-0.2%           4     12 |             0% |          ?                ?            ?
                            |               |                 |             |                      |                                                |                |
                            |               |                 |             |                      |                                                |                |
-dependencies               |  23.2s +-2.6% |   5.58% +-0.1pp | 222,178,167 |         104ns +-2.6% | 20.7s +-2.4%    1.12 +-0.4%           4     12 |                |       3..6       0.48..29ms   0.34..11ms
-                           |  43.1s +-3.1% |   14.5% +-0.2pp | 222,178,167 |         194ns +-3.1% | 31.6s +-3.0%    1.37 +-0.4%           4     12 |                |          6         17..30ms            ?
+dependencies               |  23.2s +-2.6% |   5.58% +-0.1pp | 222,178,167 |         104ns +-2.6% | 20.7s +-2.4%    1.12 +-0.4%           4     12 |             0% |       3..6       0.48..29ms   0.34..11ms
+                           |  43.1s +-3.1% |   14.5% +-0.2pp | 222,178,167 |         194ns +-3.1% | 31.6s +-3.0%    1.37 +-0.4%           4     12 |             0% |          6         17..30ms            ?
                            |       80..91% |      8.7..9.2pp |           = |              80..91% |      48..57%        21..22%           =      = |              = |  -2.0..69%        -35..160%            ?
-merge                      |  59.0s +-2.1% |   14.2% +-0.2pp | 199,138,728 |         296ns +-2.1% | 43.6s +-1.9%    1.35 +-0.3%           4     12 |                |          ?                ?            ?
-                           |  59.7s +-3.3% |   20.1% +-0.5pp | 199,138,728 |         300ns +-3.3% | 38.3s +-2.8%    1.56 +-0.8%           4     12 |                |          ?                ?            ?
+merge                      |  59.0s +-2.1% |   14.2% +-0.2pp | 199,138,728 |         296ns +-2.1% | 43.6s +-1.9%    1.35 +-0.3%           4     12 |             0% |          ?                ?            ?
+                           |  59.7s +-3.3% |   20.1% +-0.5pp | 199,138,728 |         300ns +-3.3% | 38.3s +-2.8%    1.56 +-0.8%           4     12 |             0% |          ?                ?            ?
                            |             = |      5.5..6.4pp |           = |                    = |   -9.6..-15%        14..16%           =      = |              = |          ?                ?            ?
 ```
 

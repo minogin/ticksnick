@@ -4,6 +4,13 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **A cell shows one of three marks: a figure, `?` or blank.** A 0 is a figure that is zero for certain, and it
+  prints: `Paused` 0 and `Waiting` 0% were blank. `?` is a figure that exists and TickSnick does not know.
+  Blank is only a column that does not apply to the row: a root op's `Per parent` and `% parent`, a coarse op's
+  `Long calls`. `Long calls`, `Long time` and `Longest` are 0 on a fine op with no long call, and `?` where its
+  long calls are within the noise, since its own cannot be told from those of preemption and pauses; both were
+  blank. `Per parent` is `?` where no run gives it, as on a split row of a run saved without own time.
+
 - **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
   type it gives: a profiler makes profiles. The `TickSnick` object is removed.

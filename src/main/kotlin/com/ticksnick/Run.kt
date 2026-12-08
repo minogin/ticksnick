@@ -1514,12 +1514,13 @@ class Run internal constructor(
         val longestStuckTicks: Long = 0,
     ) {
         /**
-         * Whether `Long calls`, `Long time` and `Longest` print for this row: a fine row whose share in long executions
-         * is above what preemption and GC alone could give it. At or under the floor the three
-         * columns are a dash, and the line under the table says what the floor was.
+         * Whether `Long calls`, `Long time` and `Longest` are known for this fine row. With no long call they are 0 for
+         * certain. With long calls whose share of its time is above what preemption and GC alone could give it, they are
+         * its own. At or under that floor they cannot be told from the noise, so the three are unknown, and the line
+         * under the table says what the floor was.
          */
-        val longShown: Boolean
-            get() = stuckShare != null && stuckInstances > 0 && stuckShare > machineFloor
+        val longKnown: Boolean
+            get() = stuckShare != null && (stuckInstances == 0L || stuckShare > machineFloor)
 
         /** The name as printed: a star marks a row whose full span is in the wall table. */
         val label: String get() = if (coarse) "$name *" else name

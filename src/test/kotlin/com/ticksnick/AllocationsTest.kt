@@ -476,10 +476,12 @@ class AllocationsTest {
         assertTrue("Allocated: counted on one side only" in diff, diff)
         val row = diffRow(diff, "alloc.outer")
         assertTrue("3.00 MB" in row[0] && "MB" !in row[1], row.toString())
-        // Not asked for is not unknown: the side that did not count is blank there, not `?`.
+        // The side that did not count allocated too, and how much is not known: `?`, and so is the change.
         val head = diff.lines().first { it.startsWith("Op ") }
-        val cells = row[1].padEnd(head.length).substring(head.indexOf("Allocated") - 1, head.indexOf("Per execution") + "Per execution".length)
-        assertTrue(cells.isBlank(), "the side that did not count: ${row[1]}")
+        fun cells(line: String) = line.padEnd(head.length)
+            .substring(head.indexOf("Allocated") - 1, head.indexOf("Per execution") + "Per execution".length).trim().split(Regex(" +"))
+        assertEquals(listOf("?", "?"), cells(row[1]), "the side that did not count: ${row[1]}")
+        assertEquals(listOf("?", "?"), cells(row[2]), "the change: ${row[2]}")
     }
 
     @Test

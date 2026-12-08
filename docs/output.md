@@ -12,7 +12,7 @@ Each is brief by default; "Two views" below.
 **A cell holds a figure, `?` or nothing.** `?` is a figure that exists but TickSnick does not know:
 it could not measure it, or measured too little of it to say - a p90 with under 10 executions, a label
 never sampled where it was called, a figure whose interval is as wide as the figure itself, long calls
-within the noise. More runs, more executions or another setup would give it. A blank cell holds nothing:
+within the noise, `Allocated` on a diff's side that did not count it. More runs, more executions or another setup would give it. A blank cell holds nothing:
 the column does not apply to the row, as a root op's `Per parent` or a coarse op's `Long calls`. A 0 is a
 figure that is zero for certain: `Paused` 0 where no pause fell, `Waiting` 0% where nothing waited,
 `Long calls` 0 where no call was long. A usual figure prints too: `Per parent` 1, `Parallel` 1.0.

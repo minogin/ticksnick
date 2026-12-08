@@ -294,13 +294,11 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     /** Whether any run here counted allocated bytes. */
     internal val allocations: Boolean get() = runs.any { it.allocations }
 
-    /** Bytes allocated under [m], [f] of each run that counted them. See [Run.allocatedTotal]. */
     /**
-     * Whether the column [c] has figures here: `Allocated` only where a run counted it. Not asked for, it is not
-     * unknown but not counted, and a diff with the other side counting shows it blank, not [UNKNOWN].
+     * Bytes allocated under [m], [f] of each run that counted them. See [Run.allocatedTotal]. A row of runs none of
+     * which counted them has no figure, and prints [UNKNOWN]: the op allocated, and how much is not known. A report
+     * of such runs has no `Allocated` column at all; a diff whose other side counted has it, and this side reads `?`.
      */
-    private fun counted(c: Column): Boolean = c !in ALLOCATION_COLUMNS || allocations
-
     private fun allocated(m: Matched, f: (Run, CoarseNode) -> Double): Estimate =
         Estimate(m.present.filter { runs[it].allocations }.map { f(runs[it], m.nodes[it]!!) }.filter { !it.isNaN() })
 
@@ -418,7 +416,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 P99 to timed { it.percentileNanos(0.99) },
                 MAX to timed { it.spanMaxNanos.toDouble() },
                 WALL_WAITING to overAll { i, n -> waiting(runs[i], n.inclusiveHits, n.runningInclusiveHits) },
-            ).filterKeys { (it != PARENT_SHARE && it != PER_PARENT || parents.any { p -> p != null }) && counted(it) },  // a root has no parent op
+            ).filterKeys { it != PARENT_SHARE && it != PER_PARENT || parents.any { p -> p != null } },  // a root has no parent op
             nodes.size,
             children = (children + drawn).sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 },
             slowest = m.nodes.flatMap { it?.slowest.orEmpty() }.sortedByDescending { it.nanos }.take(m.nodes.maxOf { it?.slowest?.size ?: 0 }),
@@ -510,7 +508,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     P99 to of { _, c, _ -> c.percentileNanos(0.99) },
                     MAX to of { _, c, _ -> c.spanMaxNanos.toDouble() },
                     WALL_WAITING to of { i, c, _ -> waiting(runs[i], c.inclusiveHits, c.runningInclusiveHits) },
-                ).filterKeys(::counted),
+                ),
                 with.size,
             )
         }

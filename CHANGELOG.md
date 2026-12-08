@@ -9,7 +9,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   Blank is only a column that does not apply to the row: a root op's `Per parent` and `% parent`, a coarse op's
   `Long calls`. `Long calls`, `Long time` and `Longest` are 0 on a fine op with no long call, and `?` where its
   long calls are within the noise, since its own cannot be told from those of preemption and pauses; both were
-  blank. `Per parent` is `?` where no run gives it, as on a split row of a run saved without own time.
+  blank. `Per parent` is `?` where no run gives it, as on a split row of a run saved without own time. In a diff
+  whose one side did not count allocations, that side's `Allocated` and `Per execution` are `?`, and so is the
+  change; they were blank.
 
 - **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the

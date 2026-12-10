@@ -7,6 +7,12 @@ import kotlin.math.abs
 internal const val STAR = " *"
 
 /**
+ * What marks a coarse row forked from its parent row, before its name as `-` marks an own row: `> nbQuery`. Its work
+ * runs beside the parent's, so it has no `% parent`.
+ */
+internal const val FORK_MARK = ">"
+
+/**
  * Between two columns of a group: as wide as the bar between two groups, so that a figure never reads as the next
  * column's - `-18%   10.8ms`, not `-18% 10.8ms`.
  */
@@ -48,7 +54,7 @@ internal const val FULL_VIEW = "every lens and every interval"
  */
 internal enum class MeasureGroup(val title: String, val lens: Lens? = null) {
     TIME("Time"), SHARE("Share"), WORK("Work"), COST("Cost"),
-    PARALLELISM("Parallelism", Lens.PARALLELISM), WAITING("Waiting", Lens.WAITING), MEMORY("Memory", Lens.MEMORY),
+    CONCURRENCY("Concurrency", Lens.CONCURRENCY), PARALLELISM("Parallelism", Lens.PARALLELISM), MEMORY("Memory", Lens.MEMORY),
     LATENCY("Latency", Lens.LATENCY);
 
     /** In every view, with no opt-out: Time, Share, Work and Cost. */
@@ -57,7 +63,7 @@ internal enum class MeasureGroup(val title: String, val lens: Lens? = null) {
 
 /** How a column's figures read. Text only: a [Row] holds raw values, so that another writer can take them. */
 internal enum class Form(val percentage: Boolean = false) {
-    COUNT, PER_PARENT, WHOLE, ONE_DECIMAL, TWO_DECIMALS, TIME, BYTES, PARENT_SHARE(true), SHARE(true), WAITING(true)
+    COUNT, PER_PARENT, WHOLE, ONE_DECIMAL, TWO_DECIMALS, TIME, BYTES, PARENT_SHARE(true), SHARE(true)
 }
 
 /**
@@ -71,20 +77,28 @@ internal enum class Form(val percentage: Boolean = false) {
  *
  * @param measures the group its measure belongs to, by use: the band over the heads names it, a table keeps a
  * group's columns together, and the brief view shows the basis and the lenses opened.
+ * @param head the column's head, its [name] unless it carries a bracket: `[Running` and `Blocked]` around the one
+ * sum that always holds, `Threads = Running + Blocked`.
  */
 internal class Column(
     val name: String,
     val form: Form,
     val measures: MeasureGroup,
+    val head: String = name,
 )
 
 internal val EXECUTIONS = Column("Executions", Form.COUNT, measures = MeasureGroup.WORK)
 internal val PER_PARENT = Column("Per parent", Form.PER_PARENT, measures = MeasureGroup.WORK)
-internal val PARALLEL = Column("Parallel", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
+internal val WORKING = Column("Working", Form.PARENT_SHARE, measures = MeasureGroup.CONCURRENCY)
+internal val WAITING = Column("Waiting", Form.PARENT_SHARE, measures = MeasureGroup.CONCURRENCY)
+internal val SEQUENTIAL = Column("Sequential", Form.PARENT_SHARE, measures = MeasureGroup.CONCURRENCY)
+internal val IN_FLIGHT = Column("Concurrent", Form.ONE_DECIMAL, measures = MeasureGroup.CONCURRENCY)
+internal val THREADS = Column("Threads", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
+internal val RUNNING = Column("Running", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "[Running")
+internal val BLOCKED = Column("Blocked", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "Blocked]")
 internal val WALL = Column("Wall", Form.TIME, measures = MeasureGroup.TIME)
 internal val PARENT_SHARE = Column("% parent", Form.PARENT_SHARE, measures = MeasureGroup.SHARE)
 internal val PAUSED = Column("Paused", Form.TIME, measures = MeasureGroup.MEMORY)
-internal val WALL_WAITING = Column("Waiting", Form.WAITING, measures = MeasureGroup.WAITING)
 internal val MEAN = Column("Mean", Form.TIME, measures = MeasureGroup.COST)
 internal val ALLOCATED = Column("Allocated", Form.BYTES, measures = MeasureGroup.MEMORY)
 internal val ALLOCATED_PER_EXECUTION = Column("Per execution", Form.BYTES, measures = MeasureGroup.MEMORY)
@@ -95,10 +109,10 @@ internal val MAX = Column("Max", Form.TIME, measures = MeasureGroup.LATENCY)
 
 /**
  * The wall table's columns, a group's together and the groups in [MeasureGroup]'s order: Time, Share, Work, Cost,
- * then the lenses Parallelism, Waiting, Memory, Latency.
+ * then the lenses Parallelism, Memory, Latency.
  */
 internal val WALL_COLUMNS = listOf(
-    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, PARALLEL, WALL_WAITING, PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION,
+    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, IN_FLIGHT, WORKING, WAITING, SEQUENTIAL, THREADS, RUNNING, BLOCKED, PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION,
     P50, P90, P99, MAX,
 )
 
@@ -107,15 +121,17 @@ internal val ALLOCATION_COLUMNS = setOf(ALLOCATED, ALLOCATED_PER_EXECUTION)
 
 internal val THREAD_SHARE = Column("Thread-time%", Form.SHARE, measures = MeasureGroup.SHARE)
 internal val THREAD_TIME = Column("Thread-time", Form.TIME, measures = MeasureGroup.TIME)
-internal val OWN_WAITING = Column("Waiting", Form.WAITING, measures = MeasureGroup.WAITING)
 internal val CALLS = Column("Calls", Form.COUNT, measures = MeasureGroup.WORK)
 internal val PER_CALL = Column("Thread-time per call", Form.TIME, measures = MeasureGroup.COST)
 internal val LONG_CALLS = Column("Long calls", Form.COUNT, measures = MeasureGroup.LATENCY)
 internal val LONG_TIME = Column("Long time", Form.TIME, measures = MeasureGroup.LATENCY)
 internal val LONGEST = Column("Longest", Form.TIME, measures = MeasureGroup.LATENCY)
+internal val OWN_OFF_THREAD = Column("Off thread", Form.TIME, measures = MeasureGroup.CONCURRENCY)
 internal val WALL_TIME = Column("Wall-time", Form.TIME, measures = MeasureGroup.PARALLELISM)
-internal val CONCURRENCY = Column("Concurrency", Form.TWO_DECIMALS, measures = MeasureGroup.PARALLELISM)
-internal val WORKERS = Column("Workers", Form.WHOLE, measures = MeasureGroup.PARALLELISM)
+internal val OWN_THREADS = Column("Threads", Form.TWO_DECIMALS, measures = MeasureGroup.PARALLELISM)
+internal val OWN_RUNNING = Column("Running", Form.TWO_DECIMALS, measures = MeasureGroup.PARALLELISM, head = "[Running")
+internal val OWN_BLOCKED = Column("Blocked", Form.TWO_DECIMALS, measures = MeasureGroup.PARALLELISM, head = "Blocked]")
+internal val PEAK_THREADS = Column("Peak threads", Form.WHOLE, measures = MeasureGroup.PARALLELISM)
 internal val POOL = Column("Pool", Form.WHOLE, measures = MeasureGroup.PARALLELISM)
 
 /** Whether [this] view shows [lens]: the full one every lens, the brief one those in [lenses]. */
@@ -130,16 +146,20 @@ internal fun shownIn(view: View, columns: List<Column>, lenses: Set<Lens> = empt
  * the full view is: in the brief one each lens of [columns], the table's full columns, not among [lenses], by name,
  * and how to open one; in the full one, how to go back. The CLI's flags; the API's names are the same.
  */
-internal fun lensesLine(view: View, columns: List<Column>, lenses: Set<Lens> = emptySet()): String {
+internal fun lensesLine(view: View, columns: List<Column>, lenses: Set<Lens> = emptySet(), offThread: Boolean = false): String {
     if (view == View.FULL) return "The full view shows $FULL_VIEW; --view brief shows the basis, and --lens adds a lens to it"
     val closed = MeasureGroup.entries.filter { g -> g.lens != null && g.lens !in lenses && columns.any { it.measures == g } }
     if (closed.isEmpty()) return "All lenses shown; --view full also shows every interval"
-    return "Lenses not shown: ${closed.joinToString { it.title }}${sym.dash}open one with --lens; --view full shows $FULL_VIEW"
+    // With ops waiting on no thread, the Concurrency lens says whether those waits overlapped: a hint to open it.
+    val names = closed.joinToString {
+        if (it == MeasureGroup.CONCURRENCY && offThread) "${it.title} (ops waited on no thread; it shows whether those waits overlapped)" else it.title
+    }
+    return "Lenses not shown: $names${sym.dash}open one with --lens; --view full shows $FULL_VIEW"
 }
 
 /** The own table's columns, in the same order of groups as [WALL_COLUMNS]. */
 internal val OWN_COLUMNS = listOf(
-    THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL, WALL_TIME, CONCURRENCY, WORKERS, POOL, OWN_WAITING, LONG_CALLS, LONG_TIME, LONGEST,
+    THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS, POOL, LONG_CALLS, LONG_TIME, LONGEST,
 )
 
 /** An operation the sampler never caught, with the most calls any run made of it. */
@@ -166,10 +186,12 @@ internal class Row(
     val children: List<Row> = emptyList(),
     val slowest: List<SlowExecution> = emptyList(),
     val notShown: List<String> = emptyList(),
+    /** A coarse row forked from its parent row, not nested in it: no share of it. See `CoarseNode.forked`. */
+    val forked: Boolean = false,
 ) {
     /** This row with [children] in place of its own and [notShown] under them, its [parents] kept. */
     fun with(children: List<Row>, notShown: List<String>): Row =
-        Row(name, figures, present, own, coarse, children, slowest, notShown).also { it.parents = parents }
+        Row(name, figures, present, own, coarse, children, slowest, notShown, forked).also { it.parents = parents }
 
     /**
      * How many rows of the tree the operation is on, each its part under that parent: over 1 for one
@@ -206,8 +228,8 @@ private fun Estimate.agreed(): Boolean = values.distinct().size == 1
 /**
  * **What a cell shows: a figure, [UNKNOWN] or blank**, the one rule for every table of every report and diff.
  * No figure on the row: the column does not apply to it, blank - `Per parent` on a root op. A figure that exists
- * and no run could give: [UNKNOWN]. Every figure a run gave prints, a 0 too - `Paused` 0, `Waiting` 0% - and the
- * usual one: `Per parent` 1, `Parallel` 1.0. A time of 0 is `0`, not `0.00ns`.
+ * and no run could give: [UNKNOWN]. Every figure a run gave prints, a 0 too - `Paused` 0, `Blocked` 0.0 - and the
+ * usual one: `Per parent` 1, `In flight` 1.0. A time of 0 is `0`, not `0.00ns`.
  */
 internal fun figureText(c: Column, f: Estimate?): String {
     if (f == null) return ""
@@ -223,7 +245,6 @@ internal fun figureText(c: Column, f: Estimate?): String {
         Form.BYTES -> bytes(v)
         Form.PARENT_SHARE -> parentShareText(v)
         Form.SHARE -> percent(v)
-        Form.WAITING -> percent(v * 100)
     }
 }
 
@@ -291,8 +312,8 @@ internal class Judged(val middle: Double, val half: Double, before: Double) {
     }
 }
 
-/** Whether this figure, in its unit times [scale], is [Sure.UNKNOWN] by [sureness]: and so is any change from or to it. */
-internal fun Estimate.unknown(scale: Double = 1.0): Boolean = n >= 2 && sureness(mean * scale, half * scale) == Sure.UNKNOWN
+/** Whether this figure is [Sure.UNKNOWN] by [sureness]: and so is any change from or to it. */
+internal fun Estimate.unknown(): Boolean = n >= 2 && sureness(mean, half) == Sure.UNKNOWN
 
 /** A share as the rule writes it, without an interval: `63%`, `5.80%`. */
 private fun shareText(c: Column, v: Double): String = if (c.form == Form.PARENT_SHARE) parentShareText(v) else percent(v)
@@ -313,9 +334,8 @@ private fun shareRange(c: Column, lo: Double, hi: Double): String {
  */
 internal fun ruledText(c: Column, f: Estimate?, plain: String): Pair<String, String> {
     if (f == null || f.n < 2 || plain.isEmpty() || plain == UNKNOWN) return plain to ""
-    val scale = if (c.form == Form.WAITING) 100.0 else 1.0
-    val mean = f.mean * scale
-    val half = f.half * scale
+    val mean = f.mean
+    val half = f.half
     val share = c.form.percentage
     return when (sureness(mean, half)) {
         Sure.PLAIN -> (if (share) shareText(c, mean) else plain) to ""
@@ -379,10 +399,10 @@ private class Layout(
 ) {
     /**
      * The name column, then each column as wide as its widest cell or heading. A group narrower than its name in the band
-     * widens its first column to fit it: `Parallelism` over the one `Parallel`.
+     * widens its first column to fit it: `Memory` over the one `Paused`.
      */
     private val widths: IntArray = (intArrayOf(maxOf(heading.length, minName, names.maxOfOrNull { it.length } ?: 0)) +
-            columns.map { fit[it] ?: it.name.length }.toIntArray()).also { w ->
+            columns.map { fit[it] ?: it.head.length }.toIntArray()).also { w ->
         for (at in groups().values) {
             val span = at.sumOf { w[it + 1] } + (at.size - 1) * GAP.length
             val title = columns[at.first()].measures.title
@@ -418,7 +438,7 @@ private class Layout(
     /** The full width of the table. */
     val width: Int = starts.last() + widths.last()
 
-    private val headings: List<String> = listOf(heading) + columns.map { if (it === sortedBy) it.name + " v" else it.name }
+    private val headings: List<String> = listOf(heading) + columns.map { if (it === sortedBy) it.head + " v" else it.head }
 
     /**
      * One line of the table, every bar drawn, an empty cell's too, so a row reads in the same columns as the heading;
@@ -470,7 +490,7 @@ private class Layout(
      * something in it, and `% parent` is [ROOT_SHARE].
      */
     fun sharedHeading(shown: Set<Column>): String = line(listOf(heading) + columns.map { c ->
-        val name = if (c === PARENT_SHARE) ROOT_SHARE else c.name
+        val name = if (c === PARENT_SHARE) ROOT_SHARE else c.head
         if (c in shown) name + if (c === sortedBy) " v" else "" else ""
     })
 }
@@ -497,11 +517,11 @@ internal class TableText(
 
     /**
      * The name as drawn in the first column, indent and mark included, and every fact about the row in
-     * one parenthesis: `onCentral (3 parents, 2 of 3 runs)`. In the block of [Table.shared] the
+     * one parenthesis: `onCentral (3 parents, 2 of 3 runs)`; a fork marked before it, `> query`. In the block of [Table.shared] the
      * parents go unsaid, since its heading says them.
      */
     private fun nameOf(r: Row, depth: Int, shared: Boolean = false): String {
-        val indent = "  ".repeat(depth) + if (r.own) "$SPLIT_MARK " else ""
+        val indent = "  ".repeat(depth) + (if (r.own) "$SPLIT_MARK " else "") + if (r.forked) "$FORK_MARK " else ""
         val facts = listOfNotNull(
             "${r.parents} parents".takeIf { !shared && r.parents > 1 },
             "${r.present} of ${table.runs} runs".takeIf { r.present < table.runs },
@@ -530,7 +550,7 @@ internal class TableText(
             addAll(table.shared)
         }
         columns.associateWith { c ->
-            maxOf(c.name.length + if (c === table.sortedBy) 2 else 0, all.maxOfOrNull { r -> ruled(c, r).let { (v, i) -> cell(v, i).length } } ?: 0)
+            maxOf(c.head.length + if (c === table.sortedBy) 2 else 0, all.maxOfOrNull { r -> ruled(c, r).let { (v, i) -> cell(v, i).length } } ?: 0)
         }
     }
 
@@ -572,6 +592,7 @@ internal class DiffRow(val before: Row?, val after: Row?, val children: List<Dif
     val name: String get() = (after ?: before)!!.name
     val own: Boolean get() = (after ?: before)!!.own
     val coarse: Boolean get() = (after ?: before)!!.coarse
+    val forked: Boolean get() = (after ?: before)!!.forked
 
     /** [c] on both sides, when both sides have it. */
     fun change(c: Column): Change? {
@@ -583,7 +604,7 @@ internal class DiffRow(val before: Row?, val after: Row?, val children: List<Dif
 
 /** The rows of two tables paired by name: after's order, then the rows only before had, so a removed row is not silently gone. */
 internal fun paired(before: List<Row>, after: List<Row>): List<DiffRow> {
-    fun key(r: Row) = Triple(r.name, r.own, r.coarse)
+    fun key(r: Row) = listOf(r.name, r.own, r.coarse, r.forked)
     val before1 = before.associateBy { key(it) }
     val seen = after.map { key(it) }.toSet()
     return after.map { a -> before1[key(a)].let { b -> DiffRow(b, a, paired(b?.children.orEmpty(), a.children)) } } +
@@ -615,7 +636,7 @@ internal class DiffText(
 
     /** As in a report, `->` where the sides differ: `onCentral (3 parents, 3 -> 0 runs)`. */
     private fun nameOf(r: DiffRow, depth: Int, shared: Boolean = false): String {
-        val indent = "  ".repeat(depth) + if (r.own) "$SPLIT_MARK " else ""
+        val indent = "  ".repeat(depth) + (if (r.own) "$SPLIT_MARK " else "") + if (r.forked) "$FORK_MARK " else ""
         val pb = r.before?.parents?.coerceAtLeast(1)
         val pa = r.after?.parents?.coerceAtLeast(1)
         val inB = r.before?.present ?: 0
@@ -643,7 +664,7 @@ internal class DiffText(
 
     /**
      * In the brief view, a column written `before -> after` and the change: Time and Share, and an open lens's, whose
-     * measures are levels - `Workers 2 -> 4`, where `+2` alone would not say from where. Work and Cost the change only.
+     * measures are levels - `Peak threads 2 -> 4`, where `+2` alone would not say from where. Work and Cost the change only.
      */
     private fun twoSided(c: Column) = brief && c.measures != MeasureGroup.WORK && c.measures != MeasureGroup.COST
 
@@ -662,7 +683,7 @@ internal class DiffText(
     /** The columns sized to their widest cell or heading: in the full view a side with its interval, or the change. */
     private val fit: Map<Column, Int> = if (!brief) columns.associateWith { c ->
         maxOf(
-            c.name.length + if (c === sortedBy) 2 else 0,
+            c.head.length + if (c === sortedBy) 2 else 0,
             allRows.maxOfOrNull { r -> maxOf(fullSide(c, r.before).length, fullSide(c, r.after).length, changeText(c, r).length) } ?: 0,
         )
     } else {
@@ -673,7 +694,7 @@ internal class DiffText(
         }
         columns.associateWith { c ->
             val cell = if (twoSided(c)) beforeWidth[c]!! + arrow.length + afterWidth[c]!! + 2 + changeWidth[c]!! else changeWidth[c]!!
-            maxOf(c.name.length + if (c === sortedBy) 2 else 0, cell)
+            maxOf(c.head.length + if (c === sortedBy) 2 else 0, cell)
         }
     }
 
@@ -762,21 +783,20 @@ internal class DiffText(
             (cellText(c, r.before) == UNKNOWN || cellText(c, r.after) == UNKNOWN)) UNKNOWN else ""
         val b = change.before.mean
         val a = change.after.mean
-        val share = c.form == Form.PARENT_SHARE || c.form == Form.SHARE || c.form == Form.WAITING
-        val scale = if (c.form == Form.WAITING) 100.0 else 1.0
+        val share = c.form == Form.PARENT_SHARE || c.form == Form.SHARE
         // Not knowing a side is not knowing the change: a - b of an unknown a is unknown.
-        if (change.before.unknown(scale) || change.after.unknown(scale)) return UNKNOWN
+        if (change.before.unknown() || change.after.unknown()) return UNKNOWN
         if (a == b) return "="
         // From 0 no fraction describes the change: blank, as for a row with nothing to compare.
         if (!share && relativeChange(b, a).isNaN()) return ""
-        val value = if (share) unjudgedChange((a - b) * scale, "pp") else signedPercent(relativeChange(b, a))
-        val half = if (share) change.half * scale else change.relativeHalf * 100
+        val value = if (share) unjudgedChange(a - b, "pp") else signedPercent(relativeChange(b, a))
+        val half = if (share) change.half else change.relativeHalf * 100
         if (half.isNaN()) return value
-        val v = if (share) (a - b) * scale else relativeChange(b, a) * 100
+        val v = if (share) a - b else relativeChange(b, a) * 100
         val unit = if (share) "pp" else "%"
         // Judged on the real interval; a decrease is written stopping at -100%, a share's points never are. Runs that
         // agree on each side give an interval of 0: known exactly, one value in either view.
-        return Judged(v, half, if (share) b * scale else 100.0).text(
+        return Judged(v, half, if (share) b else 100.0).text(
             view, { percentChangeValue(v, unit) },
             { if (half == 0.0) percentChangeValue(v, unit) else percentChangeRange(if (share) v - half else maxOf(-100.0, v - half), v + half, unit) },
         )

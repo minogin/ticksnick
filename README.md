@@ -80,7 +80,7 @@ with `Allocated`. Label the enclosing loop instead, and pass the number of ops i
 op(LOOKUP, times = keys.size) { for (k in keys) table.find(k) }
 ```
 
-### Families, keys and chains
+### Families and keys
 
 ```kotlin
 // One row per index, or per enum constant.
@@ -93,14 +93,14 @@ op(RESOLVE[kind]) { resolve(root, kind) }
 // Keep the slowest executions with a key, so the report can name them (with the Latency lens open).
 op(REQUEST, key = { request.id }) { handle(request) }
 
-// In the middle of a chain: only the block is labelled.
-list.op(FILTER) { filter { it.valid } }
-    .op(SORT) { sorted() }
+// In the middle of a chain, with Kotlin's `let`: only the block is labelled.
+list.let { xs -> op(FILTER) { xs.filter { it.valid } } }
+    .let { xs -> op(SORT) { xs.sorted() } }
 ```
 
 ### Threads
 
-A coarse op that hands work to other threads keeps it as its own when each task runs within the op's
+A coarse op that hands work to other threads keeps it under itself when each task runs within the op's
 execution:
 
 ```kotlin
@@ -120,13 +120,15 @@ thread { within(batch) { op(RESOLVE) { resolve(root) } } }
 ```
 
 A task opens its ops under the execution it runs within, and never closes that execution: the op that
-opened it does. So the op waits for its tasks inside its block.
+opened it does. So the op waits for its tasks inside its block. Each op a task opens is a **fork** of that op: it
+runs beside it, not in it, so the report shows it under the op, marked `>`, with no share of the op's time. A
+task that opens no coarse op of its own has no row there: its fine ops are in the own table only.
 
 Work that moves from thread to thread, as an async request whose stages run on different pools, gets a
 context of its own, and each stage takes it onto its thread:
 
 ```kotlin
-val request = Profiler.newContext(Profiler.currentExecution())
+val request = Profiler.newContext()      // under the execution this thread is inside
 parsers.execute { using(request) { Profiler.enter(REQUEST); parse() } }
 // later, on another thread
 renderers.execute { using(request) { render(); Profiler.exit(REQUEST) } }
@@ -134,8 +136,10 @@ renderers.execute { using(request) { render(); Profiler.exit(REQUEST) } }
 request.end()
 ```
 
-For two hooks that are not one block, `request.mount()` puts it on the thread and the `close()` of what it
-returns takes it off.
+`newContext()` places the context under the execution the calling thread is inside, so call it there;
+`newContext(parent)` takes one from elsewhere, and `newContext(null)` places it under nothing. For two hooks
+that are not one block, `request.mount()` puts it on the thread and the `close()` of what it returns takes it
+off.
 
 Every label follows one rule: **a label closes as the last one open in its own context**. A context is
 what one line of work has open: a thread's own, a task's within an execution, or one made by `newContext`.
@@ -180,7 +184,8 @@ fix, label one level up, where a `finally` fits.
   says what it cost.
 - `jitter` (0.25): each tick varies at random by up to this fraction, so sampling does not fall
   in step with a loop in the program.
-- `sampleState` (true): record whether each sampled thread was running or waiting.
+- `sampleState` (true): record whether each sampled thread was running or blocked, for `Running` and
+  `Blocked` in the Parallelism lens.
 - `allocations` (false): count the bytes allocated under each coarse op, for the report's `Allocated`
   columns (the Memory lens, `--lens memory`). It adds about 30 ns to each coarse execution. It needs a JVM
   that reports them, as HotSpot and OpenJ9 do; on one that does not, the session runs without and the report
@@ -238,8 +243,8 @@ runs, and on disk it is a folder of them.
 
 **A report is brief by default**: its tables show the basis - each op's time, its share, how many
 times it ran and the price of one; a certain figure is written without its interval, and a diff is one
-line a row; each table names what it leaves out. The rest are lenses - Parallelism, Waiting,
-Memory, Latency - opened one by one: `render(lenses = setOf(Lens.LATENCY))`, the same on `diff`, the CLI's
+line a row; each table names what it leaves out. The rest are lenses - Parallelism, Memory,
+Latency - opened one by one: `render(lenses = setOf(Lens.LATENCY))`, the same on `diff`, the CLI's
 `--lens latency`. `render(view = View.FULL)` and `diff(before, after, view = View.FULL)` show every lens
 with every interval; the CLI takes `--view full`. [docs/output.md](docs/output.md), "Two views".
 
@@ -263,6 +268,11 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
 - **The sampler takes a core.** With 4 or more processors it spins between samples, so one core is
   busy for the whole session. A program that leaves a core free loses nothing to it; one that uses
   every core loses that core. `wait = PARK` frees it and samples less exactly.
+- **A tick holds every thread TickSnick samples.** The sampler reads each thread in about 620 ns a tick
+  (measured with 8), and its work must end within the shortest jittered tick, `tick * (1 - jitter)`,
+  0.75 ms at the defaults. At the ceiling of 1,024 threads that is about 0.64 ms. Contexts waiting off
+  thread add to it: 21 million of them (10^6 requests with 20 statements each) took 240-290 us a tick.
+  Past the tick the tick slips: the `Sampling` line names the tick achieved, and nothing warns yet.
 - **A fine label:** about 1 ns a call on its own, at most 2.5 ns by design. In real code it depends on
   the code around it: beside other work it is often hidden altogether, behind a wrapper a few ns. A batch label, `op(X, times = n)`, costs one call for its n.
 - **A coarse label:** about 45-55 ns an execution, at most 100 ns, and 64 bytes for the execution, which
@@ -304,7 +314,7 @@ java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --view full render pr
 ```
 
 In a clone of this repository: `./gradlew cli --args="render profiles/baseline"`. Before the verb,
-`--unicode`, `--view brief|full` and `--lens parallelism|waiting|memory|latency`, once for each lens, in
+`--unicode`, `--view brief|full` and `--lens concurrency|parallelism|memory|latency`, once for each lens, in
 any order.
 
 ## What it does not do
@@ -349,13 +359,18 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **parent op** - of an op, the op it ran in directly.
 - **child op** - of an op, an op that ran in it directly.
 - **root op** - an op with no parent op.
+- **fork** - an op started under another op on a line of work of its own, by `within` or `newContext`: it
+  runs beside that op, its **origin**, not in it. The wall table shows it under its origin, marked `>`, with no
+  `% parent`.
 - **context** - what one line of work has open: its executions, from the innermost out. Every thread has
   its own; `within` makes one for a task, and `newContext` one that `using` carries from thread to thread.
+- **off thread** - a context between two `using`, on no thread: a request waiting for its reply, or for a
+  free thread.
 
 **Time**
 - **wall time** - time as a clock on the wall measures it.
 - **active time** - wall time less the pauses.
-- **own time** - an op's time outside its child ops.
+- **own time** - an op's time outside its child ops, on its own line of work. Its forks take none of it.
 - **thread-time** - time summed over threads, from samples. It is not CPU time.
 - **tick** - one wake-up of the sampler, and the time between two of them: 1 ms by default.
 
@@ -372,7 +387,7 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **view** - what a report shows: **brief**, the default, shows the basis and the lenses you open;
   **full** shows everything.
 - **basis** - what every view shows: time, share, how many times, the cost of one.
-- **lens** - a group of columns you open when it is the problem: Parallelism, Waiting, Memory, Latency.
+- **lens** - a group of columns you open when it is the problem: Concurrency, Parallelism, Memory, Latency.
 - **filter** - which rows a report shows, by conditions you give, `wall >= 100ms`. Without one, every op is shown.
 - **wall table** - `NESTED WALL TIME`: the tree of ops, in wall time.
 - **own table** - `OWN THREAD-TIME`: each op's own time, in thread-time.

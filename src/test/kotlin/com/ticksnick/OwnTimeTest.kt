@@ -95,11 +95,13 @@ class OwnTimeTest {
     }
 
     /**
-     * A job half on its own thread and half handed to two helpers, on two drivers at once - a fine
-     * label parallel inside one execution, and the executions side by side.
+     * A job half on its own thread and half handed to two helpers, on two drivers at once. Each helper task is a fork
+     * of the job that opens no coarse op of its own, only the fine `b`: work beside the job, not in it. So `b` is in
+     * no row under the job - neither its time nor its calls - and only in the own table; the job's own time is `a`
+     * and its thread parked on the helpers.
      */
     @Test
-    fun `a fine label forked onto helpers counts its time once, and the parked caller not at all`() {
+    fun `a fine op on forks with no coarse op of their own is in no row under the origin, only in the own table`() {
         val job = Profiler.registerCoarse(JOB)
         val a = Profiler.registerFine("own.a")
         val b = Profiler.registerFine("own.b")
@@ -120,10 +122,32 @@ class OwnTimeTest {
         close(helpers)
 
         assertNear(2.0, nodeOf(p, JOB).parallel, 0.4, "jobs at a time")
+        assertNull(ownOf(p, JOB, "own.b"), "b ran on forks of the job, beside it, yet is a row under it")
         assertNear(0.5, share(p, JOB, "own.a"), 0.12, "a, on the job's own thread")
-        assertNear(0.5, share(p, JOB, "own.b"), 0.12, "b, on two helpers at once")
-        assertNear(2.0, ownOf(p, JOB, "own.b")!!.parallel, 0.5, "b's threads at a time in one job")
-        assertTrue(share(p, JOB, "unlabelled") < 0.1, "the driver parked on its helpers was counted as the job's own time")
+        assertNear(0.5, share(p, JOB, "unlabelled"), 0.12, "the job's thread, parked on its helpers")
+        val aRow = p.rows().first { it.name == "own.a" }
+        val bRow = p.rows().first { it.name == "own.b" }
+        assertEquals(240L, bRow.calls, "b's calls in the own table: two drivers, 60 jobs, two helpers")
+        assertNear(2.0, bRow.hits.toDouble() / aRow.hits, 0.5, "b's thread-time against a's in the own table: two helpers, each as long as a")
+    }
+
+    /**
+     * A fork's strand on a helper thread with no op of its own open, while its origin waits on the join: the fork's
+     * work is beside the origin, not in it, so it is in no op - `(no op)` in the own table - and the origin's own row
+     * counts only its own thread. Read off the origin's row: `(no op)` also holds idle pool threads other tests left.
+     */
+    @Test
+    fun `work on a fork with no op open is in no op, not its origin's own time`() {
+        val job = Profiler.registerCoarse(JOB)
+        Profiler.start()
+        op(job) {
+            val s = Profiler.newContext()
+            thread { using(s) { spinFor(200 * ms) } }.join()
+        }
+        val p = Profiler.stop()
+        val jobRow = p.rows().first { it.name == JOB }
+        assertEquals(1, jobRow.peakInside, "threads at once in the job's own time: only its own, parked on the join")
+        assertNear(200.0, jobRow.hits * p.stepNanos / 1e6, 40.0, "the job's own time in ms: its thread alone, not the fork's too")
     }
 
     /**
@@ -156,9 +180,12 @@ class OwnTimeTest {
         assertNear(1.0, walls.getValue(stmt) / walls.getValue(req), 0.1, "the statements of the requests")
     }
 
-    /** A request that forks three coarse parts, waits, then merges on its own thread. */
+    /**
+     * A request that forks three coarse parts, waits, then merges on its own thread: the parts run beside it, so its
+     * own time is the wait and the merge, all of it.
+     */
     @Test
-    fun `a fine label beside forked coarse children is the parent's remaining time`() {
+    fun `a fine label beside forked coarse children shares the parent's time with its wait`() {
         val request = Profiler.registerCoarse(JOB)
         val part = Profiler.registerCoarse(PART)
         val merge = Profiler.registerFine("own.merge")
@@ -177,9 +204,10 @@ class OwnTimeTest {
         val parts = nodeOf(p, PART)
         val walls = p.wallsOf()
         assertNear(3.0, parts.parallel, 0.6, "parts at a time")
-        assertNear(0.75, walls.getValue(parts) / walls.getValue(req), 0.1, "parts of the request")
+        assertTrue(parts.forked, "the parts are forks of the request")
+        assertNear(0.75, walls.getValue(parts) / walls.getValue(req), 0.1, "the parts' Wall against the request's")
         assertNear(0.25, share(p, JOB, "own.merge"), 0.08, "merge of the request")
-        assertTrue(share(p, JOB, "unlabelled") < 0.08, "the request parked on its parts was counted as its own time")
+        assertNear(0.75, share(p, JOB, "unlabelled"), 0.1, "the request parked on its parts, its own time")
     }
 
     /** Four threads each running the same request, which is all one fine label: side by side, not inside. */
@@ -194,7 +222,7 @@ class OwnTimeTest {
 
         assertNear(4.0, nodeOf(p, JOB).parallel, 0.8, "requests at a time")
         assertNear(1.0, share(p, JOB, "own.sidework"), 0.12, "the work of the request")
-        assertTrue(ownOf(p, JOB, "own.sidework")!!.parallel < PARALLEL_NOISE, "one thread per request read as parallel")
+        assertTrue(ownOf(p, JOB, "own.sidework")!!.threads < PARALLEL_NOISE, "one thread per request read as parallel")
     }
 
     /**

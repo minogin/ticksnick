@@ -86,7 +86,7 @@ class RunTest {
                 minWindowDuty = 0.02, maxWindowDuty = 0.02, anomalies = 1, maxSampleNanos = 200_000,
             ),
             failure = failure, imbalances = if (failure == null) 0 else 2, openAtEnd = 1,
-            untrackedSlots = 3, reclaimedSlots = 4, idleWaitingHits = 5,
+            untrackedSlots = 3, reclaimedSlots = 4, idleWaitingHits = 5, noOpActiveTicks = 40,
             coarse = listOf(c), openExecutionsAtEnd = 1, labelledOutsideCoarse = 60,
             staleExecutionHits = 20, coarseSampleHits = 100,
             pause = Pauses(true, 90_000_000, 3, 60_000_000, gcNanos = 10_000_000),
@@ -200,7 +200,7 @@ class RunTest {
     /**
      * What `Long calls`, `Long time` and `Longest` say of a fine op: with no long call, 0 for certain; with long calls
      * holding no more of its time than the machine gives every op, `?`, since its own cannot be told from the noise;
-     * above that, its figures. A `Waiting` where nothing waited is 0% too, not blank.
+     * above that, its figures. A `Blocked` where nothing was blocked is 0 too, not blank.
      */
     @Test
     fun `long calls print 0 with none and unknown within the noise`() {
@@ -221,7 +221,7 @@ class RunTest {
         assertEquals(listOf("0", "0", "0"), long.map { cell("none", it) }, "no long call is a zero for certain")
         assertEquals(listOf("?", "?", "?"), long.map { cell("noise", it) }, "within the noise is unknown")
         assertEquals("500", cell("blocks", "Long calls"))
-        assertEquals("0%", cell("none", "Waiting"), "nothing waited")
+        assertEquals("0.00", cell("none", "Blocked]"), "nothing was blocked")
     }
 
     // ---------------------------------------------------------------- rendering invariants

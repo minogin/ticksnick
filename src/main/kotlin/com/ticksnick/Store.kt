@@ -61,6 +61,7 @@ internal object RunStore {
         line("imbalances", p.imbalances)
         line("stateSampled", p.stateSampled)
         line("idleWaitingHits", p.idleWaitingHits)
+        if (p.noOpActiveTicks >= 0) line("noOpActiveTicks", p.noOpActiveTicks)
         line("openAtEnd", p.openAtEnd)
         line("untrackedSlots", p.untrackedSlots)
         line("unfollowedRoots", p.unfollowedRoots)
@@ -209,6 +210,7 @@ internal object RunStore {
             line(k + "parent", parent)
             line(k + "type", n.type)
             text(k + "name", n.name)
+            if (n.forked) line(k + "forked", true)
             line(k + "count", n.count)
             line(k + "spanSumNanos", n.spanSumNanos)
             line(k + "spanMinNanos", n.spanMinNanos)
@@ -220,8 +222,13 @@ internal object RunStore {
             line(k + "pausedNanos", n.pausedNanos)
             line(k + "instanceTicks", n.instanceTicks)
             line(k + "coveredTicks", n.coveredTicks)
+            if (n.offOwnTicks >= 0) line(k + "offOwnTicks", n.offOwnTicks)
+            if (n.workingTicks >= 0) line(k + "workingTicks", n.workingTicks)
+            if (n.forkWaitTicks >= 0) line(k + "forkWaitTicks", n.forkWaitTicks)
+            if (n.forkWaitRemovableTicks >= 0) line(k + "forkWaitRemovableTicks", n.forkWaitRemovableTicks)
             if (n.ownFine.isNotEmpty()) sparse(k + "ownFine", n.ownFine)
             if (n.ownFineCovered.isNotEmpty()) sparse(k + "ownFineCovered", n.ownFineCovered)
+            if (n.ownFineRunning.isNotEmpty()) sparse(k + "ownFineRunning", n.ownFineRunning)
             if (n.calls.isNotEmpty()) sparse(k + "calls", n.calls)
             if (n.allocated != 0L) line(k + "allocated", n.allocated)
             if (n.allocatedUnknown) line(k + "allocatedUnknown", true)
@@ -364,11 +371,22 @@ internal object RunStore {
                 // Optional: without them a node has no own fine rows (see Run.ownRowsOf).
                 ownFine = if (k + "ownFine" in m) sparse(k + "ownFine", MAX_OPERATIONS + 1) else LongArray(0),
                 ownFineCovered = if (k + "ownFineCovered" in m) sparse(k + "ownFineCovered", MAX_OPERATIONS + 1) else LongArray(0),
+                // Optional: without them Running and Blocked are unknown, and there is no off-thread row.
+                ownFineRunning = if (k + "ownFineRunning" in m) sparse(k + "ownFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
+                // A run saved with offThreadTicks, for the Off thread column since dropped, loads without it.
+                offOwnTicks = m[k + "offOwnTicks"]?.toLong() ?: -1L,
+                // Optional: without it Working and Waiting are unknown.
+                workingTicks = m[k + "workingTicks"]?.toLong() ?: -1L,
+                // Optional: without them Sequential is unknown.
+                forkWaitTicks = m[k + "forkWaitTicks"]?.toLong() ?: -1L,
+                forkWaitRemovableTicks = m[k + "forkWaitRemovableTicks"]?.toLong() ?: -1L,
                 // Optional: without them a fine row under a coarse one has no calls (see Run.ownRowsOf).
                 calls = if (k + "calls" in m) sparse(k + "calls", MAX_OPERATIONS) else LongArray(0),
                 // Optional: only a session that counted them has any.
                 allocated = m[k + "allocated"]?.toLong() ?: 0L,
                 allocatedUnknown = m[k + "allocatedUnknown"]?.toBoolean() ?: false,
+                // Optional: a node saved without it, or before forks were told apart, is nested.
+                forked = m[k + "forked"]?.toBoolean() ?: false,
                 children = (childrenOf[i] ?: emptyList<Int>()).map { build(it) },
                 slowest = (0 until (m[k + "slowest"]?.toInt() ?: 0)).map {
                     SlowExecution(text(k + "slowest.$it.key") ?: "", long(k + "slowest.$it.nanos"))
@@ -382,6 +400,8 @@ internal object RunStore {
             samplingSpanNanos = long("samplingSpanNanos"), durationNanos = long("durationNanos"),
             threads = int("threads"), duty = duty, failure = text("failure") ?: leftOpenFailure(int("imbalances")), imbalances = int("imbalances"),
             stateSampled = bool("stateSampled"), idleWaitingHits = long("idleWaitingHits"),
+            // Absent from a run saved before it was counted: the no-op row's Wall-time and Concurrency unknown.
+            noOpActiveTicks = m["noOpActiveTicks"]?.toLong() ?: -1L,
             openAtEnd = int("openAtEnd"), untrackedSlots = int("untrackedSlots"), reclaimedSlots = int("reclaimedSlots"),
             // Absent from a run saved before the warning existed: none counted.
             unfollowedRoots = m["unfollowedRoots"]?.toLong() ?: 0L,

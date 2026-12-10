@@ -43,6 +43,7 @@ tasks.register<JavaExec>("cli") {
 // fill nearly all of its coarse ids.
 val ownJvm = listOf(
     "com/ticksnick/JavaCallerTest*", "com/ticksnick/CallsPerParentTest*", "com/ticksnick/AllocationsTest*", "com/ticksnick/ContextTest*",
+    "com/ticksnick/ParallelismLensTest*", "com/ticksnick/StrandCasesTest*",
 )
 
 val ownJvmTest by tasks.registering(Test::class) {

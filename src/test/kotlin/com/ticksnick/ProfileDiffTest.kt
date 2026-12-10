@@ -425,10 +425,10 @@ class ProfileDiffTest {
             assertEquals(line(mixed, "Wall time").indexOf("->"), line(mixed, "  Paused").indexOf("->"), mixed)
             // The own table's heading quotes the active time, the header's `Active`: by the same rule.
             val report = Profile.load(dir.resolve("loose"))
-            assertTrue("out of 0.85..1.3s of active time" in line(report.render(view = View.FULL), "OWN THREAD-TIME"), report.render(view = View.FULL))
+            assertTrue("summed over all threads in 0.85..1.3s of active time" in line(report.render(view = View.FULL), "OWN THREAD-TIME"), report.render(view = View.FULL))
             val certain = Profile.load(dir.resolve("certain"))
-            assertTrue("out of 1.11s +-11% of active time" in line(certain.render(view = View.FULL), "OWN THREAD-TIME"))
-            assertTrue("out of 1.11s of active time" in line(certain.render(view = View.BRIEF), "OWN THREAD-TIME"))
+            assertTrue("summed over all threads in 1.11s +-11% of active time" in line(certain.render(view = View.FULL), "OWN THREAD-TIME"))
+            assertTrue("summed over all threads in 1.11s of active time" in line(certain.render(view = View.BRIEF), "OWN THREAD-TIME"))
         } finally {
             dir.toFile().deleteRecursively()
         }

@@ -52,9 +52,6 @@ private const val PAIR_TABLE = 8192
 /** How far one lookup probes before it gives up and answers "first": a full table reads parallelism low, never wrong-way. */
 private const val PAIR_PROBES = 64
 
-/** The key of "a thread is under this execution" in that table. Coarse types are 0 and up. */
-private const val OCCUPIED = -1
-
 /** Where fine labels start among the table's keys: a fine label `f` is `FINE_KEY + f`. */
 private const val FINE_KEY = MAX_COARSE_TYPES
 
@@ -184,6 +181,12 @@ internal class Sampler(
      */
     var idleWaitingHits: Long = 0; private set
 
+    /** Ticks at which at least one thread was in no op: outside every label, fine and coarse. */
+    var noOpActiveTicks: Long = 0; private set
+
+    /** As `seenAt`, for [noOpActiveTicks]. */
+    private var noOpSeenAt = -1L
+
     /**
      * Ticks at which at least one thread was inside the operation — its wall-clock footprint,
      * counted once however many threads were in it.
@@ -241,7 +244,7 @@ internal class Sampler(
     /** Ticks at which at least one thread was doing this type's own work. */
     internal val coarseSelfActiveTicks = LongArray(MAX_COARSE_TYPES)
 
-    /** The most threads seen doing this type's own work at one tick: its row's `Workers`. */
+    /** The most threads seen doing this type's own work at one tick: its row's `Peak threads`. */
     internal val coarseSelfPeak = IntArray(MAX_COARSE_TYPES)
 
     /** As `seenAt`, for [coarseSelfActiveTicks]. */
@@ -300,7 +303,7 @@ internal class Sampler(
 
     /**
      * Counts one more (execution, key) this tick and returns the count, 1 the first time. Keys are a
-     * coarse child's type, [FINE_KEY] plus a fine label, or [OCCUPIED].
+     * coarse child's type or [FINE_KEY] plus a fine label.
      */
     private fun bump(parent: Any, key: Int): Int {
         var i = slotOf(parent, key)
@@ -318,32 +321,17 @@ internal class Sampler(
         return 1
     }
 
-    /** This tick's count for (execution, key), 0 if none. */
-    private fun countOf(parent: Any, key: Int): Int {
-        var i = slotOf(parent, key)
-        repeat(PAIR_PROBES) {
-            if (pairStamp[i] != ticks) return 0
-            if (pairParent[i] === parent && pairType[i] == key) return pairCount[i]
-            i = (i + 1) and (PAIR_TABLE - 1)
-        }
-        return 0
-    }
-
     private fun slotOf(parent: Any, key: Int): Int =
         (((System.identityHashCode(parent) * 31 + key) * -0x61c88647) ushr 16) and (PAIR_TABLE - 1)
 
     /**
-     * Unlabelled samples of a thread waiting inside an execution, held until the walk is over: whether
-     * another thread was under the same execution this tick - a join - is known only then.
+     * One sample of fine label [f] in [ctx]'s own time, on its path [node], its thread [running] or not. See
+     * `CoarsePath.ownFine`.
      */
-    private val pendingCtx = arrayOfNulls<Execution>(MAX_SLOTS)
-    private val pendingNode = arrayOfNulls<CoarsePath>(MAX_SLOTS)
-    private var pending = 0
-
-    /** One sample of fine label [f] in [ctx]'s own time, on its path [node]. See `CoarsePath.ownFine`. */
-    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int) {
+    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, running: Boolean) {
         val own = node.ownFine ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFine = it }
         own[f]++
+        if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f]++
         if (bump(ctx, FINE_KEY + f) == 1) {
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
             covered[f]++
@@ -541,9 +529,13 @@ internal class Sampler(
         val old = counted(c)
         if (now === old) return false
         if (old != null) offChain(old, c.bottom, -1)
-        if (now != null) offChain(now, c.bottom, 1)
-        c.countedTop = now
-        c.countedBy = if (now == null) null else session
+        c.countedTop = null
+        c.countedBy = null
+        if (now != null) {
+            offChain(now, c.bottom, 1)
+            c.countedTop = now
+            c.countedBy = session
+        }
         return true
     }
 
@@ -558,11 +550,14 @@ internal class Sampler(
     private fun counted(c: Context): Execution? = if (c.countedBy === session) c.countedTop else null
 
     /**
-     * Adds [delta], 1 or -1, to the tables for every execution of one context from [top] down to [bottom],
-     * the one it borrowed: each one's path, and its parent's count of children of its type.
+     * Adds [delta], 1 or -1, to the tables for one context waiting on no thread, [top] its innermost execution:
+     * for every execution of it, down to [bottom], the one it borrowed, its path and its parent's count of children
+     * of its type; and [top]'s path one more waiting with its innermost execution there.
      */
     private fun offChain(top: Execution, bottom: Execution?, delta: Int) {
+        top.path?.let { offNode(it).offOwn += delta }
         var e: Execution? = top
+        var first: Execution? = null
         var d = 0
         while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
             val node = e.path
@@ -571,8 +566,64 @@ internal class Sampler(
                 offNode(node).offExecs += delta
                 offKid(e.parent, e.type, node, delta)
             }
+            first = e
             e = e.parent
             d++
+        }
+        // The strand's first execution is a fork of the one it borrowed: one more, or one fewer, of its forks waiting.
+        if (bottom != null && e === bottom && first != null) forkWaits(first, bottom, delta)
+    }
+
+    /**
+     * Keeps [parent]'s `Sequential` up to date as its fork [fork] starts ([delta] 1) or stops (-1) waiting on no
+     * thread: the time any of its forks waited, and the most one of them waited. Each time the last of them stops,
+     * the parent's path is credited with that time, and with what the forks waiting all together would have removed
+     * of it: that time less the most one fork waited. A few writes per change, nothing per tick.
+     */
+    private fun forkWaits(fork: Execution, parent: Execution, delta: Int) {
+        val f = markOf(fork)
+        val p = markOf(parent)
+        if (delta > 0) {
+            f.waitSince = ticks
+            f.waitIndex = forksWaiting.size
+            forksWaiting.add(fork)
+            if (p.forksWaiting++ == 0) p.waitingSince = ticks
+            return
+        }
+        val i = f.waitIndex
+        if (i < 0) return
+        val last = forksWaiting.removeAt(forksWaiting.size - 1)
+        if (last !== fork) {
+            forksWaiting[i] = last
+            markOf(last).waitIndex = i
+        }
+        f.waitIndex = -1
+        if (p.forksWaiting <= 0) return
+        f.waited += ticks - f.waitSince
+        if (f.waited > p.mostWaited) p.mostWaited = f.waited
+        if (--p.forksWaiting > 0) return
+        val span = ticks - p.waitingSince
+        p.anyWaited += span
+        val removable = p.anyWaited - p.mostWaited
+        parent.path?.let {
+            it.forkWaitTicks += span
+            it.forkWaitRemovableTicks += removable - p.removable
+        }
+        p.removable = removable
+    }
+
+    /** Forks waiting on no thread now, as [forkWaits] counts them; the session's end closes each one's wait. */
+    private val forksWaiting = ArrayList<Execution>()
+
+    /** Closes every fork's wait still open as the session ends, so the waits under way then count up to now. */
+    private fun endForkWaits() {
+        while (forksWaiting.isNotEmpty()) {
+            val f = forksWaiting[forksWaiting.size - 1]
+            val p = f.parent
+            if (p == null) {
+                markOf(f).waitIndex = -1
+                forksWaiting.removeAt(forksWaiting.size - 1)
+            } else forkWaits(f, p, -1)
         }
     }
 
@@ -582,6 +633,7 @@ internal class Sampler(
             node.offBy = session
             node.offExecs = 0
             node.offParents = 0
+            node.offOwn = 0
             offNodes.add(node)
         }
         return node
@@ -612,9 +664,10 @@ internal class Sampler(
             k = m.kidTypes.indexOf(-1)
             if (k < 0) {
                 k = m.kidTypes.size
-                m.kidTypes = m.kidTypes.copyOf(k * 2).also { it.fill(-1, k) }
-                m.kidCounts = m.kidCounts.copyOf(k * 2)
-                m.kidNodes = m.kidNodes.copyOf(k * 2)
+                val size = maxOf(2, k * 2)
+                m.kidTypes = m.kidTypes.copyOf(size).also { it.fill(-1, k) }
+                m.kidCounts = m.kidCounts.copyOf(size)
+                m.kidNodes = m.kidNodes.copyOf(size)
             }
             m.kidTypes[k] = type
             m.kidCounts[k] = 0
@@ -664,14 +717,15 @@ internal class Sampler(
 
     /**
      * What the tables hold, added to every node they hold something on: once per execution, once per parent
-     * with one. A node that holds nothing any more leaves the list, so the tick costs what waits now, not
-     * every node that ever waited; it comes back, zeroed, when something on it waits again.
+     * with one, once per context inside one, and once per execution waiting with nothing under it. A node
+     * that holds nothing any more leaves the list, so the tick costs what waits now, not every node that ever
+     * waited; it comes back, zeroed, when something on it waits again.
      */
     private fun countOff() {
         var i = 0
         while (i < offNodes.size) {
             val n = offNodes[i]
-            if (n.offExecs == 0 && n.offParents == 0) {
+            if (n.offExecs == 0 && n.offParents == 0 && n.offOwn == 0) {
                 n.offBy = null
                 val last = offNodes.removeAt(offNodes.size - 1)
                 if (last !== n) offNodes[i] = last
@@ -679,6 +733,7 @@ internal class Sampler(
             }
             n.instanceTicks += n.offExecs
             n.coveredTicks += n.offParents
+            n.offOwnTicks += n.offOwn
             i++
         }
     }
@@ -921,6 +976,7 @@ internal class Sampler(
         // run instead: a profile with the rest of the session missing would be a wrong one.
         try {
             loop()
+            endForkWaits()
         } catch (e: Throwable) {
             fail(samplerErrorMessage(e))
         } finally {
@@ -978,11 +1034,14 @@ internal class Sampler(
                 // the label never ran. See OpSlot.executionChanges.
                 var pairedFine = NO_OP
                 var pairedExecution: Execution? = null
+                // The strand the thread is in: its innermost execution is this context's own, or the one it borrowed.
+                var pairedContext: Context? = null
                 var paired = false
                 for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
                     pairedFine = s.getOpaque()
-                    pairedExecution = s.executionOpaque()
+                    pairedContext = OpSlot.CONTEXT.getOpaque(s) as Context
+                    pairedExecution = Context.INNERMOST.getOpaque(pairedContext) as Execution?
                     VarHandle.loadLoadFence()
                     if (s.changesOpaque() == before) {
                         paired = true
@@ -1026,6 +1085,8 @@ internal class Sampler(
                 // nothing at all when nobody has placed a coarse label: the field is null and the
                 // branch is perfectly predicted.
                 val ctx = if (paired) pairedExecution else null
+                // In no op until a coarse execution takes the sample as its own.
+                var noOp = c < 0
                 if (ctx != null) {
                     coarseSampleHits++
                     val t = ctx.type
@@ -1052,21 +1113,18 @@ internal class Sampler(
                     if (!stale(ctx, s, ctx)) {
                         coarseHits[t]++
                         if (!waiting) coarseRunningHits[t]++
-                        // This execution's own time, by fine label. An unlabelled thread waiting here
-                        // may be its owner parked on work it handed to others; held to the end of the
-                        // walk, when the table says whether anyone else was under it.
+                        // This execution's own time, by fine label: its own strand on this thread, running or
+                        // waiting - a caller parked on a join waits there, and that is its own time. A fork with
+                        // no execution of its own open is beside it, not in it, and none of its time.
                         val own = ctx.path
-                        if (own != null) {
-                            if (c < 0 && waiting) {
-                                pendingCtx[pending] = ctx
-                                pendingNode[pending] = own
-                                pending++
-                            } else countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c)
-                        }
+                        val mine = ctx.ownsWorkOn(pairedContext)
+                        if (own != null && mine) countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c, !waiting)
                         // No fine label open, so this sample is the span's own work rather than
                         // something nested in it. Counted here, where the innermost execution and the
-                        // fine label are both already in hand.
-                        if (c < 0) {
+                        // fine label are both already in hand. Not on a fork with no execution of its own
+                        // open: that work is beside the execution, in no op, `(no op)` in the own table.
+                        if (c < 0 && mine) {
+                            noOp = false
                             coarseSelfHits[t]++
                             if (!waiting) coarseSelfRunningHits[t]++
                             if (coarseSelfSeenAt[t] != ticks) {
@@ -1100,7 +1158,11 @@ internal class Sampler(
                         if (node != null && !stale) {
                             node.inclusiveHits++
                             if (!waiting) node.runningInclusiveHits++
-                            bump(p, OCCUPIED)
+                            // Working: once per execution per tick that something under it ran.
+                            if (!waiting && p.runStamp != ticks) {
+                                p.runStamp = ticks
+                                node.workingTicks++
+                            }
                             // Once per execution per tick, and once per parent execution per tick:
                             // the two counts whose ratio is how many ran at a time under the same
                             // parent - CoarseNode.parallel.
@@ -1156,6 +1218,10 @@ internal class Sampler(
                     // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
                     labelledOutsideCoarse++
                 }
+                if (noOp && noOpSeenAt != ticks) {
+                    noOpSeenAt = ticks
+                    noOpActiveTicks++
+                }
 
                 val idx = s.index
                 if (idx < 0) continue           // cannot happen: only indexed slots are in the walk
@@ -1208,15 +1274,6 @@ internal class Sampler(
                 prevOp[idx] = c
                 prevCount[idx] = n
             }
-            // A waiting thread with somebody else under the same execution is waiting for them, and
-            // that time is theirs, already counted under their labels; alone, it is its own.
-            for (k in 0 until pending) {
-                val x = pendingCtx[k]!!
-                if (countOf(x, OCCUPIED) <= 1) countOwn(x, pendingNode[k]!!, NO_OP_INDEX)
-                pendingCtx[k] = null
-                pendingNode[k] = null
-            }
-            pending = 0
             countOff()
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live

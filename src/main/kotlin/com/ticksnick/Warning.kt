@@ -114,6 +114,10 @@ internal enum class Kind(val text: (List<String>) -> String) {
                 "that is expected where no coarse label encloses the code; on other threads, wrap their tasks with `propagating()`"
     }),
     COARSE_NOT_IN_TREE({ g -> "${g[0]} ${if (", " in g[0]) "have" else "has"} no row in the wall table${sym.dash}a TickSnick bug, please report it" }),
+    TWO_ROLES({ g ->
+        "${g[0]} runs both nested in ${g[1]} and as a fork of it, so it has two rows under ${g[1]}, the fork marked `$FORK_MARK`, " +
+                "and only the other has a `% parent`${sym.dash}if they are the same work, start them the same way"
+    }),
     LONG_CALLS({ g ->
         "${g[0]}: ${g[1]} of its time is in calls longer than ${g[2]}, which its time per call hides${sym.dash}register it coarse: ${g[3]}"
     }),

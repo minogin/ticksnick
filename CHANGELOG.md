@@ -4,20 +4,73 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **The line under the wall table on a fork names its origin,** the op it sits under, not its "parent op": a
+  parent op is the one an op is nested in. **The line on `% root` is left out where the block "Under multiple
+  parents" shows no `% root`,** as when every op there sits under a fork.
+- **A fine op on a fork that opens no coarse op of its own is only in the own table.** Its calls went to the
+  origin's row while its time did not, so the wall table showed it under the origin as `?`, "called but never
+  sampled". Its time and calls are now both left out of the origin's own time, by one rule: work is an
+  execution's own only on its own strand. Its bytes still count for the origin.
+- **Work on a fork with no op open is `(no op)`, not its origin's own time.** A fork caught between being put on
+  a thread and opening its op counted as the origin's own time, so the origin's own row could read `Peak threads 2`
+  beside `Pool 1`.
+- **A Concurrency lens, for non-blocking work** (`Lens.CONCURRENCY`, `--lens concurrency`): what waited, apart
+  from threads. `In flight` is `Concurrent`, moved here from Parallelism: how many of the op's executions were
+  open at once. `Working` is the share of an op's time when something under it ran on a thread, and `Waiting` the
+  rest. `Sequential` is how much shorter its forks' waiting on no thread could be, at most, had they all waited
+  together: 50% for two queries awaited one after the other, 0 when they wait together. The Parallelism lens
+  keeps `Threads`, `Running` and `Blocked`.
+- **In the own table `Concurrency` is `Threads`,** the word now the Concurrency lens's. Its heading gives the
+  thread-time the shares are of, summed over all threads, beside the active time: "out of 4.02s of thread-time,
+  summed over all threads in 2.01s of active time". It read "out of 2.01s of active time", which was never the
+  base of `Thread-time%`.
+- **The own table's Concurrency lens has `Off thread`:** a coarse op's own time on no thread, its wall table
+  `- off thread` rows summed per op. An op that only waited on no thread is a row, with no thread-time, where it
+  was listed as called but never sampled.
+- **A fork is no part of its parent op's time.** An op started in a context of its own - by `within`,
+  `propagating()` or `newContext` - runs beside the op it was started under, not inside it. It still sits under
+  that op in the wall table, marked `>` as in `> query`, but its `% parent` is blank, and so is `% root` from there down;
+  `Threads` and `Allocated` of the op above still include it, since it worked for that op. A
+  `query` sent before a batch's own 500 ms of work read 61% of a batch that never waited for it, and workers
+  read 100% of a caller parked on their join whatever the caller did meanwhile. Only a child op nested in the
+  op, on its own context, is a share of it. An op both nested in a row and forked from it has two rows there,
+  and a warning says so.
+- **An op's own time is all of its own context's time outside its child ops,** waiting included: a caller
+  parked on a join, or waiting on no thread while its forks run, reads that time as its own `- unlabelled` or
+  `- off thread`. Before, it was left to the forks. Work in a fork outside any op of its own is no longer the
+  op's own time.
 - **No `- unlabelled` row alone under an op with no child ops.** It was the op's own time again, 100% of it,
   and said nothing the op's row did not. Beside a fine op or a child op it stays.
 - **A cell shows one of three marks: a figure, `?` or blank.** A 0 is a figure that is zero for certain, and it
-  prints: `Paused` 0 and `Waiting` 0% were blank. `?` is a figure that exists and TickSnick does not know.
+  prints: `Paused` 0 and `Blocked` 0.0 were blank. `?` is a figure that exists and TickSnick does not know.
   Blank is only a column that does not apply to the row: a root op's `Per parent` and `% parent`, a coarse op's
   `Long calls`. `Long calls`, `Long time` and `Longest` are 0 on a fine op with no long call, and `?` where its
   long calls are within the noise, since its own cannot be told from those of preemption and pauses; both were
   blank. `Per parent` is `?` where no run gives it, as on a split row of a run saved without own time. In a diff
   whose one side did not count allocations, that side's `Allocated` and `Per execution` are `?`, and so is the
   change; they were blank.
+- **The Parallelism lens says where the threads are.** In the wall table, `Parallel` is `In flight`, and columns
+  follow it: `Threads`, the threads inside the op's executions at once, its child ops' and a caller waiting on
+  them included; and `Running` and `Blocked`, which split it by the thread's state. `In flight` counts the op's
+  own executions, and the other columns include its child ops; a line under the table says so.
+- **A row `- off thread` holds an op's own time on no thread:** an execution waiting for a reply or for a
+  free thread. The `-` rows of a request that waits 80 of its 100 ms read 80% `off thread` and 20% on its
+  thread, where the 80% was in no row before.
+- **The Waiting lens is gone, into Parallelism.** In the own table `Concurrency` splits into `Running` and
+  `Blocked`, as counts: eight threads queued on one lock read 1.0 running and 7.0 blocked. `Workers` is `Peak
+  threads`. A fine op's row in the wall table reads its threads at once in one execution under `Threads`, split
+  the same way. `Lens.WAITING` and `--lens waiting` are removed.
+- **A run saved before this** reads a fine op's `Running` and `Blocked` as `?`.
 
 - **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
   type it gives: a profiler makes profiles. The `TickSnick` object is removed.
+- **`Profiler.newContext()`**, with no argument, places the context under the execution the calling thread is
+  inside: `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`. It reads what
+  `newContext(Profiler.currentExecution())` passed by hand; `newContext(parent)` stays for a parent open elsewhere.
+- **The chain form `x.op(L) { }` is removed.** As an extension on every type it showed up on every object, and on
+  a context it read as "this op in this context" while it opened the op on the current thread, the context
+  ignored. In a chain, Kotlin's `let` places a label: `list.let { xs -> op(FILTER) { xs.filter { it.valid } } }`.
 
 - **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
   `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a
@@ -26,7 +79,7 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   thread by a coroutine TickSnick does not follow is named, with how many times, since it is not under the
   label that started the coroutine.
 - **A failure names a virtual thread without a name by its id,** `virtual thread #57`.
-- **An execution waiting on no thread counts in `Parallel`, and so in `Wall`.** A context taken off its thread
+- **An execution waiting on no thread counts in `In flight`, and so in `Wall`.** A context taken off its thread
   with a label open in it - a request waiting for its reply in non-blocking code, a coroutine suspended - is in
   flight, and the sampler counts it. Before, only executions a thread was inside counted, so a row of requests
   that mostly wait read a `Wall` many times the run.

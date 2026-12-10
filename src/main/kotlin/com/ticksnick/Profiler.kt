@@ -174,7 +174,10 @@ internal class OpSlot(
 
     /**
      * Moves the fine calls made since this thread's last coarse boundary onto the node of [ctx], the
-     * coarse execution they ran directly under. Dropped when [ctx] is null: no coarse parent.
+     * coarse execution they ran directly under. Dropped when [ctx] is null: no coarse parent; and when they
+     * were made on a strand that is not [ctx]'s own (see [Execution.ownsWorkOn]): a fork that opened no coarse
+     * op of its own, whose fine ops are in no row of the wall table, as the sampler leaves their time. Its bytes
+     * still go to [ctx]: a fork's allocation counts for its origin.
      *
      * Called at every change of the innermost coarse execution, so each call lands on exactly one
      * path and the fine hook itself does nothing more. The cost is a pass over the registered fine
@@ -193,7 +196,7 @@ internal class OpSlot(
         val allocated = if (session != 0) AllocationClock.currentBytes() else 0L
         val node = if (ctx == null) null else nodeOf(ctx)
         if (session != 0) flushAllocated(node, session, allocated)
-        if (node == null) {
+        if (node == null || !ctx!!.ownsWorkOn(context)) {
             System.arraycopy(counts, COUNT_PAD, last, 0, n)
             return
         }
@@ -459,15 +462,15 @@ internal class OpSlot(
     internal var coarseRoot: CoarsePath? = null
 
     /**
-     * The node a new execution of [type] under [parent] records into: one array read when the
-     * parent is this thread's own, which is the common case.
+     * The node a new execution of [type] under [parent], opened in [context], records into: one array read when the
+     * parent is this thread's own, which is the common case; under [parent]'s forks when it is a fork of it.
      *
      * Not inline, deliberately: it is called from [op], which is, and an inline function that
      * drags a tree walk into every call site would bloat exactly the code the JIT needs to keep
      * small.
      */
     @PublishedApi
-    internal fun pathFor(parent: Execution?, type: Int): CoarsePath? {
+    internal fun pathFor(parent: Execution?, type: Int, context: Context?): CoarsePath? {
         if (type < 0 || type >= MAX_COARSE_TYPES) return null
         val root = coarseRoot ?: CoarsePath(CoarsePath.ROOT, null, this).also { coarseRoot = it }
         val under = if (parent == null) root else {
@@ -478,7 +481,7 @@ internal class OpSlot(
         // cannot grow the tree without limit - and stays there: an execution opened under the
         // overflow node is still past the bound, not the start of a new tree beneath it. The
         // sampler's inclusive walk stops at the same depth.
-        return if (under.depth >= MAX_COARSE_DEPTH || under.past) root.deeper(type) else under.child(type)
+        return if (under.depth >= MAX_COARSE_DEPTH || under.past) root.deeper(type) else under.child(type, forks(parent, context))
     }
 
     /**
@@ -497,13 +500,17 @@ internal class OpSlot(
         val types = resolveTypes
         var n = 0
         var c: Execution? = ctx
+        // Each type with whether it forks from the one above, in its lowest bit: the path [pathFor] made.
         while (c != null && n < MAX_COARSE_DEPTH) {
-            types[n++] = c.type
+            types[n++] = c.type * 2 + if (forks(c.parent, c.context)) 1 else 0
             c = c.parent
         }
         if (c != null) return root.deeper(ctx.type)
         var node = root
-        while (n > 0) node = node.child(types[--n])
+        while (n > 0) {
+            val t = types[--n]
+            node = node.child(t / 2, t % 2 == 1)
+        }
         return node
     }
 
@@ -1203,9 +1210,24 @@ object Profiler {
      * A context for a line of work that moves between threads - an async request whose stages run on
      * different pools - placed under [parent]. Each stage runs with it on its thread, `using(context)
      * { }`, so a label it entered on one thread can be exited on another; [Context.end] ends it.
+     *
+     * A null [parent] places it under nothing: the first label it opens is a top-level op, as on a thread
+     * that has nothing open. Usually the parent is the execution this thread is inside, and [newContext]
+     * with no argument reads it for you; pass one when the parent is not open on this thread.
      */
     @JvmStatic
     fun newContext(parent: Execution?): Context = Context(NEW, parent)
+
+    /**
+     * As [newContext], placed under the execution this thread is inside right now, [currentExecution]:
+     * `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`.
+     *
+     * Call it on the thread that is inside the parent. Read anywhere else - a callback that runs outside
+     * `using(request)`, say - it gives whatever that thread is inside, often nothing, and the new context is
+     * placed there.
+     */
+    @JvmStatic
+    fun newContext(): Context = Context(NEW, currentExecution())
 
     /** For Java: `Profiler.within(parent, () -> work())`. See the Kotlin `within`. */
     @JvmStatic
@@ -1835,16 +1857,20 @@ object Profiler {
             spanMinNanos = if (n.count == 0L) 0L else n.minNanos, spanMaxNanos = n.maxNanos,
             spans = n.spans, inclusiveHits = n.inclusiveHits, runningInclusiveHits = n.runningInclusiveHits,
             instanceTicks = n.instanceTicks, coveredTicks = n.coveredTicks,
+            offOwnTicks = n.offOwnTicks, workingTicks = n.workingTicks,
+            forkWaitTicks = n.forkWaitTicks, forkWaitRemovableTicks = n.forkWaitRemovableTicks,
             // Zeros rather than empty for a path never caught in its own time: empty means a run
             // saved without these, and such a path still has its calls to show.
             ownFine = n.ownFine ?: LongArray(MAX_OPERATIONS + 1), ownFineCovered = n.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1),
+            ownFineRunning = n.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1),
             calls = n.calls ?: LongArray(MAX_OPERATIONS),
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),
             pausedNanos = (n.pausedNanos * pauseScale).toLong(),
-            children = n.children?.filterNotNull()?.filter { !it.isEmpty() }?.map { nodeOf(it) } ?: emptyList(),
+            children = (n.children?.toList().orEmpty() + n.forks?.toList().orEmpty()).filterNotNull().filter { !it.isEmpty() }.map { nodeOf(it) },
             slowest = n.slowest(),
+            forked = n.forked,
         )
         val coarseTree = tree.below().filter { !it.isEmpty() }.map { nodeOf(it) }
         return Run(
@@ -1856,6 +1882,7 @@ object Profiler {
             unfollowedRootOthers = unfollowedOthers,
             reclaimedSlots = (reclaimedSlots() - reclaimedAtStart).coerceAtLeast(0),
             idleWaitingHits = s.idleWaitingHits,
+            noOpActiveTicks = s.noOpActiveTicks,
             coarse = coarse,
             openExecutionsAtEnd = openExecutions(),
             labelledOutsideCoarse = s.labelledOutsideCoarse,
@@ -1927,20 +1954,4 @@ inline fun <T> op(op: FineOp, times: Int, body: () -> T): T {
         slot.setOpaque(prev)
     }
 }
-
-/**
- * The same label in the middle of a chain, with the receiver as `this` in the block, as `run` has
- * it: `deps.op(FILTER) { filter { it.scope in scopes } }.sorted()`. Only the block is labelled; the
- * receiver was evaluated before the label opened. A label should not make you break the chain to
- * place it.
- *
- * `this`, not `it`, because the block is usually one more call on the receiver, and `it.filter { it }`
- * nests two `it`s. The price is `run`'s: an unqualified name the receiver also has now means the
- * receiver's. Called without an explicit receiver this resolves to the plain form or to this one on
- * the implicit `this`, and the two do the same, since the block's `this` is that receiver either way.
- */
-inline fun <T, R> T.op(op: FineOp, body: T.() -> R): R = com.ticksnick.op(op) { body() }
-
-/** The chain form of [op] with [times]. */
-inline fun <T, R> T.op(op: FineOp, times: Int, body: T.() -> R): R = com.ticksnick.op(op, times) { body() }
 

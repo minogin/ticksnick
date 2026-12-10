@@ -336,6 +336,22 @@ class ContextTest {
     }
 
     @Test
+    fun `a context made with no parent given is placed under the execution its thread is inside`() {
+        val batch = Profiler.registerCoarse("ctx:here-batch")
+        val request = Profiler.registerCoarse("ctx:here-request")
+        val failure = session {
+            val (inBatch, outside) = op(batch) { Profiler.newContext() } to Profiler.newContext()
+            worker("w-here").run {
+                using(inBatch) { op(request) { assertEquals(batch.id, Profiler.currentExecution()?.parent?.type) } }
+                using(outside) { op(request) { assertNull(Profiler.currentExecution()?.parent, "a context made inside nothing has a parent") } }
+            }
+            inBatch.end()
+            outside.end()
+        }
+        assertNull(failure)
+    }
+
+    @Test
     fun `a context ended with a label still open fails`() {
         val request = Profiler.registerCoarse("ctx:end-request")
         val failure = session {

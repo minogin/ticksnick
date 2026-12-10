@@ -81,6 +81,15 @@ class Execution @PublishedApi internal constructor(
     internal val depth: Int = if (parent == null) 0 else parent.depth + 1
 
     /**
+     * Whether work done on [strand] is this execution's own: only work on its own strand. A strand forked under it
+     * with no execution of its own open works beside it, not in it, so none of that strand's fine ops - their time,
+     * their calls - are this execution's. The one rule for the sampler's own time and the calls handed over at a
+     * coarse boundary.
+     */
+    @JvmSynthetic
+    internal fun ownsWorkOn(strand: Context?): Boolean = context === strand
+
+    /**
      * The tick at which the sampler last counted this instance, so an instance occupied by three
      * threads at one tick counts once and not three times.
      *
@@ -98,6 +107,10 @@ class Execution @PublishedApi internal constructor(
      */
     @JvmField @field:JvmSynthetic
     internal var nodeStamp: Long = -1L
+
+    /** The tick at which the sampler last found a running thread under this execution, its forks' included. */
+    @JvmField @field:JvmSynthetic
+    internal var runStamp: Long = -1L
 
     /**
      * What the sampler keeps about this execution while it, or a child of it, waits on no thread: the
@@ -136,6 +149,14 @@ class Execution @PublishedApi internal constructor(
 }
 
 /**
+ * **Whether an execution opened in [context] under [parent] is a fork of it** rather than nested in it: the first
+ * execution of a strand started under [parent] - by `within`, `newContext` or a coroutine - which runs beside
+ * [parent] and is no part of its time. Nested, it is a stretch of [parent]'s own strand, and its time is part of
+ * [parent]'s. The one rule: the tree's path and the report's shares follow it.
+ */
+internal fun forks(parent: Execution?, context: Context?): Boolean = parent != null && parent.context !== context
+
+/**
  * Marks this execution finished, so a thread still mounted on it can be detected.
  *
  * `@PublishedApi` because [op] is inline and closes the execution, through [closeCoarse], in a
@@ -157,10 +178,37 @@ internal class OffMark(@JvmField val by: Any) {
     /** Counted open by the sampler's tables, as part of a context waiting on no thread. */
     @JvmField var held = false
 
-    /** The child types with an execution held, [kidCounts] of each, [kidNodes] the node credited for it. */
-    @JvmField var kidTypes = IntArray(2) { -1 }
-    @JvmField var kidCounts = IntArray(2)
-    @JvmField var kidNodes = arrayOfNulls<CoarsePath>(2)
+    /**
+     * The child types with an execution held, [kidCounts] of each, [kidNodes] the node credited for it. Empty until
+     * the first child is held, since a fork waiting carries a mark of its own for `Sequential` and has no child.
+     */
+    @JvmField var kidTypes = NO_INTS
+    @JvmField var kidCounts = NO_INTS
+    @JvmField var kidNodes = NO_NODES
+
+    /**
+     * As a fork waiting on no thread, for its parent's `Sequential`: the tick it started to wait, the ticks it waited
+     * in all, and its place in the sampler's list of forks waiting now, -1 when it is not.
+     */
+    @JvmField var waitSince = 0L
+    @JvmField var waited = 0L
+    @JvmField var waitIndex = -1
+
+    /**
+     * As a parent, for `Sequential`: its forks waiting on no thread now, the tick the first of them started, the ticks
+     * any of them waited, the most one of them waited, and the ticks their waiting all together would have removed, as
+     * last credited to its path.
+     */
+    @JvmField var forksWaiting = 0
+    @JvmField var waitingSince = 0L
+    @JvmField var anyWaited = 0L
+    @JvmField var mostWaited = 0L
+    @JvmField var removable = 0L
+
+    private companion object {
+        val NO_INTS = IntArray(0)
+        val NO_NODES = arrayOfNulls<CoarsePath>(0)
+    }
 }
 
 /**
@@ -390,14 +438,23 @@ internal class CoarsePath(
      * say whose executions they were. Nothing is nested under it.
      */
     @JvmField val past: Boolean = false,
+    /**
+     * Whether this node's executions are forks of the parent's: each the first execution of a strand started under
+     * one of the parent's, running beside it, not nested in it (see [forks]). Part of the path, so an op nested in a
+     * row and forked from it is two rows: only the nested one is a share of the parent.
+     */
+    @JvmField val forked: Boolean = false,
 ) {
     @JvmField val depth: Int = if (parent == null) 0 else parent.depth + 1
 
     /** This node's path, the same id in every thread's tree. See [PathIds]. */
-    @JvmField val pathId: Int = if (parent == null) PathIds.ROOT else PathIds.of(parent.pathId, type, past)
+    @JvmField val pathId: Int = if (parent == null) PathIds.ROOT else PathIds.of(parent.pathId, type, past, forked)
 
-    /** Children by type. Allocated on the first child. */
+    /** Children nested in this node, by type. Allocated on the first child. */
     @JvmField var children: Array<CoarsePath?>? = null
+
+    /** Children forked from this node, by type, see [forked]. Allocated on the first one. */
+    @JvmField var forks: Array<CoarsePath?>? = null
 
     /** On a root only: the overflow node per type, allocated on the first execution past the bound. */
     @JvmField var overflow: Array<CoarsePath?>? = null
@@ -424,7 +481,29 @@ internal class CoarsePath(
      */
     @JvmField var offExecs: Int = 0
     @JvmField var offParents: Int = 0
+    /**
+     * Also the tables', and added every tick: [offOwn] contexts waiting on no thread with their innermost execution
+     * here, into [offOwnTicks].
+     */
+    @JvmField var offOwn: Int = 0
     @JvmField var offBy: Any? = null
+    /**
+     * Ticks an execution on this path waited on no thread as the innermost of its strand, one per execution per
+     * tick: its own time off thread, the `- off thread` row. A fork of it waiting or working meanwhile changes
+     * nothing: the fork runs beside it.
+     */
+    @JvmField var offOwnTicks: Long = 0
+    /**
+     * Ticks something under an execution on this path ran on a thread, one per execution per tick: `Working`.
+     * Against [instanceTicks]; the rest is `Waiting`.
+     */
+    @JvmField var workingTicks: Long = 0
+    /**
+     * Ticks any fork of an execution on this path waited on no thread, and of those, the ticks its forks waiting all
+     * together would have removed: that time less the most one fork waited. `Sequential` is the second over the first.
+     */
+    @JvmField var forkWaitTicks: Long = 0
+    @JvmField var forkWaitRemovableTicks: Long = 0
     /** Inclusive hits by the fine operation they caught, last entry no fine label. Allocated on the first hit. */
     @JvmField var fine: LongArray? = null
     /** Fine calls made directly under this path, by fine id. Written by the owner at coarse boundaries. */
@@ -439,12 +518,15 @@ internal class CoarsePath(
     @JvmField var allocatedUnknown: Boolean = false
     /**
      * Samples whose innermost execution was one on this path, by fine label, last entry no
-     * label: this path's own time, outside its coarse children. Unlabelled samples of a thread parked
-     * while other threads work under the same execution - a join - are left out. See `CoarseNode.ownRows`.
+     * label: this path's own time, outside its coarse children, on its own strand. A thread parked in a join counts
+     * here, waiting: that is its own time. A fork's thread with no execution of its own open does not: it runs
+     * beside this one. See `Run.ownRowsOf`.
      */
     @JvmField var ownFine: LongArray? = null
     /** Of those, one per execution per tick: the executions on this path with that label running. */
     @JvmField var ownFineCovered: LongArray? = null
+    /** Of [ownFine], the samples whose thread was runnable. */
+    @JvmField var ownFineRunning: LongArray? = null
     /**
      * Pause time charged to this node: every pause the sampler saw, charged once to every path
      * open at the tick that followed it, on the node of one of the threads that had it open. See
@@ -467,6 +549,15 @@ internal class CoarsePath(
         val cs = children ?: arrayOfNulls<CoarsePath>(MAX_COARSE_TYPES).also { children = it }
         return cs[type] ?: CoarsePath(type, this, owner).also { cs[type] = it }
     }
+
+    /** The child of [type] forked from this node. See [forked]. */
+    fun fork(type: Int): CoarsePath {
+        val fs = forks ?: arrayOfNulls<CoarsePath>(MAX_COARSE_TYPES).also { forks = it }
+        return fs[type] ?: CoarsePath(type, this, owner, forked = true).also { fs[type] = it }
+    }
+
+    /** The child of [type], forked from this node when [forked], nested in it otherwise. */
+    fun child(type: Int, forked: Boolean): CoarsePath = if (forked) fork(type) else child(type)
 
     /** The overflow node for [type] under this root. See [past]. */
     fun deeper(type: Int): CoarsePath {
@@ -522,6 +613,10 @@ internal class CoarsePath(
         runningInclusiveHits += o.runningInclusiveHits
         instanceTicks += o.instanceTicks
         coveredTicks += o.coveredTicks
+        offOwnTicks += o.offOwnTicks
+        workingTicks += o.workingTicks
+        forkWaitTicks += o.forkWaitTicks
+        forkWaitRemovableTicks += o.forkWaitRemovableTicks
         pausedNanos += o.pausedNanos
         val of = o.fine
         if (of != null) {
@@ -538,6 +633,11 @@ internal class CoarsePath(
             val f = ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { ownFineCovered = it }
             for (i in f.indices) f[i] += oc[i]
         }
+        val or = o.ownFineRunning
+        if (or != null) {
+            val f = ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { ownFineRunning = it }
+            for (i in f.indices) f[i] += or[i]
+        }
         val ocalls = o.calls
         if (ocalls != null) {
             val f = calls ?: LongArray(MAX_OPERATIONS).also { calls = it }
@@ -549,6 +649,7 @@ internal class CoarsePath(
         val oks = o.slowKeys
         if (ons != null && oks != null) for (i in 0 until minOf(o.slowCount, SLOWEST_KEPT)) recordSlow(ons[i], oks[i] ?: continue)
         o.children?.let { ocs -> for (t in ocs.indices) ocs[t]?.let { child(t).mergeFrom(it) } }
+        o.forks?.let { ofs -> for (t in ofs.indices) ofs[t]?.let { fork(t).mergeFrom(it) } }
         o.overflow?.let { oos -> for (t in oos.indices) oos[t]?.let { deeper(t).mergeFrom(it) } }
     }
 
@@ -565,9 +666,14 @@ internal class CoarsePath(
         runningInclusiveHits = 0
         instanceTicks = 0
         coveredTicks = 0
+        offOwnTicks = 0
+        workingTicks = 0
+        forkWaitTicks = 0
+        forkWaitRemovableTicks = 0
         fine?.fill(0L)
         ownFine?.fill(0L)
         ownFineCovered?.fill(0L)
+        ownFineRunning?.fill(0L)
         calls?.fill(0L)
         pausedNanos = 0
         slowNanos?.fill(0L)
@@ -575,6 +681,7 @@ internal class CoarsePath(
         slowCount = 0
         slowFloor = -1
         children?.forEach { it?.reset() }
+        forks?.forEach { it?.reset() }
         overflow?.forEach { it?.reset() }
     }
 
@@ -582,13 +689,15 @@ internal class CoarsePath(
     fun isEmpty(): Boolean {
         if (count > 0 || inclusiveHits > 0) return false
         children?.forEach { if (it != null && !it.isEmpty()) return false }
+        forks?.forEach { if (it != null && !it.isEmpty()) return false }
         overflow?.forEach { if (it != null && !it.isEmpty()) return false }
         return true
     }
 
-    /** Every node under this one, children and overflow nodes, for a walk that wants them all. */
+    /** Every node under this one, children, forks and overflow nodes, for a walk that wants them all. */
     fun below(): List<CoarsePath> =
-        (children?.filterNotNull() ?: emptyList()) + (overflow?.filterNotNull() ?: emptyList())
+        (children?.filterNotNull() ?: emptyList()) + (forks?.filterNotNull() ?: emptyList()) +
+            (overflow?.filterNotNull() ?: emptyList())
 
     companion object {
         const val ROOT = -1
@@ -627,9 +736,11 @@ internal object PathIds {
     private val ids = java.util.concurrent.ConcurrentHashMap<Long, Int>()
     private val next = java.util.concurrent.atomic.AtomicInteger(ROOT + 1)
 
-    /** The id of the path [type] under [parent], an overflow node apart when [past]. */
-    fun of(parent: Int, type: Int, past: Boolean): Int =
-        ids.computeIfAbsent((parent.toLong() shl 32) or ((type + 1).toLong() shl 1) or (if (past) 1L else 0L)) {
+    /** The id of the path [type] under [parent], an overflow node apart when [past], a fork apart when [forked]. */
+    fun of(parent: Int, type: Int, past: Boolean, forked: Boolean = false): Int =
+        ids.computeIfAbsent(
+            (parent.toLong() shl 32) or ((type + 1).toLong() shl 2) or (if (forked) 2L else 0L) or (if (past) 1L else 0L)
+        ) {
             next.getAndIncrement()
         }
 }
@@ -668,7 +779,7 @@ internal inline fun OpSlot.openCoarse(type: Int, byEnter: Boolean = false): Exec
     val parent = executionOpaque()
     if (parent == null && onCoroutinePool && context === own) Profiler.noteUnfollowedRoot(type)
     flushCounts(parent)
-    val ctx = Execution(type, parent, System.nanoTime(), pathFor(parent, type), context, byEnter)
+    val ctx = Execution(type, parent, System.nanoTime(), pathFor(parent, type, context), context, byEnter)
     setExecutionOpaque(ctx)
     return ctx
 }
@@ -736,12 +847,6 @@ inline fun <T> op(op: CoarseOp, key: () -> Any?, body: () -> T): T {
         }
     }
 }
-
-/** The chain form of the coarse [op]: `rows.op(SORT) { sortedBy { it.key } }`. See the fine one. */
-inline fun <T, R> T.op(op: CoarseOp, body: T.() -> R): R = com.ticksnick.op(op) { body() }
-
-/** The chain form of the keyed coarse [op]; the key sees the receiver too: `rows.op(SORT, key = { size }) { sorted() }`. */
-inline fun <T, R> T.op(op: CoarseOp, key: T.() -> Any?, body: T.() -> R): R = com.ticksnick.op(op, key = { key() }) { body() }
 
 /** A key that throws is named rather than allowed to replace whatever the body threw. */
 @PublishedApi

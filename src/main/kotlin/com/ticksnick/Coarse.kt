@@ -1,5 +1,6 @@
 package com.ticksnick
 
+import com.ticksnick.core.Strand
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 
@@ -746,30 +747,8 @@ internal object PathIds {
 }
 
 /**
- * Marks the calling thread as inside an execution of coarse operation [type] for the duration of
- * [body], and measures how long that took.
- *
- * This is the form to reach for. Its `finally` is written by the compiler and cannot leak, and the
- * span it records is exactly the interval the caller wrapped. [Profiler.enter] exists for the
- * boundary that is not a block.
- *
- * **What it costs is not the fine tier's ~2 ns.** An allocation, two `nanoTime` calls and a handful
- * of writes come to tens of nanoseconds, which is why the tier boundary exists at all: an operation
- * under about a microsecond cannot afford this and belongs in the fine tier.
- */
-inline fun <T> op(op: CoarseOp, body: () -> T): T {
-    val slot = Profiler.slot()
-    val ctx = slot.openCoarse(op.id)
-    try {
-        return body()
-    } finally {
-        slot.closeOp(ctx)
-    }
-}
-
-/**
  * Opens an execution of coarse type [type] on this thread and returns it: the one way an execution
- * opens, for `op` and [Profiler.enter] alike. The calls made so far go to the execution being left.
+ * opens, for `op` and `enter` alike. The calls made so far go to the execution being left.
  *
  * Inline, so `op` compiles to what it would hold written out; the tree walk stays behind
  * [OpSlot.pathFor], which is not.
@@ -801,7 +780,7 @@ internal inline fun OpSlot.closeOp(ctx: Execution, recorded: (CoarsePath?, Long)
 
 /**
  * Closes [ctx], the innermost execution on this thread, and records its time: the one way an
- * execution closes, for `op` and [Profiler.exit] alike, once they have checked it may. [recorded]
+ * execution closes, for `op` and `exit` alike, once they have checked it may. [recorded]
  * gets the node and the time before the calls are flushed, for the keyed form to keep the slowest in.
  */
 @PublishedApi
@@ -824,28 +803,24 @@ internal inline fun OpSlot.closeCoarse(ctx: Execution, recorded: (CoarsePath?, L
 }
 
 /**
- * The same, and keeps the [SLOWEST_KEPT] slowest executions under the [key] each was opened with,
- * so the report can say which ones they were: `op(resolveRoot, key = { root }) { ... }`.
- *
- * [key] is called only for an execution that makes the slowest so far, and after the end timestamp,
- * so it is never part of the span it names. An execution that is not slow pays one compare more
- * than the plain form. The few that are - about `SLOWEST_KEPT x ln(executions / SLOWEST_KEPT)` in a
- * run in random order - pay for the key's `toString` and five longs scanned.
- *
- * The time is the execution's wall time, pauses included, so a key can be slowest only because a
- * collection landed in it.
+ * Closes the innermost execution of this thread's strand as an `exit(op)` does, the strand being the one on
+ * this thread: the one `enter` opened, the last one still open in that strand. Checked against [type];
+ * anything else fails the run, and is never thrown. With nothing open in the strand it is ignored and
+ * counted, as the fine `exit` is.
  */
-inline fun <T> op(op: CoarseOp, key: () -> Any?, body: () -> T): T {
-    val slot = Profiler.slot()
-    val ctx = slot.openCoarse(op.id)
-    try {
-        return body()
-    } finally {
-        // As the plain form, and the one compare.
-        slot.closeOp(ctx) { node, nanos ->
-            if (node != null && nanos > node.slowFloor) node.recordSlow(nanos, keyOf(key))
-        }
+internal fun OpSlot.exitEntered(type: Int) {
+    val e = executionOpaque()
+    if (e != null && e.type == type && e.byEnter && e.context === context) closeCoarse(e)
+    else Profiler.exitClosedWrong(this, type)
+}
+
+/** [exitEntered] with a [key] kept when the execution is among the slowest of its op, as `exit(op, key)` does. */
+internal fun OpSlot.exitEntered(type: Int, key: Any?) {
+    val e = executionOpaque()
+    if (e != null && e.type == type && e.byEnter && e.context === context) closeCoarse(e) { node, nanos ->
+        if (key != null && node != null && nanos > node.slowFloor) node.recordSlow(nanos, keyOf { key })
     }
+    else Profiler.exitClosedWrong(this, type)
 }
 
 /** A key that throws is named rather than allowed to replace whatever the body threw. */

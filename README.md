@@ -134,7 +134,7 @@ client.send(query).whenComplete { rows, _ ->
 the strand on the thread for the block, for code with ops inside it: without it, the ops in `toJson` would
 go to the callback thread's own strand. `s.op(QUERY) { }` is `enter`, `proceed` and `exit` in one block.
 `strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
-from `Profiler.currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
+from `currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
 
 A bare `op`, `enter` or `exit` acts on the strand on the thread now: the thread's own, or one `proceed` put
 there. Every op follows one rule: **an op closes as the last one open in its own strand**. An op closed
@@ -159,9 +159,9 @@ and the run fails if one does.
 ### A boundary that is not a block
 
 ```kotlin
-Profiler.enter(RULE)
+enter(RULE)
 // ... a callback later ...
-Profiler.exit(RULE)
+exit(RULE)
 
 Profiler.expectBalanced()   // where no label should be open
 ```
@@ -224,8 +224,11 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
   past the coarse ones.
 - A scope is not allocated: each op has one, made at startup. A coarse execution is still an object
   of its own.
-- Strands: `Strand s = Profiler.strand();`, then `s.enter(QUERY)` and `s.exit(QUERY)` from any thread, and
-  `try (var p = s.proceed()) { parse(); }` to put it on a thread.
+- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.core.Strand`), then `s.enter(QUERY)` and
+  `s.exit(QUERY)` from any thread, and `try (var p = s.proceed()) { parse(); }` to put it on a thread.
+  `Profiler.currentStrand()` is the strand on this thread now, `Profiler.currentExecution()` the execution
+  it is inside.
+- Keys: `s.exit(QUERY, request.id)`, or `Profiler.exitCoarse(QUERY, key)`, keeps the key of a slow execution.
 - `Profiler.fine(LOOKUP, keys.size())` is `op(LOOKUP, times = keys.size) { }`.
 - Families: `LEVEL.get(depth)`, and `Profiler.registerCoarse("resolve", Kind.class)` for an enum.
 - Settings by position, from the left: `Profiler.start(1.0, WaitStrategy.PARK)`.
@@ -345,6 +348,47 @@ any order.
   JVM's management interface, which TickSnick reads its checks from, is missing or limited there.
   GraalVM in its usual JIT mode is HotSpot.
 
+## API
+
+A few functions of the API cannot be written with each other: they are the primitives. Every other form is
+written with them, for convenience.
+
+### Primitives
+
+In `com.ticksnick.core`:
+
+| primitive | what it does |
+|---|---|
+| `strand(parent)` | makes a strand under an execution, or under nothing |
+| `currentStrand()` | the strand on this thread now: its own, or one a `proceed` put on it |
+| `currentExecution()` | the execution this thread is inside |
+| `s.enter(X)` | opens the coarse op `X` in strand `s`, from any thread |
+| `s.exit(X, key)` | closes it, from any thread; keeps `key` if the execution is among the slowest, for the report to name |
+| `s.proceed()`, `p.close()` | put strand `s` on this thread, until the scope `p` is closed |
+| `enter(X)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread: a fine op has no strand |
+
+### Convenient forms
+
+In `com.ticksnick`. Each is defined by a spelling in primitives, and records what that spelling records; it is
+only written shorter, for speed:
+
+| form | defined as |
+|---|---|
+| `s.exit(X)` | `s.exit(X, null)`: no key kept |
+| `op(X) { body }`, `X` coarse | `val s = currentStrand(); s.enter(X); try { body } finally { s.exit(X) }` |
+| `enter(X)`, `exit(X)`, `exit(X, key)`, `X` coarse | `currentStrand().enter(X)`, `currentStrand().exit(X)`, `currentStrand().exit(X, key)` |
+| `op(X) { body }`, `X` fine | `enter(X); try { body } finally { exit(X) }` |
+| `op(X, times = n) { body }` | `enter(X, n); try { body } finally { exit(X) }` |
+| `strand()` | `strand(currentExecution())` |
+| `s.proceed { body }` | `val p = s.proceed(); try { body } finally { p.close() }` |
+| `s.op(X) { body }`, `X` coarse | `s.enter(X); try { s.proceed { body } } finally { s.exit(X) }` |
+| `op(X, key = { k }) { body }` | `val s = currentStrand(); s.enter(X); try { body } finally { s.exit(X, k) }`; `k` is read only for the slowest |
+
+A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
+the definition would close `X` early.
+
+Registering ops, `start` and `stop` are in `Profiler`, which also carries the Java form of everything above.
+
 ## Words
 
 The words the report and the API use, each with one meaning. Every column is explained in
@@ -374,6 +418,8 @@ The words the report and the API use, each with one meaning. Every column is exp
   request or a task, which `proceed` puts on a thread and which waits on none in between.
 - **off thread** - a strand on no thread with an op open: a request waiting for its reply, or for a free
   thread.
+- **primitive** - a function of the API that no other can be written with, in `com.ticksnick.core`. Every
+  other form is a **convenient form**: defined by a spelling in primitives, and written shorter. See [API](#api).
 
 **Time**
 - **wall time** - time as a clock on the wall measures it.

@@ -4,6 +4,18 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **Primitives apart from what is written with them.** `com.ticksnick.core` holds the functions no other can
+  be written with: `strand(parent)`, `currentStrand()` (new: the strand on this thread now), `currentExecution()`,
+  the `Strand` class with `s.enter`, `s.exit(op, key)` and `s.proceed()`, and the fine `enter` and `exit`. Every
+  other form - `op { }`, a bare coarse `enter` and `exit`, `strand()`, `s.proceed { }`, `s.op { }`, `s.exit(op)` -
+  is in `com.ticksnick` or kept a member for Java, its KDoc opens with the spelling in primitives that defines it,
+  and a test holds it to that spelling. The README lists both.
+- **A key from an `exit`:** `s.exit(op, key)`, a bare `exit(op, key)` and Java's `Profiler.exitCoarse(op, key)`
+  keep the key of a slow execution, as `op(op, key = { }) { }` does, so a request closed in a callback, and any
+  op in Java, can be named among the slowest. In Kotlin a bare `enter(op)` and `exit(op)` are top-level, as `op` is; Java
+  keeps one class, `Profiler`, with `currentStrand()` added. A thread's own strand marked from another thread
+  fails the run. Breaking: `Strand` is imported from `com.ticksnick.core`, and `s.proceed { }` and `s.op { }`
+  are extensions, imported from `com.ticksnick`.
 - **Strands, for work on another thread and work that waits.** `strand()` makes a line of work of its own under
   the op the calling thread is inside, `strand(parent)` under another; Java calls `Profiler.strand()`.
   `s.enter(op)` and `s.exit(op)` open and close a coarse op in it from any thread and leave the thread in its own

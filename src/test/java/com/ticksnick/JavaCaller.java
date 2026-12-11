@@ -1,5 +1,7 @@
 package com.ticksnick;
 
+import com.ticksnick.core.Strand;
+
 import java.nio.file.Path;
 
 /**

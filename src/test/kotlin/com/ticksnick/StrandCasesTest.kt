@@ -1,5 +1,6 @@
 package com.ticksnick
 
+import com.ticksnick.core.*
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletableFuture.delayedExecutor

@@ -1,5 +1,6 @@
 package com.ticksnick
 
+import com.ticksnick.core.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.AfterTest
 import kotlin.test.Test

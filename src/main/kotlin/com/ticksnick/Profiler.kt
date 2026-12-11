@@ -1,5 +1,6 @@
 package com.ticksnick
 
+import com.ticksnick.core.Strand
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 import java.util.concurrent.ConcurrentHashMap
@@ -1125,127 +1126,62 @@ object Profiler {
     @PublishedApi
     internal fun slot(): OpSlot = local.get()
 
-    /**
-     * Enters operation [id] until a matching [exit], for a boundary that is not a block.
-     *
-     * **`op(id) { }` is the form to reach for first.** It is inline, its `finally` is written by the
-     * compiler, and it cannot leak. This exists because almost nothing in third-party code can be
-     * wrapped in a block: the boundary a library offers is often two callbacks, one before and one
-     * after. The two forms nest in either order.
-     *
-     * What it costs, and it is not the hook: **there is no `finally` here, so a body that throws
-     * leaves the label set** and every later sample on this thread is billed to it, a plausible wrong
-     * number. [expectBalanced] finds it and fails the run, and a label still open at `stop()` is a
-     * warning. A library's "after" callback is often not inside a `finally`, so this is not hypothetical.
-     */
+    // Java's forms of the op API. Java reaches everything through this object; in Kotlin, the primitives are in
+    // `com.ticksnick.core` and the forms derivable from them are top-level in `com.ticksnick`. Each says which.
+
+    /** Primitive, Java's form: `enter(op)` of `com.ticksnick.core`, a fine op entered on this thread until its [exit]. */
     @JvmStatic
     @JvmName("enterFine")
-    fun enter(op: FineOp) {
-        val s = local.get()
-        s.pushEntered(op.id)
-        s.setOpaque(op.id)
-        s.count(op.id)
-    }
+    fun enter(op: FineOp) = com.ticksnick.core.enter(op)
 
-    /** The same, for a boundary around [times] units of the operation rather than one. See `op(op, times)`. */
+    /** Primitive, Java's form: `enter(op, times)` of `com.ticksnick.core`, for [times] units of the op. */
     @JvmStatic
     @JvmName("enterFine")
-    fun enter(op: FineOp, times: Int) {
-        val s = local.get()
-        s.pushEntered(op.id)
-        s.setOpaque(op.id)
-        s.count(op.id, times)
-    }
+    fun enter(op: FineOp, times: Int) = com.ticksnick.core.enter(op, times)
 
-    /**
-     * Leaves [op], restoring what the thread was inside before it.
-     *
-     * **It takes what you are closing, and that is not symmetry for its own sake.** A no-argument
-     * form could not tell a correct unwind from a crossed one — `enter(a); enter(b);
-     * exit(); exit()` closes `b` then `a` whether or not that is what the code meant. Naming the
-     * operation lets the library check, and a mismatch is the same category of fault as a leak: a
-     * label ends up covering work that was never inside it, and the number that comes out is
-     * plausible rather than obviously wrong.
-     *
-     * A mismatch fails the run, and is never thrown — throwing would turn a measurement problem
-     * into a crash in somebody else's process — and it still unwinds, so one mistake does not
-     * cascade into every label after it.
-     *
-     * With nothing open, it is ignored: the slot is empty before and after, so no time goes to a
-     * wrong label. It is counted, though, and if [op] is still open somewhere when the session
-     * stops, it was entered in one thread and exited in another, and the run fails then.
-     */
+    /** Primitive, Java's form: `exit(op)` of `com.ticksnick.core`, leaving the fine op [op] on this thread. */
     @JvmStatic
     @JvmName("exitFine")
-    fun exit(op: FineOp) {
-        val s = local.get()
-        val current = s.getOpaque()
-        if (current < 0) {
-            stray(strayFine, op.id)
-            return
-        }
-        if (current != op.id) fineClosedWrong(s, op.id, current)
-        s.setOpaque(if (s.depth > 0) s.stack[--s.depth] else NO_OP)
-    }
+    fun exit(op: FineOp) = com.ticksnick.core.exit(op)
 
-    /**
-     * Enters an execution of coarse operation [op] until a matching [exit].
-     *
-     * For the boundary that is two callbacks rather than a block, which is most of what third-party
-     * code offers. It carries the same hazard the fine form does and for the same reason: **there is
-     * no `finally` here**, so a body that throws leaves the execution open and everything the thread
-     * does afterwards is billed to it. See [expectBalanced].
-     */
+    /** Derivable, Java's form of Kotlin's `enter(op)`: `currentStrand().enter(op)`. */
     @JvmStatic
     @JvmName("enterCoarse")
-    fun enter(op: CoarseOp) {
-        // From Java a handle is an int, and a fine one past the coarse ids would otherwise reach
-        // the sampler's arrays and stop it.
-        require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
-        local.get().openCoarse(op.id, byEnter = true)
-    }
+    fun enter(op: CoarseOp) = com.ticksnick.enter(op)
 
-    /**
-     * Closes the innermost coarse execution of this thread's context and records its span: the one
-     * `enter` opened, the last one still open in the context that opened it.
-     *
-     * Checked against [op], for the reason the fine form gives; anything else fails the run, and is
-     * never thrown. With nothing open in this context it is ignored and counted, as the fine form is.
-     */
+    /** Derivable, Java's form of Kotlin's `exit(op)`: `currentStrand().exit(op)`. */
     @JvmStatic
     @JvmName("exitCoarse")
-    fun exit(op: CoarseOp) {
-        val s = local.get()
-        val e = s.executionOpaque()
-        if (e != null && e.type == op.id && e.byEnter && e.context === s.context) s.closeCoarse(e)
-        else exitClosedWrong(s, op.id)
-    }
+    fun exit(op: CoarseOp) = com.ticksnick.exit(op)
 
-    /**
-     * The coarse execution the calling thread is inside, or null: the parent for a strand made for work
-     * that starts here and is not open on the thread that makes it, `strand(parent)`.
-     *
-     * Call it on the thread that is inside the parent. It reads the thread, so inside a coroutine it gives
-     * what the thread is inside now.
-     */
+    /** Derivable, Java's form of Kotlin's `exit(op, key)`: `currentStrand().exit(op, key)`, keeping [key] if slow. */
     @JvmStatic
-    fun currentExecution(): Execution? = local.get().executionOpaque()
+    @JvmName("exitCoarse")
+    fun exit(op: CoarseOp, key: Any?) = com.ticksnick.exit(op, key)
 
-    /** For Java: Kotlin's top-level `strand()`, a strand made under the execution this thread is inside. */
+    /** Primitive, Java's form: `currentExecution()` of `com.ticksnick.core`, the execution this thread is inside. */
+    @JvmStatic
+    fun currentExecution(): Execution? = com.ticksnick.core.currentExecution()
+
+    /** Primitive, Java's form: `currentStrand()` of `com.ticksnick.core`, the strand on this thread now. */
+    @JvmStatic
+    fun currentStrand(): Strand = com.ticksnick.core.currentStrand()
+
+    /** Derivable, Java's form of Kotlin's `strand()`: `strand(currentExecution())`. */
     @JvmStatic
     fun strand(): Strand = com.ticksnick.strand()
 
-    /** For Java: Kotlin's top-level `strand(parent)`, a strand made under [parent], or under nothing. */
+    /** Primitive, Java's form: `strand(parent)` of `com.ticksnick.core`, a strand made under [parent], or under nothing. */
     @JvmStatic
-    fun strand(parent: Execution?): Strand = com.ticksnick.strand(parent)
+    fun strand(parent: Execution?): Strand = com.ticksnick.core.strand(parent)
 
     /** One scope per operation, made once, so opening one allocates nothing. */
     private val fineScopes = Array(MAX_OPERATIONS) { FineScope(it) }
     private val coarseScopes = Array(MAX_COARSE_TYPES) { CoarseScope(it) }
 
     /**
-     * Enters [op] and returns the [FineScope] that leaves it, for Java's try-with-resources:
-     * `try (var s = Profiler.fine(PARSE)) { parse(line); }`. In Kotlin, `op(PARSE) { }` does the same.
+     * Derivable, Java's block: `try (var s = Profiler.fine(PARSE)) { parse(line); }` is `enterFine(PARSE)`,
+     * then `exitFine(PARSE)` in a `finally`. Kotlin's is `op(PARSE) { }`.
      */
     @JvmStatic
     @JvmName("fine")
@@ -1264,7 +1200,10 @@ object Profiler {
         return scope
     }
 
-    /** Enters an execution of [op] and returns the [CoarseScope] that closes it. The coarse twin of [fine]. */
+    /**
+     * Derivable, Java's block: `try (var c = Profiler.coarse(QUERY)) { query(); }` is `enterCoarse(QUERY)`, then
+     * `exitCoarse(QUERY)` in a `finally`. Kotlin's is `op(QUERY) { }`.
+     */
     @JvmStatic
     @JvmName("coarse")
     fun coarse(op: CoarseOp): CoarseScope {
@@ -1287,14 +1226,14 @@ object Profiler {
      * harmless alone, an op entered in one thread and exited in another when the op is still open at
      * `stop()`. See [strayFailure].
      */
-    private val strayFine = java.util.concurrent.atomic.AtomicIntegerArray(MAX_OPERATIONS)
+    internal val strayFine = java.util.concurrent.atomic.AtomicIntegerArray(MAX_OPERATIONS)
     private val strayCoarse = java.util.concurrent.atomic.AtomicIntegerArray(MAX_COARSE_TYPES)
 
     /** [strayFine] and [strayCoarse] when the session began, so a session sees its own. */
     private val strayFineAtStart = IntArray(MAX_OPERATIONS)
     private val strayCoarseAtStart = IntArray(MAX_COARSE_TYPES)
 
-    private fun stray(counts: java.util.concurrent.atomic.AtomicIntegerArray, id: Int) {
+    internal fun stray(counts: java.util.concurrent.atomic.AtomicIntegerArray, id: Int) {
         if (id in 0 until counts.length()) counts.incrementAndGet(id)
     }
 
@@ -1305,7 +1244,7 @@ object Profiler {
      * A fine `exit(id)` that found [current] open, not `id`: `id` entered below it and an `exit` of
      * [current] missed, `id` closed inside [current]'s block, or `id` not open on this thread at all.
      */
-    private fun fineClosedWrong(s: OpSlot, id: Int, current: Int) {
+    internal fun fineClosedWrong(s: OpSlot, id: Int, current: Int) {
         var i = s.depth - 1
         while (i >= 0 && s.entered[i] != id) i--
         val closed = nameOf(id)
@@ -1325,7 +1264,7 @@ object Profiler {
      * cause: `id` open lower in the context, with an `exit` missed above it or an `op` block around the
      * `exit`; `id` only borrowed by the context; `id` not open in it at all.
      */
-    private fun exitClosedWrong(s: OpSlot, id: Int) {
+    internal fun exitClosedWrong(s: OpSlot, id: Int) {
         if (id !in 0 until MAX_COARSE_TYPES) return
         val c = s.context
         val top = s.executionOpaque()
@@ -1901,50 +1840,3 @@ object Profiler {
 /** The sampler's wait when `start()` is not told: spin while a processor can be spared, park below. */
 internal fun defaultWait(processors: Int = Runtime.getRuntime().availableProcessors()): WaitStrategy =
     if (processors >= SPIN_MIN_PROCESSORS) WaitStrategy.SPIN else WaitStrategy.PARK
-
-/**
- * Marks the calling thread as being inside operation [id] for the duration of [body].
- *
- * The previous value is restored rather than cleared — clearing would break nesting, since the
- * caller is still inside its own operation when a nested one returns.
- */
-inline fun <T> op(op: FineOp, body: () -> T): T {
-    val slot = Profiler.slot()
-    val prev = slot.getOpaque()
-    slot.setOpaque(op.id)
-    // After the label, deliberately. Before it, the increment would be billed to the caller and
-    // would add to the attribution bias; after it, the time lands on the operation it belongs to.
-    // That inflates busy operations by calls x counterCost — the one distortion that can be
-    // subtracted exactly, since the counter measures precisely the quantity the correction needs.
-    slot.count(op.id)
-    try {
-        return body()
-    } finally {
-        slot.setOpaque(prev)
-    }
-}
-
-/**
- * The same, for a block that performs [times] units of the operation rather than one.
- *
- * Below about 50 nanoseconds an operation should not carry a label of its own: the hook is a
- * visible fraction of it, the sampler reads it low, and C2 can move work across the boundaries of
- * adjacent short labels without leaving a trace. The remedy is to label the loop instead — and then
- * the report speaks in loop-executions, which is not the unit anybody thinks in. This says how many
- * units the block contains, so the counts and the implied duration per call come back in the
- * caller's terms.
- *
- * `op(probe, times = keys.size) { for (k in keys) table.find(k) }` reports the probe, not the loop.
- */
-inline fun <T> op(op: FineOp, times: Int, body: () -> T): T {
-    val slot = Profiler.slot()
-    val prev = slot.getOpaque()
-    slot.setOpaque(op.id)
-    slot.count(op.id, times)
-    try {
-        return body()
-    } finally {
-        slot.setOpaque(prev)
-    }
-}
-

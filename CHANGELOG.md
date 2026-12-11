@@ -2,7 +2,7 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
-## Unreleased
+## 0.8.0 - 2026-12-11
 
 - **Primitives apart from what is written with them.** `com.ticksnick.core` holds the functions no other can
   be written with: `strand(parent)`, `currentStrand()` (new: the strand on this thread now), `currentExecution()`,

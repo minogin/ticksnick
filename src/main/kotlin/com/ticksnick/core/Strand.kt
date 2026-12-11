@@ -87,6 +87,10 @@ class Strand @PublishedApi internal constructor(
      *
      * Ended on the thread it began on: no suspend call in between. Java: `try (var p = s.proceed()) { }`;
      * Kotlin: `s.proceed { }`.
+     *
+     * A strand on another thread now cannot come on this one: that fails the run, and the scope returned
+     * does nothing. A fine op stays in one strand: one open on this thread as the strand comes on, or one
+     * left open at the close, fails the run. A failure is never thrown.
      */
     fun proceed(): StrandScope {
         if (!Profiler.slot().mount(this)) return StrandScope.REFUSED
@@ -97,6 +101,9 @@ class Strand @PublishedApi internal constructor(
      * Opens an execution of [op] in this strand, from any thread, and leaves the strand where it was: off
      * every thread, it waits with [op] open until an [exit], whichever thread calls it. The calling thread
      * goes on in its own strand. Coarse only: a fine op stays on one thread.
+     *
+     * It fails the run, and is never thrown, when this strand is on another thread now, or is another
+     * thread's own strand. From Java an `int` that is not a coarse op throws [IllegalArgumentException].
      */
     @JvmName("enter")
     fun enter(op: CoarseOp) {
@@ -121,8 +128,7 @@ class Strand @PublishedApi internal constructor(
 
     /**
      * Defined as `exit(op, null)`: closes this strand's innermost execution, the one [enter] opened, from any
-     * thread, records its time, and keeps no key. Checked against [op], as the bare `exit` is: anything else
-     * fails the run. Its own body, so that the close without a key does nothing for one.
+     * thread, records its time, and keeps no key. Checked against [op], as [exit] with a key is.
      */
     @JvmName("exit")
     fun exit(op: CoarseOp) {
@@ -151,9 +157,14 @@ class Strand @PublishedApi internal constructor(
 
     /**
      * Closes this strand's innermost execution, the one [enter] opened, from any thread, and records its time.
-     * When [key] is not null and the execution is among the slowest of its op so far, it is kept under
-     * `key.toString()`, for the report to name: `s.exit(QUERY, request.id)`. Checked against [op], as the bare
-     * `exit` is: anything else fails the run. Java: `s.exit(QUERY, key)`.
+     * When [key] is not null and the execution is among the 5 slowest on its row so far, it is kept under
+     * `key.toString()`, for the report to name: `s.exit(QUERY, request.id)`. A key whose `toString` throws is
+     * kept as `(the key threw X)`. Java: `s.exit(QUERY, key)`.
+     *
+     * Checked against [op]. With nothing open in the strand it is ignored and counted, and the run fails at
+     * `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. A failure is
+     * never thrown. It fails the run, too, when this strand is on another thread now, or is another thread's
+     * own strand.
      */
     @JvmName("exit")
     fun exit(op: CoarseOp, key: Any?) {
@@ -178,7 +189,7 @@ class Strand @PublishedApi internal constructor(
         e.markClosed()
         val nanos = System.nanoTime() - e.startNanos
         val node = slot.recordSpan(e, nanos)
-        if (key != null && node != null && nanos > node.slowFloor) node.recordSlow(nanos, keyOf { key })
+        if (key != null && node != null && nanos > node.slowFloor) keyOf { key }?.let { node.recordSlow(nanos, it) }
         slot.setDown(this)
     }
 
@@ -210,8 +221,12 @@ class Strand @PublishedApi internal constructor(
     }
 }
 
-/** Takes a strand off the thread that closes it, the thread [Strand.proceed] put it on, and puts back what was there. */
+/**
+ * What [Strand.proceed] returns: `close()` takes the strand off this thread and puts back the one that was on
+ * it. Close it on the thread that called `proceed`. A refused `proceed` returns one whose `close()` does nothing.
+ */
 class StrandScope internal constructor(private val strand: Strand?, private val byMount: Boolean) : AutoCloseable {
+    /** Takes the strand off this thread, and puts back the one that was on it. */
     override fun close() {
         val c = strand ?: return
         Profiler.slot().takeOff(c, byMount)

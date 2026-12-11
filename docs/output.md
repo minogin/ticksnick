@@ -176,8 +176,9 @@ several runs is one line ending in `(2 of 4 runs)`, its figures as ranges, `1.04
 shows the warnings of both its profiles, `(2 of 4 runs in 'naive')`.
 
 A run that **failed** is not a warning: a label closed while it was not the last one open in its own
-context, a label left open when its context ended, a fine op left open while another context came onto
-its thread or its strand left it, or an error in the sampler stopped it, since its figures would be false.
+strand, a label left open when its strand ended, a fine op left open while another strand came onto
+its thread or its strand left it, a strand worked on from two threads at once, or an error in the sampler
+stopped it, since its figures would be false.
 The README's Threads section has the rules. It is saved and left out of its profile, and the report opens with a `FAILED`
 banner naming it; when no run is left, the banner is the whole report.
 
@@ -256,7 +257,7 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   has no parent op.
 - **Mean** (Cost) - measured per execution.
 - **Concurrent** (Concurrency) - how many of its executions were open at the same time under one execution
-  of the parent op, on a thread or not - a request whose context is off every thread, waiting for a reply,
+  of the parent op, on a thread or not - a request whose strand is off every thread, waiting for a reply,
   counts: what Wall is divided by. `1.0` when they ran one at a time; a sampled figure under 1.1
   reads 1.0 too, since a tenth over one is noise. `?` where no sample caught the op open. Read it beside
   `Per parent`: 30,931 `resolveRoot` per `runBatch` at 4.0 is 30,931 started, four at a time; 10 at 1.0 would
@@ -290,7 +291,7 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
 does, so a parent op shows its child ops' threads without going deeper, and a line under the table says so. A
 non-blocking program shows the difference. A `batch` starts ten `request`s on an event loop of two threads and waits
 for them, blocked. Each request sends three `statement`s and waits for their replies on no thread. Each request and
-each statement runs in a context of its own. Here is its brief view, with the Concurrency and Parallelism lenses open:
+each statement runs in a strand of its own. Here is its brief view, with the Concurrency and Parallelism lenses open:
 
 ```
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op
@@ -477,7 +478,7 @@ The groups are the wall table's, in the same order. **Time, Share, Work, Cost** 
 - **Pool** - every thread that ever called the label, exact.
 
 `(no op)` has its Wall-time and its threads at once too, over the ticks a thread was in no op: Running says it
-was work nobody labelled, Blocked that it was threads with nothing to do. A context waiting on no thread holds
+was work nobody labelled, Blocked that it was threads with nothing to do. A strand waiting on no thread holds
 no thread, so it is in no Parallelism figure of this table; its time is `Off thread`, above. An op never on a
 thread has no threads at once: its `Threads`, `Running`, `Blocked` and `Peak threads` are blank.
 

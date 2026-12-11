@@ -289,6 +289,12 @@ class DerivableTest {
     )
 
     @Test
+    fun `a keyed op block with a null key keeps none`() = same(
+        { op(batch) { op(work, key = { null }) { body() } } },
+        { op(batch) { val s = currentStrand(); s.enter(work); try { body() } finally { s.exit(work, null) } } },
+    )
+
+    @Test
     fun `a strand's exit without a key is its exit with a null key`() = same(
         { op(batch) { val s = strand(); s.enter(work); onAnotherThread { s.exit(work) } } },
         { op(batch) { val s = strand(); s.enter(work); onAnotherThread { s.exit(work, null) } } },

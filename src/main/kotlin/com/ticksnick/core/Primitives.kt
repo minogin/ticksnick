@@ -33,8 +33,8 @@ fun strand(parent: Execution?): Strand = Strand(MADE, parent)
 fun currentStrand(): Strand = Profiler.slot().context
 
 /**
- * The coarse execution the calling thread is inside, or null: the parent for a strand made for work that
- * starts here and is not open on the thread that makes it, `strand(parent)`.
+ * The coarse execution this thread is inside now, or null: the parent to pass to `strand(parent)` for work
+ * that starts here and runs apart from this thread.
  *
  * Call it on the thread that is inside the parent. It reads the thread, so inside a coroutine it gives what
  * the thread is inside now. Java: `Profiler.currentExecution()`.

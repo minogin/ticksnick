@@ -17,23 +17,21 @@ internal const val PAIR_READ_TRIES = 3
 /**
  * How the sampler waits for its next tick.
  *
- * At a 1 ms request with half the cores busy, PARK and SLEEP overshoot by more than half a step
- * and fall behind on a large share of ticks, while SPIN holds the step to about a microsecond.
- * With every core loaded PARK can stretch the step tenfold: the sampler cannot get scheduled.
+ * PARK and SLEEP depend on the scheduler: on a busy machine they overshoot the step and fall behind,
+ * and after falling behind PARK fires several ticks in quick succession - bunched samples are
+ * correlated samples, which more samples will not fix. SPIN holds the step, at the price of a core.
  *
- * SPIN is the default from [SPIN_MIN_PROCESSORS] processors, PARK below that, where a spinning
- * sampler would hold a large share of the machine. SLEEP is kept for comparison. PARK also bunches: after falling behind it fires several ticks in quick succession,
- * and bunched samples are correlated samples, which more samples will not fix.
+ * SPIN is the default from 4 processors, PARK below that, where a spinning sampler would hold a large
+ * share of the machine.
  */
 enum class WaitStrategy {
     /** LockSupport.parkNanos — free, but only as punctual as the scheduler is willing to be. */
     PARK,
 
-    /** Thread.sleep(1) in a loop. A short sleep might be expected to make HotSpot ask Windows
-     *  for a finer timer; it is no more punctual for it. */
+    /** Thread.sleep(1) in a loop: as punctual as the scheduler, as PARK is. */
     SLEEP,
 
-    /** Busy-spin on nanoTime — microsecond accuracy, at the price of a whole core. */
+    /** Busy-spin on nanoTime - punctual, at the price of a whole core. */
     SPIN,
 }
 

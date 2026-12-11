@@ -1,17 +1,17 @@
 package com.ticksnick
 
-/**
+/*
  * The two kinds of thing you can label, and the one difference between them.
  *
  * **Fine and coarse is a property of the instrument, not of your program.** A fine label is a slot
- * write and a counter, about 2 ns, and it gives a share of time and a call count. A coarse label
- * allocates an execution and takes two timestamps, up to 100 ns, and it gives everything the fine one
- * does *plus* the measured duration of every execution, percentiles over them, and a breakdown of
- * what ran inside. Coarse is strictly more, so the only question is whether the operation is long
- * enough to afford it — `d >= max(2 us, 10 us x share)`, and the report tells you when it is not.
+ * write and a counter, and it gives a share of time and a call count. A coarse label allocates an
+ * execution and takes two timestamps, and it gives everything the fine one does *plus* the measured
+ * duration of every execution, percentiles over them, and a breakdown of what ran inside. Coarse is
+ * strictly more, so the only question is whether the operation is long enough to afford it: the report
+ * works out the limit for the machine it ran on, and says when an op is under it.
  *
- * That is why the choice is made **once, at registration**, and never mentioned again. Everywhere
- * else there is one verb:
+ * That is why the choice is made **once, at registration**, and never mentioned again. The block takes
+ * either kind under one verb:
  *
  * ```
  * val parse   = Profiler.registerFine("parse")     // FineOp
@@ -21,9 +21,9 @@ package com.ticksnick
  * op(request) { ... }
  * ```
  *
- * **What that buys, beyond reading better.** The report says, in as many words, *"the operation
- * wants a coarse label for its per-execution statistics"*. Acting on that advice is one word in one
- * place, the registration, not every call site, and reversible if the cost turns out not to be worth it.
+ * **What that buys, beyond reading better.** When the report tells you to register an op coarse, acting
+ * on it is one word in one place, the registration, not every call site, and reversible if the cost
+ * turns out not to be worth it.
  *
  * **And it is what makes the two id spaces safe.** Both count from zero, so the first fine
  * operation and the first coarse one are both the integer `0`; as bare ints, passing one for the
@@ -35,9 +35,8 @@ package com.ticksnick
 /**
  * A registered fine operation: something short and hot, measured by sampling a slot.
  *
- * Obtained from [Profiler.registerFine] and nowhere else — the constructor is internal, so a handle
- * always names something that was registered. [id] is readable because a caller may reasonably key
- * their own array by it.
+ * Obtained from [Profiler.registerFine] and nowhere else - the constructor is internal, so a handle
+ * always names something that was registered. From Java a `FineOp` is a plain `int`.
  */
 @JvmInline
 value class FineOp internal constructor(@PublishedApi internal val id: Int) {
@@ -59,11 +58,12 @@ value class CoarseOp internal constructor(@PublishedApi internal val id: Int) {
 /**
  * A family of fine operations indexed by a small integer: `level[depth]`, `byType[type]`.
  *
- * One registration reserves [arity] consecutive ids, so the hot path is `base + i` and a bounds
- * check - no map, no string, no allocation. The index has to be a small number known up front:
- * a depth, a type, a size bucket. Not a node id. See [Profiler.registerFine].
+ * One registration reserves as many consecutive ids as the family has members, so the hot path is
+ * `base + i` and a bounds check - no map, no string, no allocation. The index has to be a small number
+ * known up front: a depth, a type, a size bucket. Not a node id. See [Profiler.registerFine].
  */
 class FineOps internal constructor(internal val base: Int, internal val arity: Int) {
+    /** The member [i], from 0; past the family's size it throws [IndexOutOfBoundsException]. */
     @JvmName("get")
     operator fun get(i: Int): FineOp {
         if (i < 0 || i >= arity) throw IndexOutOfBoundsException("index $i of a family of $arity")
@@ -75,6 +75,7 @@ class FineOps internal constructor(internal val base: Int, internal val arity: I
 
 /** A family of coarse operations indexed by a small integer. The coarse twin of [FineOps]. */
 class CoarseOps internal constructor(internal val base: Int, internal val arity: Int) {
+    /** The member [i], from 0; past the family's size it throws [IndexOutOfBoundsException]. */
     @JvmName("get")
     operator fun get(i: Int): CoarseOp {
         if (i < 0 || i >= arity) throw IndexOutOfBoundsException("index $i of a family of $arity")
@@ -116,10 +117,12 @@ class CoarseEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val
  * the kind.
  */
 class FineScope internal constructor(private val id: Int) : AutoCloseable {
+    /** Leaves the op, as `Profiler.exitFine` does. */
     override fun close() = Profiler.exit(FineOp(id))
 }
 
 /** An open coarse execution, closed by try-with-resources. The coarse twin of [FineScope]. */
 class CoarseScope internal constructor(private val id: Int) : AutoCloseable {
+    /** Closes the execution, as `Profiler.exitCoarse` does. */
     override fun close() = Profiler.exit(CoarseOp(id))
 }

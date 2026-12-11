@@ -31,8 +31,8 @@ enum class Lens {
     CONCURRENCY,
 
     /**
-     * How an operation spreads over threads, and how it waits: how many of it at once, how many threads inside,
-     * running or blocked, and how much waited on no thread.
+     * How an operation spreads over threads: how many threads were inside it, running or blocked, the most at
+     * once, and how many ever ran it.
      */
     PARALLELISM,
 

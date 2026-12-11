@@ -26,6 +26,7 @@ internal const val USAGE =
  * which is why `java -jar` alone cannot run it and the Gradle task exists.
  */
 object Cli {
+    /** Runs the command in [args]. Bad arguments, or a folder it cannot read, print why and exit with 2. */
     @JvmStatic
     fun main(args: Array<String>) {
         val code = run(args)

@@ -485,8 +485,8 @@ internal class OpSlot(
     }
 
     /**
-     * [resolve]'s scratch, one per thread: made on every call, it was 80 bytes an execution under a
-     * borrowed one, billed to the execution's `Allocated` as if the user's code had allocated it.
+     * [resolve]'s scratch, one per thread: made on every call, it would be billed to the execution's
+     * `Allocated` as if the user's code had allocated it.
      */
     private val resolveTypes = IntArray(MAX_COARSE_DEPTH)
 
@@ -660,8 +660,10 @@ internal fun OpSlot.changesAcquire(): Int = OpSlot.CHANGES.getAcquire(this) as I
 internal fun OpSlot.changesOpaque(): Int = OpSlot.CHANGES.getOpaque(this) as Int
 
 /**
- * The slot registry. A thread gets its slot from a ThreadLocal and is added to the walk list on
- * first access.
+ * TickSnick's session, and Java's single entry: registering ops ([registerFine], [registerCoarse]), [start],
+ * [tag], [stop], [expectBalanced], [release], and Java's form of every op call, each marked as a primitive or
+ * derivable. In Kotlin the primitives are in `com.ticksnick.core` and the derivable forms are top-level in
+ * `com.ticksnick`.
  */
 object Profiler {
     /**
@@ -813,11 +815,12 @@ object Profiler {
     private var gcAtStart: Long = -1
 
     /**
-     * Id for an operation name, assigned on first call and stable thereafter. Idempotent, so it is
-     * safe to call from a static initialiser, a lazy holder, or once per call site.
+     * The fine op named [name], registered on the first call and the same handle on every call after.
+     * Idempotent, so it is safe to call from a static initialiser, a lazy holder, or once per call site.
      *
-     * Do this at startup, not on the hot path — it takes a map lookup, which is many times the cost
-     * of the hook it feeds.
+     * Do this at startup, not on the hot path - it takes a map lookup, which is many times the cost
+     * of the hook it feeds. Up to 256 fine ops, families' members included; past that it throws
+     * [IllegalStateException].
      */
     @JvmStatic
     @JvmName("registerFine")
@@ -828,8 +831,8 @@ object Profiler {
      *
      * The ids are consecutive, reserved here in one step, and the rows in the report are
      * `name[0]` to `name[arity - 1]`. The index is a small number known at registration - a depth,
-     * a type, a size bucket - and not a value: the family comes out of the same [MAX_OPERATIONS]
-     * budget as everything else. Idempotent for the same name and arity; the same name with a
+     * a type, a size bucket - and not a value: the family comes out of the same 256 fine ops as
+     * everything else. Idempotent for the same name and arity; the same name with a
      * different arity is an error, since the ids were already handed out.
      */
     @JvmStatic
@@ -910,7 +913,8 @@ object Profiler {
     private val nextCoarseId = AtomicInteger(0)
 
     /**
-     * Id for a coarse operation, in an id space of its own.
+     * The coarse op named [name], in an id space of its own: registered on the first call, the same handle
+     * after. Up to 64 coarse ops, families' members included; past that it throws [IllegalStateException].
      *
      * Separate from [registerFine] rather than sharing one space, because the same name can legitimately
      * carry both labels: the fine one measures the operation's *self* time, the coarse one its
@@ -1180,7 +1184,7 @@ object Profiler {
     private val coarseScopes = Array(MAX_COARSE_TYPES) { CoarseScope(it) }
 
     /**
-     * Derivable, Java's block: `try (var s = Profiler.fine(PARSE)) { parse(line); }` is `enterFine(PARSE)`,
+     * Derivable, Java's form: `try (var s = Profiler.fine(PARSE)) { parse(line); }` is `enterFine(PARSE)`,
      * then `exitFine(PARSE)` in a `finally`. Kotlin's is `op(PARSE) { }`.
      */
     @JvmStatic
@@ -1191,7 +1195,7 @@ object Profiler {
         return scope
     }
 
-    /** The same, for a block of [times] units of the operation. See `op(op, times)`. */
+    /** Derivable, Java's form: the same, for a block of [times] units of the op. Kotlin's is `op(op, times) { }`. */
     @JvmStatic
     @JvmName("fine")
     fun fine(op: FineOp, times: Int): FineScope {
@@ -1201,7 +1205,7 @@ object Profiler {
     }
 
     /**
-     * Derivable, Java's block: `try (var c = Profiler.coarse(QUERY)) { query(); }` is `enterCoarse(QUERY)`, then
+     * Derivable, Java's form: `try (var c = Profiler.coarse(QUERY)) { query(); }` is `enterCoarse(QUERY)`, then
      * `exitCoarse(QUERY)` in a `finally`. Kotlin's is `op(QUERY) { }`.
      */
     @JvmStatic
@@ -1384,13 +1388,13 @@ object Profiler {
     internal fun depth(): Int = local.get().depth
 
     /**
-     * Asserts that this thread has closed every label it opened, and reports whether it had.
+     * Checks that this thread has closed every op it opened with `enter` in the strand on it now, and returns
+     * whether it had. An `op { }` block around the call is open by design and is not a leak.
      *
-     * Call it wherever the caller knows the thread should be
-     * quiescent — between requests, between iterations, at the end of a task — and a leak surfaces
-     * there instead of quietly contaminating everything that follows.
-     *
-     * Resets what was left open, so one leak is one report rather than every subsequent check failing too.
+     * Call it wherever the thread should be quiescent - between requests, between iterations, at the end of
+     * a task - and a leak surfaces there instead of quietly contaminating everything that follows. A leak
+     * fails the run, and is never thrown; it is closed here, so one leak is one failure rather than every
+     * later check failing too. With no session running it only returns false.
      */
     @JvmStatic
     fun expectBalanced(): Boolean {
@@ -1537,22 +1541,14 @@ object Profiler {
     }
 
     /**
-     * Drops the calling thread's slot. A thread that has finished must not stay in the walk list:
-     * its slot reads empty forever, inflating the sampler's denominator and — worse for occupancy
-     * work — counting a dead thread as an idle one. A registry that only ever grows is also a
-     * plain leak in anything long-lived with a thread pool that recycles.
-     *
-     * Its call counts are folded into the retired totals, or a pool that recycles threads would
-     * silently lose everything the retired ones did — but *after* the slot leaves the walk list,
-     * not before. [callsOf] sums the retired totals and the live slots, so a reader landing between
-     * the two lines sees this thread's calls in both halves and counts them twice. That inflates
-     * calls, deflates the implied duration and the bound built on it, and can push a perfectly good
-     * label under the floor and print an accusation.
-     *
-     * Both orders race; only this one races in a safe direction. Losing the counts for the length
-     * of one read makes an operation look *longer* than it is, which cannot manufacture an
-     * accusation, and the window is two instructions wide either way.
+     * Takes the calling thread out of the sampler's walk, keeping what it counted. Call it as a thread ends;
+     * it is optional: a running session reclaims a thread that has ended within about a second.
      */
+    // Its call counts are folded into the retired totals *after* the slot leaves the walk list, not
+    // before: [callsOf] sums the retired totals and the live slots, so a reader landing between the two
+    // would count this thread's calls twice, inflating calls and deflating the implied duration, which
+    // can push a good label under its floor. The other order loses the counts for one read, which only
+    // makes an op look longer, and cannot manufacture an accusation.
     @JvmStatic
     fun release() {
         val s = local.get()
@@ -1646,14 +1642,24 @@ object Profiler {
         }
 
     /**
-     * Starts sampling. One sampler at a time.
+     * Starts a session. One at a time: a second throws [IllegalStateException], and a [tickMillis] not above
+     * 0 or a [jitter] outside 0 to under 1 throws [IllegalArgumentException].
      *
-     * A label left open or closed out of order stops the session, and so does work billed to closed
-     * coarse executions: each bills samples to the wrong operation, and a run whose figures are false
-     * fails rather than reports. There is no switch to profile anyway.
+     * A label left open or closed out of order fails the run, and so does work billed to closed coarse
+     * executions: each bills samples to the wrong op, and a run whose figures are false fails rather than
+     * reports. Sampling stops there; call [stop] still, which returns the failed run: its report says why
+     * and shows no figures, and a profile leaves it out. There is no switch to profile anyway.
      *
-     * [wait] is [WaitStrategy.SPIN] from [SPIN_MIN_PROCESSORS] processors and [WaitStrategy.PARK]
-     * below, unless given.
+     * [tickMillis] is the time between ticks, a tick being one wake-up of the sampler: 1 ms by default.
+     *
+     * [wait] is how the sampler waits between ticks: [WaitStrategy.SPIN] from 4 processors and
+     * [WaitStrategy.PARK] below, unless given.
+     *
+     * [jitter] varies each tick at random by up to this share of it, so sampling does not fall in step with
+     * a loop in the program: 0.25 by default.
+     *
+     * [sampleState] records with each sample whether its thread was running or blocked, for the report's
+     * `Running` and `Blocked`: on by default.
      *
      * [allocations] counts the bytes allocated under each coarse path, for the report's `Allocated`
      * column. Off by default: it adds two reads to every coarse execution. Where the JVM cannot
@@ -1707,7 +1713,8 @@ object Profiler {
 
     /**
      * Adds a tag to this session: for Java, where [start]'s `tags` comes after every other argument,
-     * and for a value known only once the session is running. The same name again replaces it.
+     * and for a value known only once the session is running. The same name again replaces it. With no
+     * session running it throws [IllegalStateException].
      */
     @JvmStatic
     fun tag(name: String, value: Any) {
@@ -1715,7 +1722,10 @@ object Profiler {
         synchronized(sessionTags) { sessionTags[name] = value.toString() }
     }
 
-    /** Stops sampling and returns what was collected. */
+    /**
+     * Stops the session and returns its run, to save with [Run.save]. With no session running it throws
+     * [IllegalStateException].
+     */
     @JvmStatic
     fun stop(): Run {
         Logo.once()

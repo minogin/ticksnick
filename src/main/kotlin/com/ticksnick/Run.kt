@@ -946,10 +946,8 @@ internal class CoarseStat internal constructor(
 }
 
 /**
- * One measurement of a [Profile]: what one sampling session left behind.
- *
- * Shares are over all samples, so a share is of active time; samples that caught a thread outside
- * any operation are the `(no operation)` row. See [OperationRow.shareOf].
+ * What one session left, returned by `Profiler.stop()`. Save it with [save] into a profile's folder, and read
+ * the folder with [Profile.load].
  */
 class Run internal constructor(
     internal val operations: List<OperationStat>,
@@ -1790,10 +1788,10 @@ class Run internal constructor(
     internal fun render(warnings: Warnings = table.warnings()): String = table.report(warnings)
 
     /**
-     * Writes this run as a new file in [folder], named by the time it is saved -
-     * `<folder>/<time>.tsr`, see [RunStore.saveNew] - and returns the file. A folder holds the runs
-     * of one profile, and is what [Profile.load] reads: the only way to look at a run is to save
-     * it and load its folder.
+     * Writes this run as a new file in [folder], named by the time it is saved - `<folder>/<time>.tsr` - and
+     * returns the file. Creates [folder] if needed, and never overwrites: a name taken gets `-2`. A folder
+     * holds the runs of one profile, and is what [Profile.load] reads: the only way to look at a run is to
+     * save it and load its folder.
      */
     fun save(folder: java.nio.file.Path): java.nio.file.Path =
         RunStore.saveNew(this, folder).also { Logo.once() }

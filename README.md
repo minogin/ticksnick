@@ -253,9 +253,16 @@ runs, and on disk it is a folder of them.
 
 **A report is brief by default**: its tables show the basis - each op's time, its share, how many
 times it ran and the price of one; a certain figure is written without its interval, and a diff is one
-line a row; each table names what it leaves out. The rest are lenses - Parallelism, Memory,
-Latency - opened one by one: `render(lenses = setOf(Lens.LATENCY))`, the same on `diff`, the CLI's
-`--lens latency`. `render(view = View.FULL)` and `diff(before, after, view = View.FULL)` show every lens
+line a row; each table names what it leaves out. The rest are lenses, each a kind of problem, opened one
+by one:
+
+- **Concurrency** - how many executions ran at once, and how much of an op's time something under it ran
+  or everything only waited: for a reply, a free thread or a lock. For work that waits.
+- **Parallelism** - how many threads were inside an op, running or blocked. For work spread over threads.
+- **Memory** - what an op allocated, and the collector's pauses charged to it.
+- **Latency** - the percentiles, the slowest execution, and the keys of the slowest.
+
+`render(lenses = setOf(Lens.LATENCY))` opens one, the same on `diff`, the CLI's `--lens latency`. `render(view = View.FULL)` and `diff(before, after, view = View.FULL)` show every lens
 with every interval; the CLI takes `--view full`. [docs/output.md](docs/output.md), "Two views".
 
 **A report shows every op you labelled.** For fewer rows, give it a filter: `render(filter =

@@ -116,7 +116,7 @@ internal fun OpSlot.mount(c: Strand, byMount: Boolean = false): Boolean {
 }
 
 /**
- * Marks [c] on this thread for a `mount()`. Refused when it is on another thread by `using`, or by a
+ * Marks [c] on this thread for a `mount()`. Refused when it is on another thread by `proceed`, or by a
  * `mount()` not on top there: two lines of work in one context. On top there by `mount()`, it is a
  * coroutine resumed here before that thread has let it go, which runs none of its work by now: taken.
  * That thread still shows what the coroutine left open as it suspended, which must hold no fine op: its

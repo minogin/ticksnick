@@ -12,7 +12,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   and a test holds it to that spelling. The README lists both.
 - **A key from an `exit`:** `s.exit(op, key)`, a bare `exit(op, key)` and Java's `Profiler.exitCoarse(op, key)`
   keep the key of a slow execution, as `op(op, key = { }) { }` does, so a request closed in a callback, and any
-  op in Java, can be named among the slowest. In Kotlin a bare `enter(op)` and `exit(op)` are top-level, as `op` is; Java
+  op in Java, can be named among the slowest. A null key keeps none, in `op(op, key = { }) { }` too, which kept it as
+  `null`. In Kotlin a bare `enter(op)` and `exit(op)` are top-level, as `op` is; Java
   keeps one class, `Profiler`, with `currentStrand()` added. A thread's own strand marked from another thread
   fails the run. Breaking: `Strand` is imported from `com.ticksnick.core`, and `s.proceed { }` and `s.op { }`
   are extensions, imported from `com.ticksnick`.
@@ -27,6 +28,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **An execution left open in a strand waiting on no thread is reported at `stop()`,** as one a thread holds is:
   "`query`: 1 execution was still open at `stop()` and is left out of its figures". A missed `exit` on a strand
   made by hand was reported nowhere. The warning's remedy adds "and `exit` every op you `enter`".
+- **The README names every lens** and what each is for, Concurrency among them; output.md says "strand" where
+  it said "context".
 - **The line under the wall table on a fork names its origin,** the op it sits under, not its "parent op": a
   parent op is the one an op is nested in. **The line on `% root` is left out where the block "Under multiple
   parents" shows no `% root`,** as when every op there sits under a fork.
@@ -56,9 +59,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   `Threads` and `Allocated` of the op above still include it, since it worked for that op. A
   `query` sent before a batch's own 500 ms of work read 61% of a batch that never waited for it, and workers
   read 100% of a caller parked on their join whatever the caller did meanwhile. Only a child op nested in the
-  op, on its own context, is a share of it. An op both nested in a row and forked from it has two rows there,
+  op, in its own strand, is a share of it. An op both nested in a row and forked from it has two rows there,
   and a warning says so.
-- **An op's own time is all of its own context's time outside its child ops,** waiting included: a caller
+- **An op's own time is all of its own strand's time outside its child ops,** waiting included: a caller
   parked on a join, or waiting on no thread while its forks run, reads that time as its own `- unlabelled` or
   `- off thread`. Before, it was left to the forks. Work in a fork outside any op of its own is no longer the
   op's own time.
@@ -89,7 +92,7 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
   type it gives: a profiler makes profiles. The `TickSnick` object is removed.
 - **The chain form `x.op(L) { }` is removed.** As an extension on every type it showed up on every object, and on
-  a context it read as "this op in this context" while it opened the op on the current thread, the context
+  a strand it read as "this op in this strand" while it opened the op on the current thread, the strand
   ignored. In a chain, Kotlin's `let` places a label: `list.let { xs -> op(FILTER) { xs.filter { it.valid } } }`.
 
 - **A fine op stays on one thread.** One open when another strand comes onto its thread, by `proceed`, fails
@@ -99,7 +102,7 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   thread by a coroutine TickSnick does not follow is named, with how many times, since it is not under the
   label that started the coroutine.
 - **A failure names a virtual thread without a name by its id,** `virtual thread #57`.
-- **An execution waiting on no thread counts in `In flight`, and so in `Wall`.** A context taken off its thread
+- **An execution waiting on no thread counts in `In flight`, and so in `Wall`.** A strand taken off its thread
   with a label open in it - a request waiting for its reply in non-blocking code, a coroutine suspended - is in
   flight, and the sampler counts it. Before, only executions a thread was inside counted, so a row of requests
   that mostly wait read a `Wall` many times the run.

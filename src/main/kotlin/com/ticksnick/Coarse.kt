@@ -47,7 +47,7 @@ private const val FIRST_EXACT = 4
  * **Never recycled.** A pool would break that freeze and, worse, would let the sampler credit a
  * sample to an execution that had since become a different one. Silent misattribution is the
  * failure mode this whole design guards against first, and an allocation here costs a
- * fraction of the ~40 ns the tier already spends.
+ * fraction of what the coarse tier already spends.
  *
  * [Profiler.currentExecution] gives the one a thread is inside: the parent of a strand made for work
  * that starts there, `strand(parent)`.
@@ -818,16 +818,16 @@ internal fun OpSlot.exitEntered(type: Int) {
 internal fun OpSlot.exitEntered(type: Int, key: Any?) {
     val e = executionOpaque()
     if (e != null && e.type == type && e.byEnter && e.context === context) closeCoarse(e) { node, nanos ->
-        if (key != null && node != null && nanos > node.slowFloor) node.recordSlow(nanos, keyOf { key })
+        if (key != null && node != null && nanos > node.slowFloor) keyOf { key }?.let { node.recordSlow(nanos, it) }
     }
     else Profiler.exitClosedWrong(this, type)
 }
 
-/** A key that throws is named rather than allowed to replace whatever the body threw. */
+/** A key as kept: null keeps none, and a key that throws is named rather than allowed to replace whatever the body threw. */
 @PublishedApi
-internal inline fun keyOf(key: () -> Any?): String =
+internal inline fun keyOf(key: () -> Any?): String? =
     try {
-        key().toString()
+        key()?.toString()
     } catch (e: Exception) {
         "(the key threw ${e.javaClass.simpleName})"
     }

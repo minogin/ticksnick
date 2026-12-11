@@ -22,7 +22,7 @@ fun strand(): Strand = com.ticksnick.core.strand(currentExecution())
 /**
  * Defined as `currentStrand().enter(op)`: an execution of the coarse op [op] opened in the strand on this
  * thread, until a matching [exit]. For a boundary of two callbacks rather than a block, which is most of
- * what third-party code offers.
+ * what third-party code offers. From Java an `int` that is not a coarse op throws [IllegalArgumentException].
  *
  * **There is no `finally` here**, so a body that throws leaves the execution open, and everything the
  * thread does afterwards is billed to it. See `Profiler.expectBalanced()`. Java: `Profiler.enterCoarse(op)`.
@@ -36,14 +36,15 @@ fun enter(op: CoarseOp) {
 
 /**
  * Defined as `currentStrand().exit(op)`: closes the innermost execution of the strand on this thread, the
- * one [enter] opened, and records its time. Checked against [op]; anything else fails the run, and is
- * never thrown. Java: `Profiler.exitCoarse(op)`.
+ * one [enter] opened, and records its time. Checked against [op], as `Strand.exit` is: with nothing open it
+ * is ignored and counted, and the run fails at `stop()` if [op] is still open somewhere then; any other
+ * mismatch fails the run at once. A failure is never thrown. Java: `Profiler.exitCoarse(op)`.
  */
 fun exit(op: CoarseOp) = Profiler.slot().exitEntered(op.id)
 
 /**
- * Defined as `currentStrand().exit(op, key)`: the same, and keeps [key] when the execution is among the
- * slowest of its op so far. Java: `Profiler.exitCoarse(op, key)`.
+ * Defined as `currentStrand().exit(op, key)`: the same, and keeps [key] when it is not null and the execution
+ * is among the 5 slowest on its row so far. Java: `Profiler.exitCoarse(op, key)`.
  */
 fun exit(op: CoarseOp, key: Any?) = Profiler.slot().exitEntered(op.id, key)
 
@@ -57,9 +58,9 @@ fun exit(op: CoarseOp, key: Any?) = Profiler.slot().exitEntered(op.id, key)
  * The form to reach for: its `finally` is written by the compiler and cannot leak. Written shorter here:
  * the execution it opened is held in a local and closed as itself.
  *
- * **What it costs is not the fine tier's ~2 ns.** An allocation, two `nanoTime` calls and a handful of
- * writes come to tens of nanoseconds, which is why the tier boundary exists at all: an op under about a
- * microsecond cannot afford this and belongs in the fine tier. Java: `try (var c = Profiler.coarse(op))`.
+ * **It costs more than a fine op.** An allocation, two `nanoTime` calls and a handful of writes, which is why
+ * the tier boundary exists at all: an op too short to afford them belongs in the fine tier, and the report
+ * says which ops are. Java: `try (var c = Profiler.coarse(op))`.
  */
 inline fun <T> op(op: CoarseOp, body: () -> T): T {
     val slot = Profiler.slot()
@@ -78,14 +79,14 @@ inline fun <T> op(op: CoarseOp, body: () -> T): T {
  * s.enter(op)
  * try { body() } finally { s.exit(op, key()) }
  * ```
- * `op(op) { }` that keeps the [SLOWEST_KEPT] slowest executions under their keys, so the report can say which
- * ones they were: `op(resolveRoot, key = { root }) { ... }`. Written shorter here, and [key] called only for an
- * execution among the slowest so far, so a key that is a plain value records the same.
+ * `op(op) { }` that keeps the 5 slowest executions on its row under their keys, so the report can say which
+ * ones they were: `op(resolveRoot, key = { root }) { ... }`. A null key keeps none, and a key that throws is
+ * kept as `(the key threw X)`.
  *
- * [key] is called only for an execution that makes the slowest so far, and after the end timestamp,
- * so it is never part of the span it names. An execution that is not slow pays one compare more
- * than the plain form. The few that are - about `SLOWEST_KEPT x ln(executions / SLOWEST_KEPT)` in a
- * run in random order - pay for the key's `toString` and five longs scanned.
+ * Written shorter here: [key] is called only for an execution among the slowest so far, and after the end
+ * timestamp, so it is never part of the span it names; a key that is a plain value records the same. An
+ * execution that is not slow pays one compare more than the plain form. The few that are - about
+ * `5 x ln(executions / 5)` in a run in random order - pay for the key's `toString` and five longs scanned.
  *
  * The time is the execution's wall time, pauses included, so a key can be slowest only because a
  * collection landed in it.
@@ -98,7 +99,7 @@ inline fun <T> op(op: CoarseOp, key: () -> Any?, body: () -> T): T {
     } finally {
         // As the plain form, and the one compare.
         slot.closeOp(ctx) { node, nanos ->
-            if (node != null && nanos > node.slowFloor) node.recordSlow(nanos, keyOf(key))
+            if (node != null && nanos > node.slowFloor) keyOf(key)?.let { node.recordSlow(nanos, it) }
         }
     }
 }
@@ -132,9 +133,9 @@ inline fun <T> op(op: FineOp, body: () -> T): T {
  * Defined as `enter(op, times); try { body() } finally { exit(op) }`: the block performs [times] units of
  * the op rather than one.
  *
- * Below about 50 nanoseconds an op should not carry a label of its own: the hook is a visible fraction of
- * it, the sampler reads it low, and C2 can move work across the boundaries of adjacent short labels without
- * leaving a trace. The remedy is to label the loop instead - and then the report speaks in loop-executions,
+ * An op too short for a label of its own - the report says which are - is read wrong: the hook is a visible
+ * fraction of it, the sampler reads it low, and C2 can move work across the boundaries of adjacent short
+ * labels without leaving a trace. The remedy is to label the loop instead - and then the report speaks in loop-executions,
  * which is not the unit anybody thinks in. This says how many units the block contains, so the counts and
  * the implied duration per call come back in the caller's terms.
  *
@@ -160,7 +161,7 @@ inline fun <T> op(op: FineOp, times: Int, body: () -> T): T {
  * ```
  * The ops [body] opens go to this strand. For a callback that works for the strand and calls code with
  * ops inside it, `s.proceed { toJson(rows) }`. The block runs on one thread: no suspend call inside it.
- * Written shorter here: no scope object.
+ * It fails the run as `proceed()` does. Written shorter here: no scope object.
  */
 @JvmSynthetic
 inline fun <T> Strand.proceed(body: () -> T): T {
@@ -179,6 +180,7 @@ inline fun <T> Strand.proceed(body: () -> T): T {
  * enter(op)
  * try { proceed { body() } } finally { exit(op) }
  * ```
+ * with this strand's `enter`, `exit` and `proceed { }`.
  * [body] runs in this strand, inside an execution of [op], on this thread. Written shorter here: the
  * strand is put on the thread once, and the op opened and closed on it as `op(op) { }` does.
  */
@@ -187,7 +189,7 @@ inline fun <T> Strand.op(op: CoarseOp, body: () -> T): T = proceed { com.ticksni
 
 /**
  * Defined as `proceed { op(op) { body() } }`: [body] runs in this strand, inside the fine op [op], on this
- * thread. A fine op has no strand of its own, so there is no shorter spelling to define it by.
+ * thread.
  */
 @JvmSynthetic
 inline fun <T> Strand.op(op: FineOp, body: () -> T): T = proceed { com.ticksnick.op(op, body) }

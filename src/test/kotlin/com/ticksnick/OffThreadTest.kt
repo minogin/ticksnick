@@ -33,27 +33,25 @@ class OffThreadTest {
     private val statement = Profiler.registerCoarse(STATEMENT)
 
     /** A request waiting on no thread, and its statements, each open in a context of its own under it. */
-    private class Waiting(val request: Context, val statements: List<Context>)
+    private class Waiting(val request: Strand, val statements: List<Strand>)
 
     /** Opens a request and [statements] statements under it on this thread, and sets them all down off it. */
     private fun open(statements: Int): Waiting {
-        val r = Profiler.newContext(null)
-        val parent = using(r) {
+        val r = strand(null)
+        val parent = r.proceed {
             Profiler.enter(request)
             Profiler.currentExecution()
         }
-        val ss = (1..statements).map { Profiler.newContext(parent).also { c -> using(c) { Profiler.enter(statement) } } }
+        val ss = (1..statements).map { strand(parent).also { c -> c.proceed { Profiler.enter(statement) } } }
         return Waiting(r, ss)
     }
 
     /** Answers [w]: its statements still open, then the request. */
-    private fun close(w: Waiting, statements: List<Context> = w.statements) {
+    private fun close(w: Waiting, statements: List<Strand> = w.statements) {
         statements.forEach { c ->
-            using(c) { Profiler.exit(statement) }
-            c.end()
+            c.proceed { Profiler.exit(statement) }
         }
-        using(w.request) { Profiler.exit(request) }
-        w.request.end()
+        w.request.proceed { Profiler.exit(request) }
     }
 
     private fun nodeOf(p: Run, name: String): CoarseNode = p.coarseTree.flatMap { it.flatten() }.first { it.name == name }
@@ -110,7 +108,7 @@ class OffThreadTest {
         Profiler.start()
         val ws = (1..8).map { open(1) }
         Thread.sleep(100)
-        ws.map { w -> thread { using(w.request) { Thread.sleep(100) } } }.forEach { it.join() }
+        ws.map { w -> thread { w.request.proceed { Thread.sleep(100) } } }.forEach { it.join() }
         Thread.sleep(100)
         ws.forEach { close(it) }
         val p = Profiler.stop()
@@ -130,11 +128,10 @@ class OffThreadTest {
         Thread.sleep(200)
         ws.map { w ->
             thread {
-                using(w.statements[0]) {
+                w.statements[0].proceed {
                     Profiler.exit(statement)
                     Thread.sleep(200)
                 }
-                w.statements[0].end()
             }
         }.forEach { it.join() }
         ws.forEach { close(it, it.statements.drop(1)) }
@@ -157,13 +154,12 @@ class OffThreadTest {
         val go = java.util.concurrent.CountDownLatch(1)
         val ts = ws.map { w ->
             thread {
-                using(w.statements[0]) {
+                w.statements[0].proceed {
                     on.countDown()
                     go.await()
                     Profiler.exit(statement)
                     Thread.sleep(200)
                 }
-                w.statements[0].end()
             }
         }
         on.await()
@@ -205,7 +201,7 @@ class OffThreadTest {
     fun `requests set down by a thread that ended count in the next session`() {
         val ws = (1..8).map { open(1) }
         // Taken onto another thread and set down there: listed on its list, which goes when it ends.
-        thread { ws.forEach { w -> (w.statements + w.request).forEach { using(it) { } } } }.join()
+        thread { ws.forEach { w -> (w.statements + w.request).forEach { it.proceed { } } } }.join()
         Profiler.reclaimDeadSlots()
         Profiler.start()
         Thread.sleep(300)
@@ -237,8 +233,7 @@ class OffThreadTest {
                     phaser.arriveAndAwaitAdvance()
                     val ws = box.get()
                     for (j in k until ws.size step takers) {
-                        using(ws[j].request) { Profiler.exit(request) }
-                        ws[j].request.end()
+                        ws[j].request.proceed { Profiler.exit(request) }
                     }
                     phaser.arriveAndAwaitAdvance()
                 }
@@ -289,7 +284,7 @@ class OffThreadTest {
         Thread.sleep(50)
         ws.map { w ->
             val parent = w.request.innermost
-            thread { within(parent) { Profiler.enter(statement); Thread.sleep(200); Profiler.exit(statement) } }
+            thread { strand(parent).proceed { Profiler.enter(statement); Thread.sleep(200); Profiler.exit(statement) } }
         }.forEach { it.join() }
         ws.forEach { close(it) }
         val p = Profiler.stop()
@@ -305,13 +300,12 @@ class OffThreadTest {
         val ws = (1..4).map { open(0) }
         (1..4).map {
             thread {
-                val r = Profiler.newContext(null)
-                using(r) {
+                val r = strand(null)
+                r.proceed {
                     Profiler.enter(request)
                     Thread.sleep(300)
                     Profiler.exit(request)
                 }
-                r.end()
             }
         }.forEach { it.join() }
         ws.forEach { close(it) }
@@ -423,7 +417,7 @@ class OffThreadTest {
     @Test
     fun `a log keeps every unread line in its place as it grows`() {
         val s = OpSlot(0)
-        val cs = (0 until 3 * LOG_ROOM).map { Profiler.newContext(null) }
+        val cs = (0 until 3 * LOG_ROOM).map { strand(null) }
         Profiler.logging = true
         try {
             cs.take(LOG_ROOM + 10).forEach { s.note(it) }

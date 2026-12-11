@@ -131,7 +131,7 @@ class TreeTest {
         Profiler.enter(outer)
         val ctx = assertNotNull(Profiler.currentExecution())
         val worker = onThread("tree-worker") {
-            within(ctx) { op(inner) { spinFor(20_000_000) } }
+            strand(ctx).proceed { op(inner) { spinFor(20_000_000) } }
         }
         worker.start()
         worker.join()

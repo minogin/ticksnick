@@ -371,8 +371,11 @@ internal fun coarseFloorRaised(fineLabels: Int, allocations: Boolean, bodyNanos:
 internal fun coarseFloorNanos(share: Double, flatFloorNanos: Double, executionNanos: Double): Double =
     maxOf(flatFloorNanos, executionNanos / COARSE_MAX_RUN_SHARE * share)
 
-/** Where a failure says coroutines are the cause: TickSnick does not carry a label across a coroutine's switch. */
-internal const val NO_COROUTINES = "TickSnick does not follow coroutines yet"
+/**
+ * Where a failure says a coroutine is the cause, the remedy: a block runs on one thread, and a suspension
+ * inside it can move the coroutine to another thread, or run another coroutine on this one.
+ */
+internal const val SUSPEND_REMEDY = "keep suspend calls out of `op { }` and `proceed { }`, and `enter` and `exit` the op on a strand around them"
 
 // A label closed wrong (`closed-wrong`): it was not the last one open in its own context, so time
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names
@@ -386,17 +389,17 @@ internal fun missedExitMessage(closed: String, inner: String): String =
 /** An `op` block closed while an `op` block opened after it was still open: only a coroutine's suspension does that. */
 internal fun suspendedMessage(closed: String, inner: String): String =
     "${code(closed)} closed while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +
-            "a coroutine suspended inside one of them; $NO_COROUTINES"
+            "a coroutine suspended inside one of them; $SUSPEND_REMEDY"
 
 /** An `op` block that began in one thread and ended in another: only a coroutine's switch does that. */
 internal fun movedMessage(closed: String, opened: String, closedIn: String): String =
     "${code(closed)} opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
-            "a coroutine suspended inside it; $NO_COROUTINES"
+            "a coroutine suspended inside it; $SUSPEND_REMEDY"
 
-/** An `op` block that ended under a context a `mount()` inside it left on the thread. */
+/** An `op` block that ended under a strand a `proceed()` inside it left on the thread. */
 internal fun mountLeftMessage(closed: String, opened: String, closedIn: String): String =
     "${code(closed)} opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
-            "a `mount()` inside it was not closed; close it in a `finally`"
+            "a `proceed()` inside it was not closed; open it with try-with-resources"
 
 /** An `exit` that closes past a label an `op` block opened, or closes one an `op` block opened. */
 internal fun crossedMessage(closed: String, inner: String): String =
@@ -408,20 +411,20 @@ internal fun crossedMessage(closed: String, inner: String): String =
                 "the `exit` is inside the `op` block of ${code(inner)}, or a coroutine suspended in between; close the innermost first"
     }
 
-/** An `exit` of a label not open in this thread's context, while another was. */
+/** An `exit` of a label not open in this thread's strand, while another was. */
 internal fun notOpenMessage(closed: String, closedIn: String, open: String): String =
     "${code(closed)} closed in $closedIn, where it was not open and ${code(open)} was, so time went to the wrong label${sym.dash}" +
-            "it was entered in another thread or coroutine; across threads, carry it with `using`"
+            "it was entered in another thread or coroutine; across threads, `enter` and `exit` it on a strand"
 
-/** An `exit` of an execution the context only borrowed: a task closing the op it works within. */
+/** An `exit` of the execution a strand was made under: the strand closing the op that started it. */
 internal fun borrowedMessage(closed: String, opened: String, closedIn: String): String =
     "${code(closed)} was opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
-            "it is only borrowed there; close it where it was opened"
+            "a strand cannot close the op it was made under; close it where it was opened"
 
 /**
- * The failure of a label left open where its context ended (`left-open`): at the end of `within`, at a
- * context's `end()`, at `expectBalanced()`; and a fine label at the end of `using`, which it must not
- * cross. Names it, because its share is the one now wrong and the reader has no other way to know which.
+ * The failure of a label left open where it must be closed (`left-open`): at `expectBalanced()`, and a fine
+ * label at the end of `proceed`, which it must not cross. Names it, because its share is the one now wrong
+ * and the reader has no other way to know which.
  */
 internal fun leftOpenMessage(label: String, place: String): String =
     "${code(label)} was still open at $place, so the time after its missed `exit` went to ${code(label)}${sym.dash}" +
@@ -436,36 +439,38 @@ internal fun fineSuspendedMessage(label: String, context: String): String =
             "a fine op cannot span a suspension; close it first, or make ${code(label)} coarse"
 
 /**
- * The failure of a fine op open when another context came onto its thread (`fine-switch`): `using`,
- * `mount()`, a coroutine resumed or started there. That context's time would have gone to it.
+ * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `proceed`, a
+ * coroutine resumed or started there. That strand's time would have gone to it.
  */
 internal fun fineCameOnMessage(label: String, context: String): String =
     "${code(label)} was still open when $context came onto its thread, so time went to the wrong label${sym.dash}" +
-            "a fine op cannot have another context run inside it; close it first, or make ${code(label)} coarse"
+            "a fine op cannot have another strand run inside it; close it first, or make ${code(label)} coarse"
 
 /**
  * The failure of an op exited where it was not open, and still open somewhere when the session stopped
  * (`exited-elsewhere`): entered in one thread and exited in another, so the first one's later work went to it.
+ * A [fine] op stays on one thread, so its remedy is to make it coarse first.
  */
-internal fun strayExitMessage(label: String, exits: Long, openIn: String): String =
+internal fun strayExitMessage(label: String, exits: Long, openIn: String, fine: Boolean): String =
     "${code(label)} was exited ${Run.plural(exits, "time")} in a thread or coroutine where it was not open, " +
             "and is still open in $openIn${sym.dash}it was entered in one thread or coroutine and exited in another; " +
-            "carry it across with `using`"
+            if (fine) "a fine op stays on one thread, so make ${code(label)} coarse and `enter` and `exit` it on a strand"
+            else "across threads, `enter` and `exit` it on a strand"
 
-/** The failure of a context put on a thread while on another (`in-use`): one line of work on two threads at once. */
+/** The failure of a strand put on a thread while on another (`in-use`): one line of work on two threads at once. */
 internal fun inUseMessage(context: String, thread: String, onThread: String): String =
     "$context was put on $thread while still on $onThread, so time went to the wrong label${sym.dash}" +
-            "a context is one line of work, on one thread at a time; for work in parallel, start each part with `within`"
+            "a strand is one line of work, on one thread at a time; for work in parallel, make a strand for each part"
 
-/** A `within` or `using` block that began in one thread and ended in another. */
-internal fun blockMovedMessage(block: String, began: String, ended: String): String =
-    "$block began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +
-            "a coroutine suspended inside it; $NO_COROUTINES"
+/** A `proceed` block that began in one thread and ended in another. */
+internal fun blockMovedMessage(began: String, ended: String): String =
+    "`proceed` began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +
+            "a coroutine suspended inside it; $SUSPEND_REMEDY"
 
-/** A `within` or `using` block that ended with a context a `mount()` inside it left on the thread. */
-internal fun blockMountLeftMessage(block: String, stillOn: String): String =
-    "$block ended while $stillOn was still on its thread, so time went to the wrong label${sym.dash}" +
-            "a `mount()` inside it was not closed; close it in a `finally`"
+/** A `proceed` block that ended with a strand a `proceed()` inside it left on the thread. */
+internal fun blockMountLeftMessage(stillOn: String): String =
+    "`proceed` ended while $stillOn was still on its thread, so time went to the wrong label${sym.dash}" +
+            "a `proceed()` inside it was not closed; open it with try-with-resources"
 
 /**
  * The failure of the sampler itself (`sampler-error`): it stopped on [e], so the rest of the session

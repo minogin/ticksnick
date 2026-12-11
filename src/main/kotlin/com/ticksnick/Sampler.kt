@@ -407,7 +407,7 @@ internal class Sampler(
      * it is a miss; one that has changed since may have its line still to come, so it is put right and not
      * counted. [seen] holds what the net found open in each.
      */
-    private val suspects = ArrayList<Context>()
+    private val suspects = ArrayList<Strand>()
     private val seen = ArrayList<Execution?>()
 
     /**
@@ -428,10 +428,10 @@ internal class Sampler(
                 val s = listAt(i, ceiling) ?: continue
                 val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
                 if (n == 0) continue
-                val a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                val a = OpSlot.PARKED.getAcquire(s) as Array<Strand?>
                 for (k in 0 until min(n, a.size)) {
                     val c = a[k] ?: continue
-                    if (Context.PARKED_ON.getOpaque(c) === s) reconcile(c)
+                    if (Strand.PARKED_ON.getOpaque(c) === s) reconcile(c)
                 }
             }
             offFirstNanos = System.nanoTime() - t0
@@ -462,7 +462,7 @@ internal class Sampler(
         var r = s.logRead
         if (r >= w) return
         // Read after the count: a log the thread has outgrown since holds every line below it too.
-        val a = OpSlot.LOG.getAcquire(s) as Array<Context?>
+        val a = OpSlot.LOG.getAcquire(s) as Array<Strand?>
         val m = (a.size - 1).toLong()
         offLines += w - r
         while (r < w) {
@@ -492,10 +492,10 @@ internal class Sampler(
             }
             val s = listAt(netSlot, ceiling)
             var n = 0
-            var a: Array<Context?>? = null
+            var a: Array<Strand?>? = null
             if (s != null) {
                 n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
-                a = OpSlot.PARKED.getAcquire(s) as Array<Context?>
+                a = OpSlot.PARKED.getAcquire(s) as Array<Strand?>
                 n = min(n, a.size)
             }
             if (s == null || a == null || netEntry >= n) {
@@ -508,7 +508,7 @@ internal class Sampler(
             while (netEntry < end) {
                 val c = a[netEntry++]
                 budget--
-                if (c == null || Context.PARKED_ON.getOpaque(c) !== s) continue
+                if (c == null || Strand.PARKED_ON.getOpaque(c) !== s) continue
                 netReads++
                 val now = waitingIn(c)
                 if (now !== counted(c)) {
@@ -524,7 +524,7 @@ internal class Sampler(
      * is on a thread or done, in place of what they count for it. Reads the context itself, so a line read
      * twice, late, or after a later one does no harm. True if the tables were wrong.
      */
-    private fun reconcile(c: Context): Boolean {
+    private fun reconcile(c: Strand): Boolean {
         val now = waitingIn(c)
         val old = counted(c)
         if (now === old) return false
@@ -540,14 +540,14 @@ internal class Sampler(
     }
 
     /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
-    private fun waitingIn(c: Context): Execution? {
-        if (Context.ON.getOpaque(c) != null) return null
-        val x = Context.INNERMOST.getOpaque(c) as Execution? ?: return null
+    private fun waitingIn(c: Strand): Execution? {
+        if (Strand.ON.getOpaque(c) != null) return null
+        val x = Strand.INNERMOST.getOpaque(c) as Execution? ?: return null
         return if (x !== c.bottom && !x.isClosed()) x else null
     }
 
     /** The innermost execution the tables count open in [c], null for none. */
-    private fun counted(c: Context): Execution? = if (c.countedBy === session) c.countedTop else null
+    private fun counted(c: Strand): Execution? = if (c.countedBy === session) c.countedTop else null
 
     /**
      * Adds [delta], 1 or -1, to the tables for one context waiting on no thread, [top] its innermost execution:
@@ -1035,13 +1035,13 @@ internal class Sampler(
                 var pairedFine = NO_OP
                 var pairedExecution: Execution? = null
                 // The strand the thread is in: its innermost execution is this context's own, or the one it borrowed.
-                var pairedContext: Context? = null
+                var pairedContext: Strand? = null
                 var paired = false
                 for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
                     pairedFine = s.getOpaque()
-                    pairedContext = OpSlot.CONTEXT.getOpaque(s) as Context
-                    pairedExecution = Context.INNERMOST.getOpaque(pairedContext) as Execution?
+                    pairedContext = OpSlot.CONTEXT.getOpaque(s) as Strand
+                    pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
                     VarHandle.loadLoadFence()
                     if (s.changesOpaque() == before) {
                         paired = true

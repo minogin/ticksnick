@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.math.abs
 
@@ -47,14 +48,6 @@ class StrandCasesTest {
     private val coroutine3 = Profiler.registerCoarse("case-coroutine3")
     private val step = Profiler.registerFine("case-step")
 
-    // The strand API as it is played with: thin wrappers over today's calls.
-
-    private fun strand(): Context = Profiler.newContext()
-    private fun Context.enter(l: CoarseOp) = using(this) { Profiler.enter(l) }
-    private fun Context.exit(l: CoarseOp) = using(this) { Profiler.exit(l) }
-    private inline fun <T> Context.proceed(body: () -> T): T = using(this, body)
-    private inline fun <T> Context.op(l: CoarseOp, body: () -> T): T = using(this) { com.ticksnick.op(l, body) }
-
     @Volatile
     private var sink: Long = 0
 
@@ -72,7 +65,7 @@ class StrandCasesTest {
     private fun nonBlockingQuery(ms: Long = QUERY_MS): CompletableFuture<String> =
         supplyAsync({ "rows" }, delayedExecutor(ms, MILLISECONDS))
 
-    private fun <T> CompletableFuture<T>.exitOnComplete(s: Context, l: CoarseOp): CompletableFuture<T> =
+    private fun <T> CompletableFuture<T>.exitOnComplete(s: Strand, l: CoarseOp): CompletableFuture<T> =
         whenComplete { _: T?, _: Throwable? -> s.exit(l) }
 
     /** Runs [case] once to warm it, then once under a session, and gives the profile of that run. */
@@ -521,5 +514,24 @@ class StrandCasesTest {
         val lines = keys.lines()
         val heading = lines[lines.indexOf(SHARED_HEADING) + 1]
         assertTrue(ROOT_SHARE !in heading, heading)
+    }
+
+    /** A strand's op never exited: still open at `stop()` on no thread, so named in the warning, as one a thread holds is. */
+    @Test
+    fun `strand op never exited - named open at stop`() {
+        lateinit var s: Strand
+        Profiler.start()
+        op(batch) {
+            s = strand()
+            s.enter(query)
+        }
+        val run = try {
+            Profiler.stop()
+        } finally {
+            s.exit(query)
+        }
+        assertEquals(1, run.openExecutionsAtEndByName["case-query"], "${run.openExecutionsAtEndByName}")
+        val text = Profile("p", listOf(Path.of("0.tsr")), listOf(run)).render()
+        assertTrue("`case-query`: 1 execution was still open at `stop()`" in text, text)
     }
 }

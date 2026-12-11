@@ -4,7 +4,6 @@ import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.function.Supplier
 import kotlin.math.min
 
 /** Slot value meaning "this thread is not inside any instrumented operation right now". */
@@ -286,16 +285,16 @@ internal class OpSlot(
      * so a thread pays for it once.
      */
     @JvmField
-    val own = Context(OWN, null, this)
+    val own = Strand(OWN, null, this)
 
     /**
-     * The context on this thread now: [own], or one put on it by `within`, `using` or `mount`. The
+     * The strand on this thread now: [own], or one put on it by `proceed` or `mount`. The
      * executions it opens belong to it, and only it closes them; its innermost is what the thread is
      * inside (see [executionOpaque]). Written by the owner, after raising [executionChanges]; read by
      * the sampler.
      */
     @JvmField
-    var context: Context = own
+    var context: Strand = own
 
     /**
      * The contexts put on this thread over [own], innermost last, [frameCount] of them, each with what
@@ -318,7 +317,7 @@ internal class OpSlot(
      * See [park].
      */
     @JvmField
-    var parked = arrayOfNulls<Context>(PARKED_ROOM)
+    var parked = arrayOfNulls<Strand>(PARKED_ROOM)
 
     /** How many of [parked] are in use. Written with a release store, read by the sampler with an acquire. */
     @JvmField
@@ -328,7 +327,7 @@ internal class OpSlot(
      * Lists [c], about to leave this thread with an execution open in it, for the sampler: on this
      * thread's list, or on [Profiler.stray]'s for a thread the sampler does not read.
      */
-    internal fun park(c: Context) {
+    internal fun park(c: Strand) {
         if (index >= 0) list(c) else synchronized(Profiler.stray) { Profiler.stray.list(c) }
     }
 
@@ -339,41 +338,41 @@ internal class OpSlot(
      * from before, and the thread that has it writes its line only while it is listed. Copied and not
      * compacted in place, so the sampler reading the old one reads it whole.
      */
-    internal fun list(c: Context) {
-        if (Context.PARKED_ON.getOpaque(c) === this) return
+    internal fun list(c: Strand) {
+        if (Strand.PARKED_ON.getOpaque(c) === this) return
         var a = parked
         var n = parkedCount
         if (n == a.size) {
-            val b = arrayOfNulls<Context>(a.size)
+            val b = arrayOfNulls<Strand>(a.size)
             var m = 0
             for (e in a) {
                 if (e == null) continue
                 if (stays(e)) b[m++] = e
-                else Context.PARKED_ON.compareAndSet(e, this, null)
+                else Strand.PARKED_ON.compareAndSet(e, this, null)
             }
             a = if (m > a.size / 2) b.copyOf(a.size * 2) else b
             n = m
             PARKED.setRelease(this, a)
         }
         a[n] = c
-        Context.PARKED_ON.setOpaque(c, this)
+        Strand.PARKED_ON.setOpaque(c, this)
         PARKED_COUNT.setRelease(this, n + 1)
     }
 
     /** Whether [e], on this list, stays on it: listed here still, and on a thread or waiting with something open. */
-    private fun stays(e: Context): Boolean =
-        Context.PARKED_ON.getOpaque(e) === this && (Context.ON.getOpaque(e) != null || e.hasOpen())
+    private fun stays(e: Strand): Boolean =
+        Strand.PARKED_ON.getOpaque(e) === this && (Strand.ON.getOpaque(e) != null || e.hasOpen())
 
     /**
      * Moves what stays on this list to [to]'s, as this thread ends, and lets the rest go: the sampler
      * reads no list of a thread gone, and a context waiting on it would be counted by none.
      */
     internal fun handOver(to: OpSlot) {
-        val a = PARKED.getAcquire(this) as Array<Context?>
+        val a = PARKED.getAcquire(this) as Array<Strand?>
         val n = minOf(PARKED_COUNT.getAcquire(this) as Int, a.size)
         for (k in 0 until n) {
             val e = a[k] ?: continue
-            if (stays(e)) to.list(e) else Context.PARKED_ON.compareAndSet(e, this, null)
+            if (stays(e)) to.list(e) else Strand.PARKED_ON.compareAndSet(e, this, null)
         }
     }
 
@@ -384,7 +383,7 @@ internal class OpSlot(
      * twice or late does no harm. Written by this thread, read by the sampler; [logRead] the other way.
      */
     @JvmField
-    var log = arrayOfNulls<Context>(LOG_ROOM)
+    var log = arrayOfNulls<Strand>(LOG_ROOM)
 
     /** Lines written to [log]. Written with a release store, read by the sampler with an acquire. */
     @JvmField
@@ -403,7 +402,7 @@ internal class OpSlot(
      * waiting, while a session runs: to this thread's log, or to [Profiler.stray]'s for a thread the
      * sampler does not read.
      */
-    internal fun note(c: Context) {
+    internal fun note(c: Strand) {
         if (!Profiler.logging) return
         if (index >= 0) write(c) else synchronized(Profiler.stray) { Profiler.stray.write(c) }
     }
@@ -413,13 +412,13 @@ internal class OpSlot(
      * the unread lines to their places: nothing is dropped, and the old one, never written again, still
      * holds every line the sampler may be reading from it.
      */
-    private fun write(c: Context) {
+    private fun write(c: Strand) {
         var a = log
         val w = logWritten
         if (w - logReadSeen >= a.size) {
             logReadSeen = LOG_READ.getAcquire(this) as Long
             if (w - logReadSeen >= a.size) {
-                val b = arrayOfNulls<Context>(a.size * 2)
+                val b = arrayOfNulls<Strand>(a.size * 2)
                 val am = (a.size - 1).toLong()
                 val bm = (b.size - 1).toLong()
                 var q = logReadSeen
@@ -470,7 +469,7 @@ internal class OpSlot(
      * small.
      */
     @PublishedApi
-    internal fun pathFor(parent: Execution?, type: Int, context: Context?): CoarsePath? {
+    internal fun pathFor(parent: Execution?, type: Int, context: Strand?): CoarsePath? {
         if (type < 0 || type >= MAX_COARSE_TYPES) return null
         val root = coarseRoot ?: CoarsePath(CoarsePath.ROOT, null, this).also { coarseRoot = it }
         val under = if (parent == null) root else {
@@ -568,7 +567,7 @@ internal class OpSlot(
         /** [context], read by the sampler. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
         val CONTEXT: VarHandle =
-            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "context", Context::class.java)
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "context", Strand::class.java)
 
         /** [frameCount], read by a thread taking a context over. */
         @JvmStatic
@@ -578,7 +577,7 @@ internal class OpSlot(
         /** [parked] and [parkedCount], for the sampler's read. */
         @JvmStatic
         val PARKED: VarHandle =
-            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parked", Array<Context?>::class.java)
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "parked", Array<Strand?>::class.java)
 
         @JvmStatic
         val PARKED_COUNT: VarHandle =
@@ -587,7 +586,7 @@ internal class OpSlot(
         /** [log], [logWritten] and [logRead]: the thread writes the first two, the sampler the third. */
         @JvmStatic
         val LOG: VarHandle =
-            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "log", Array<Context?>::class.java)
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "log", Array<Strand?>::class.java)
 
         @JvmStatic
         val LOG_WRITTEN: VarHandle =
@@ -629,7 +628,7 @@ internal fun OpSlot.countOpaque(id: Int): Long = OpSlot.COUNTS.getOpaque(counts,
  */
 @PublishedApi
 internal fun OpSlot.executionOpaque(): Execution? =
-    Context.INNERMOST.getOpaque(OpSlot.CONTEXT.getOpaque(this) as Context) as Execution?
+    Strand.INNERMOST.getOpaque(OpSlot.CONTEXT.getOpaque(this) as Strand) as Execution?
 
 /**
  * Publishes [ctx] as this thread's current coarse execution, its context's innermost, counting the
@@ -643,11 +642,11 @@ internal fun OpSlot.executionOpaque(): Execution? =
 internal fun OpSlot.setExecutionOpaque(ctx: Execution?) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
-    Context.INNERMOST.setOpaque(context, ctx)
+    Strand.INNERMOST.setOpaque(context, ctx)
 }
 
 /** Puts [c] on this thread, counting the change first, as [setExecutionOpaque] does: its innermost is now the thread's. */
-internal fun OpSlot.setContextOpaque(c: Context) {
+internal fun OpSlot.setContextOpaque(c: Strand) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
     OpSlot.CONTEXT.setOpaque(this, c)
@@ -1081,18 +1080,45 @@ object Profiler {
             retired + live
         }
 
-    /** Threads inside a coarse execution right now, which at the end of a session is a leak. */
+    /**
+     * Strands with a coarse execution open right now, which at the end of a session is a leak: each thread inside
+     * one, and each strand waiting on no thread with one of its own open - an `exit` missed on a strand moved by
+     * hand. Each counted once, by its innermost.
+     */
     internal fun openExecutions(): Int {
         var n = 0
         forEachSlot { if (it.executionOpaque() != null) n++ }
+        forEachWaiting { n++ }
         return n
     }
 
-    /** [openExecutions] by coarse label, each with how many threads are inside one. */
+    /** [openExecutions] by coarse label, each with how many strands are inside one. */
     internal fun openExecutionsByName(): Map<String, Int> {
         val byName = java.util.TreeMap<String, Int>()
         forEachSlot { s -> s.executionOpaque()?.let { byName.merge(coarseNameOf(it.type), 1, Int::plus) } }
+        forEachWaiting { byName.merge(coarseNameOf(it.type), 1, Int::plus) }
         return byName
+    }
+
+    /**
+     * Runs [action] over the innermost execution of each strand waiting on no thread with an execution of its own
+     * open: found on the lists the threads keep of the contexts they took off (see [OpSlot.park]), and
+     * [stray]'s, each where it is listed now, so each once.
+     */
+    private inline fun forEachWaiting(action: (Execution) -> Unit) {
+        val ceiling = slotCeiling()
+        for (i in 0..ceiling) {
+            val s = (if (i == ceiling) stray else slotAt(i)) ?: continue
+            @Suppress("UNCHECKED_CAST")
+            val a = OpSlot.PARKED.getAcquire(s) as Array<Strand?>
+            val n = minOf(OpSlot.PARKED_COUNT.getAcquire(s) as Int, a.size)
+            for (k in 0 until n) {
+                val c = a[k] ?: continue
+                if (Strand.PARKED_ON.getOpaque(c) !== s || Strand.ON.getOpaque(c) != null) continue
+                val x = Strand.INNERMOST.getOpaque(c) as Execution? ?: continue
+                if (x !== c.bottom && !x.isClosed()) action(x)
+            }
+        }
     }
 
     /** The calling thread's slot, registering it on first call. */
@@ -1196,54 +1222,22 @@ object Profiler {
     }
 
     /**
-     * The coarse execution the calling thread is inside, or null: the one to hand to work that runs
-     * within it on other threads, `within(parent) { }`, or to a context made for a line of work that
-     * moves between threads, [newContext].
+     * The coarse execution the calling thread is inside, or null: the parent for a strand made for work
+     * that starts here and is not open on the thread that makes it, `strand(parent)`.
      *
-     * Call it on the thread that hands the work over. It reads this thread, so inside a coroutine it
-     * gives what the thread is inside, which TickSnick does not follow yet.
+     * Call it on the thread that is inside the parent. It reads the thread, so inside a coroutine it gives
+     * what the thread is inside now.
      */
     @JvmStatic
     fun currentExecution(): Execution? = local.get().executionOpaque()
 
-    /**
-     * A context for a line of work that moves between threads - an async request whose stages run on
-     * different pools - placed under [parent]. Each stage runs with it on its thread, `using(context)
-     * { }`, so a label it entered on one thread can be exited on another; [Context.end] ends it.
-     *
-     * A null [parent] places it under nothing: the first label it opens is a top-level op, as on a thread
-     * that has nothing open. Usually the parent is the execution this thread is inside, and [newContext]
-     * with no argument reads it for you; pass one when the parent is not open on this thread.
-     */
+    /** For Java: Kotlin's top-level `strand()`, a strand made under the execution this thread is inside. */
     @JvmStatic
-    fun newContext(parent: Execution?): Context = Context(NEW, parent)
+    fun strand(): Strand = com.ticksnick.strand()
 
-    /**
-     * As [newContext], placed under the execution this thread is inside right now, [currentExecution]:
-     * `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`.
-     *
-     * Call it on the thread that is inside the parent. Read anywhere else - a callback that runs outside
-     * `using(request)`, say - it gives whatever that thread is inside, often nothing, and the new context is
-     * placed there.
-     */
+    /** For Java: Kotlin's top-level `strand(parent)`, a strand made under [parent], or under nothing. */
     @JvmStatic
-    fun newContext(): Context = Context(NEW, currentExecution())
-
-    /** For Java: `Profiler.within(parent, () -> work())`. See the Kotlin `within`. */
-    @JvmStatic
-    fun <T> within(parent: Execution?, work: Supplier<T>): T = com.ticksnick.within(parent) { work.get() }
-
-    /** For Java, work that returns nothing. See the Kotlin `within`. */
-    @JvmStatic
-    fun within(parent: Execution?, work: Runnable) = com.ticksnick.within(parent) { work.run() }
-
-    /** For Java: `Profiler.using(context, () -> stage())`. See the Kotlin `using`. */
-    @JvmStatic
-    fun <T> using(context: Context, work: Supplier<T>): T = com.ticksnick.using(context) { work.get() }
-
-    /** For Java, a stage that returns nothing. See the Kotlin `using`. */
-    @JvmStatic
-    fun using(context: Context, work: Runnable) = com.ticksnick.using(context) { work.run() }
+    fun strand(parent: Execution?): Strand = com.ticksnick.strand(parent)
 
     /** One scope per operation, made once, so opening one allocates nothing. */
     private val fineScopes = Array(MAX_OPERATIONS) { FineScope(it) }
@@ -1407,7 +1401,7 @@ object Profiler {
     }
 
     /** The execution of type [id] that [c] borrowed, its bottom or below it, or null. */
-    private fun borrowedOf(c: Context, id: Int): Execution? = openIn(c.bottom, null) { it.type == id }
+    private fun borrowedOf(c: Strand, id: Int): Execution? = openIn(c.bottom, null) { it.type == id }
 
     /** The strand that opened [e], as a failure names it. */
     private fun describeOpener(e: Execution): String = e.context?.describe() ?: "another thread"
@@ -1433,20 +1427,19 @@ object Profiler {
         fail(if (suspended) fineSuspendedMessage(label, context) else fineCameOnMessage(label, context))
 
     /** Fails the run for [c] put on [slot]'s thread while it is on a thread already. */
-    internal fun failInUse(c: Context, slot: OpSlot) {
+    internal fun failInUse(c: Strand, slot: OpSlot) {
         val other = c.on
         fail(inUseMessage(c.describe(), slot.own.describe(), other?.own?.describe() ?: "another thread"))
     }
 
     /** Fails the run for a block that put [c] on [slot]'s thread and ended on another. */
-    internal fun failMoved(c: Context, slot: OpSlot) =
-        fail(blockMovedMessage(blockOf(c), slot.own.describe(), thisThread()))
+    internal fun failMoved(c: Strand, slot: OpSlot) =
+        fail(blockMovedMessage(slot.own.describe(), thisThread()))
 
     /** Fails the run for a block whose context [c] ended with [stillOn] on its thread. */
-    internal fun failMountLeftOn(c: Context, stillOn: Context) =
-        fail(blockMountLeftMessage(blockOf(c), stillOn.describe()))
+    internal fun failMountLeftOn(c: Strand, stillOn: Strand) =
+        fail(blockMountLeftMessage(stillOn.describe()))
 
-    private fun blockOf(c: Context): String = if (c.kind == WITHIN) "`within`" else "`using`"
 
     /** How many hand-placed labels this thread has entered and not left. */
     internal fun depth(): Int = local.get().depth
@@ -1465,8 +1458,8 @@ object Profiler {
         val s = local.get()
         val c = s.context
         val top = s.executionOpaque()
-        // Only what `enter` opened in this thread's context: a lexical `op` around this call, or an
-        // execution borrowed by `within`, is open by design and cannot leak. Named by what was
+        // Only what `enter` opened in this thread's strand: a lexical `op` around this call, or the
+        // execution a strand on it was made under, is open by design and cannot leak. Named by what was
         // entered, innermost first, not by the label the thread is in now.
         val entered = openIn(top, c.bottom) { it.byEnter }
         val base = if (s.frameCount == 0) 0 else s.frames[s.frameCount - 1]!!.savedDepth
@@ -1508,13 +1501,13 @@ object Profiler {
             val n = strayFine.get(id) - strayFineAtStart[id]
             if (n <= 0) continue
             val where = fineOpenIn(id) ?: continue
-            return strayExitMessage(nameOf(id), n.toLong(), where)
+            return strayExitMessage(nameOf(id), n.toLong(), where, fine = true)
         }
         for (t in 0 until coarseCount()) {
             val n = strayCoarse.get(t) - strayCoarseAtStart[t]
             if (n <= 0) continue
             val where = coarseOpenIn(t) ?: continue
-            return strayExitMessage(coarseNameOf(t), n.toLong(), where)
+            return strayExitMessage(coarseNameOf(t), n.toLong(), where, fine = false)
         }
         return null
     }

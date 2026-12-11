@@ -800,7 +800,7 @@ class CoarseTest {
         val text = r.render()
         val line = text.lines().firstOrNull { it.startsWith("  75.0% of the fine ops' time") }
         assertTrue(line != null && "mostly `fine`, ran inside no coarse op" in line, "the report does not mention it: $text")
-        assertTrue("wrap their tasks with `propagating()`" in line, "the report does not say what to do on other threads: $line")
+        assertTrue("make a `strand()` where you hand it over" in line, "the report does not say what to do on other threads: $line")
     }
 
     @Test

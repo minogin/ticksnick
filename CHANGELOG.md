@@ -4,6 +4,17 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **Strands, for work on another thread and work that waits.** `strand()` makes a line of work of its own under
+  the op the calling thread is inside, `strand(parent)` under another; Java calls `Profiler.strand()`.
+  `s.enter(op)` and `s.exit(op)` open and close a coarse op in it from any thread and leave the thread in its own
+  strand. `s.proceed { }` puts the strand on the thread for a block, `try (var p = s.proceed()) { }` in Java, and
+  `s.op(op) { }` is the three in one. The `propagating()` wrappers are gone: a pool task runs in `s.proceed { }`
+  of a strand made where it is handed over. The failures name "the strand made by `strand()`", and where a
+  coroutine is the cause they say what to do: keep suspend calls out of `op { }` and `proceed { }`, and `enter`
+  and `exit` the op on a strand around them. A fine op exited on another thread is told to become coarse.
+- **An execution left open in a strand waiting on no thread is reported at `stop()`,** as one a thread holds is:
+  "`query`: 1 execution was still open at `stop()` and is left out of its figures". A missed `exit` on a strand
+  made by hand was reported nowhere. The warning's remedy adds "and `exit` every op you `enter`".
 - **The line under the wall table on a fork names its origin,** the op it sits under, not its "parent op": a
   parent op is the one an op is nested in. **The line on `% root` is left out where the block "Under multiple
   parents" shows no `% root`,** as when every op there sits under a fork.
@@ -27,8 +38,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **The own table's Concurrency lens has `Off thread`:** a coarse op's own time on no thread, its wall table
   `- off thread` rows summed per op. An op that only waited on no thread is a row, with no thread-time, where it
   was listed as called but never sampled.
-- **A fork is no part of its parent op's time.** An op started in a context of its own - by `within`,
-  `propagating()` or `newContext` - runs beside the op it was started under, not inside it. It still sits under
+- **A fork is no part of its parent op's time.** An op started in a strand of its own, made by
+  `strand()`, runs beside the op it was started under, not inside it. It still sits under
   that op in the wall table, marked `>` as in `> query`, but its `% parent` is blank, and so is `% root` from there down;
   `Threads` and `Allocated` of the op above still include it, since it worked for that op. A
   `query` sent before a batch's own 500 ms of work read 61% of a batch that never waited for it, and workers
@@ -65,16 +76,13 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **Reading starts from `Profile`:** `TickSnick.load(folder)` is `Profile.load(folder)`, and `TickSnick.diff(before,
   after)` is `Profile.diff(before, after)`, the same from Java. Recording starts from `Profiler`, and reading from the
   type it gives: a profiler makes profiles. The `TickSnick` object is removed.
-- **`Profiler.newContext()`**, with no argument, places the context under the execution the calling thread is
-  inside: `op(BATCH) { val request = Profiler.newContext() }` puts the request under `BATCH`. It reads what
-  `newContext(Profiler.currentExecution())` passed by hand; `newContext(parent)` stays for a parent open elsewhere.
 - **The chain form `x.op(L) { }` is removed.** As an extension on every type it showed up on every object, and on
   a context it read as "this op in this context" while it opened the op on the current thread, the context
   ignored. In a chain, Kotlin's `let` places a label: `list.let { xs -> op(FILTER) { xs.filter { it.valid } } }`.
 
-- **A fine op stays in one line of work.** One open when another context comes onto its thread - `using`,
-  `mount()` - fails the run: the other work would have been billed to it. A fine label entered after a
-  `mount()` and still open at its `close()` fails as left open.
+- **A fine op stays on one thread.** One open when another strand comes onto its thread, by `proceed`, fails
+  the run: the other work would have been billed to it. A fine label entered inside `proceed` and still open at
+  its end fails as left open.
 - **A warning for coroutines that are not followed:** a coarse label opened at the top of a coroutine pool
   thread by a coroutine TickSnick does not follow is named, with how many times, since it is not under the
   label that started the coroutine.
@@ -113,25 +121,17 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   rows) is gone: a row that is missing reads as never called. A filter is the way to fewer rows.
 - **Kotlin code compiled against 0.7.0 must be recompiled:** `render` and `TickSnick.diff` take a new parameter,
   `filter`. Java callers are unaffected.
-- **One rule for every label: it closes as the last one open in its own context**, what one line of work has
-  open - a thread's own, a task's within an execution, or one made by `newContext`. Every way to break it
-  fails the run, with a sentence that names the labels and the cause. New: an `op` block is checked at its
-  close too - closed while a label opened after it is still open, which is a missed `exit` or a coroutine that
-  suspended in between, or ended on another thread than it began on; a task that closes the execution it
-  works within, or leaves a label open at the end of `within`; a context ended with a label still open; one
-  context on two threads at once. An `exit` with nothing open is still ignored, but when its label is still
-  open in another thread at `stop()`, the run fails: it was entered in one thread and exited in another.
-  `exit(B)` with `A` open on top no longer closes `A`, and `expectBalanced()` in a task checks only what the
-  task opened.
-- **Hand-offs by hand: `within`, `newContext`, `using`.** `Profiler.currentExecution()` gives the execution a
-  thread is inside, and `within(parent) { }` runs a task within it, on any thread; `propagating()` does that for
-  every task. `Profiler.newContext(parent)` makes a context for work that moves from thread to thread,
-  `using(context) { }` puts it on a thread for a block, `context.mount()` for two hooks that are not one block,
-  and `context.end()` ends it. From Java: `Profiler.within(parent, () -> ...)`, `Profiler.using(context, () -> ...)`.
+- **One rule for every label: it closes as the last one open in its own strand**, a thread's own or one made
+  by `strand()`. Every way to break it fails the run, with a sentence that names the labels and the cause. New:
+  an `op` block is checked at its close too - closed while a label opened after it is still open, which is a
+  missed `exit` or a coroutine that suspended in between, or ended on another thread than it began on; a strand
+  that closes the execution it was made under; one strand on two threads at once. An `exit` with nothing open
+  is still ignored, but when its label is still open in another thread at `stop()`, the run fails: it was
+  entered in one thread and exited in another. `exit(B)` with `A` open on top no longer closes `A`, and
+  `expectBalanced()` in a strand checks only what the strand opened.
 - **Breaking: `captureCoarse()` and `withCoarse()` are gone, and `CoarseContext` is `Execution`.**
-  `Profiler.currentExecution()` and `within(parent) { }` do what they did. A hand-off costs about 11 ns, was
-  about 7: each task gets a context of its own. An execution takes 64 bytes, was 56: it remembers the context
-  that opened it.
+  `Profiler.currentExecution()` does what it did, and `withCoarse(parent) { }` is `strand(parent).proceed { }`.
+  An execution takes 64 bytes, was 56: it remembers the strand that opened it.
 - **The failure for tasks still running after their execution ended says tasks**, not tasks an execution handed
   off: `...came from tasks still working within it after it ended - wait for them inside the block that
   starts them`.

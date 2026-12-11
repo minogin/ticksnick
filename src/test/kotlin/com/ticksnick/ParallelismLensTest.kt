@@ -54,27 +54,25 @@ class ParallelismLensTest {
     }
 
     /** A request waiting on no thread, and its statements, each open in a context of its own under it. */
-    private class Waiting(val request: Context, val requestExecution: Execution, val statements: List<Context>)
+    private class Waiting(val request: Strand, val requestExecution: Execution, val statements: List<Strand>)
 
     /** Opens a request under [parent] and [statements] statements under it on this thread, and sets them all down off it. */
     private fun open(statements: Int, parent: Execution? = null): Waiting {
-        val r = Profiler.newContext(parent)
-        val e = using(r) {
+        val r = strand(parent)
+        val e = r.proceed {
             Profiler.enter(request)
             Profiler.currentExecution()!!
         }
-        val ss = (1..statements).map { Profiler.newContext(e).also { c -> using(c) { Profiler.enter(statement) } } }
+        val ss = (1..statements).map { strand(e).also { c -> c.proceed { Profiler.enter(statement) } } }
         return Waiting(r, e, ss)
     }
 
     /** Answers [w]: its statements, then the request. */
     private fun close(w: Waiting) {
         w.statements.forEach { c ->
-            using(c) { Profiler.exit(statement) }
-            c.end()
+            c.proceed { Profiler.exit(statement) }
         }
-        using(w.request) { Profiler.exit(request) }
-        w.request.end()
+        w.request.proceed { Profiler.exit(request) }
     }
 
     private fun nodeOf(p: Run, name: String): CoarseNode = p.coarseTree.flatMap { it.flatten() }.first { it.name == name }
@@ -132,27 +130,24 @@ class ParallelismLensTest {
         fun requests(together: Boolean): Run {
             Profiler.start()
             repeat(3) {
-                val r = Profiler.newContext(null)
-                using(r) {
+                val r = strand(null)
+                r.proceed {
                     Profiler.enter(request)
                     val e = Profiler.currentExecution()
                     if (together) {
-                        val ss = (1..2).map { Profiler.newContext(e).also { c -> using(c) { Profiler.enter(statement) } } }
+                        val ss = (1..2).map { strand(e).also { c -> c.proceed { Profiler.enter(statement) } } }
                         Thread.sleep(150)
                         ss.forEach { c ->
-                            using(c) { Profiler.exit(statement) }
-                            c.end()
+                            c.proceed { Profiler.exit(statement) }
                         }
                     } else repeat(2) {
-                        val s = Profiler.newContext(e)
-                        using(s) { Profiler.enter(statement) }
+                        val s = strand(e)
+                        s.proceed { Profiler.enter(statement) }
                         Thread.sleep(150)
-                        using(s) { Profiler.exit(statement) }
-                        s.end()
+                        s.proceed { Profiler.exit(statement) }
                     }
                     Profiler.exit(request)
                 }
-                r.end()
             }
             return Profiler.stop()
         }
@@ -175,9 +170,8 @@ class ParallelismLensTest {
         Profiler.start()
         repeat(4) {
             op(batch) {
-                val forks = (1..2).map { Profiler.newContext() }
-                forks.map { s -> thread { using(s) { op(request) { spinFor(50 * ms) } } } }.forEach { it.join() }
-                forks.forEach { it.end() }
+                val forks = (1..2).map { strand() }
+                forks.map { s -> thread { s.proceed { op(request) { spinFor(50 * ms) } } } }.forEach { it.join() }
             }
         }
         val p = Profiler.stop()
@@ -201,14 +195,13 @@ class ParallelismLensTest {
         val drivers = (1..4).map {
             thread {
                 repeat(6) {
-                    val r = Profiler.newContext(null)
-                    using(r) {
+                    val r = strand(null)
+                    r.proceed {
                         Profiler.enter(request)
                         spinFor(20 * ms)
                     }
                     Thread.sleep(80)
-                    using(r) { Profiler.exit(request) }
-                    r.end()
+                    r.proceed { Profiler.exit(request) }
                 }
             }
         }
@@ -232,10 +225,9 @@ class ParallelismLensTest {
         Profiler.start()
         repeat(4) {
             val w = open(0)
-            val forked = Profiler.newContext(w.requestExecution)
-            val t = thread { using(forked) { spinFor(100 * ms) } }
+            val forked = strand(w.requestExecution)
+            val t = thread { forked.proceed { spinFor(100 * ms) } }
             t.join()
-            forked.end()
             close(w)
         }
         val p = Profiler.stop()
@@ -254,17 +246,15 @@ class ParallelismLensTest {
     fun `a thread parked while its fork waits on no thread is the parent's own time`() {
         Profiler.start()
         repeat(4) {
-            val r = Profiler.newContext(null)
-            using(r) {
+            val r = strand(null)
+            r.proceed {
                 Profiler.enter(request)
-                val s = Profiler.newContext(Profiler.currentExecution())
-                using(s) { Profiler.enter(statement) }
+                val s = strand(Profiler.currentExecution())
+                s.proceed { Profiler.enter(statement) }
                 Thread.sleep(100)
-                using(s) { Profiler.exit(statement) }
-                s.end()
+                s.proceed { Profiler.exit(statement) }
                 Profiler.exit(request)
             }
-            r.end()
         }
         val p = Profiler.stop()
 
@@ -284,7 +274,7 @@ class ParallelismLensTest {
         repeat(3) {
             op(batch) {
                 val parent = Profiler.currentExecution()
-                val workers = (1..2).map { thread { within(parent) { spinFor(150 * ms) } } }
+                val workers = (1..2).map { thread { strand(parent).proceed { spinFor(150 * ms) } } }
                 workers.forEach { it.join() }
             }
         }

@@ -361,7 +361,7 @@ class RegistryTest {
             op(coarse) {
                 assertTrue(Profiler.expectBalanced(), "a lexical coarse op read as a leak")
                 val ctx = Profiler.currentExecution()
-                val helper = Thread { within(ctx) { assertTrue(Profiler.expectBalanced(), "a borrowed context read as a leak") }; Profiler.release() }
+                val helper = Thread { strand(ctx).proceed { assertTrue(Profiler.expectBalanced(), "a borrowed context read as a leak") }; Profiler.release() }
                 helper.start()
                 helper.join()
             }

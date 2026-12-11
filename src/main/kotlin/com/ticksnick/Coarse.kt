@@ -48,8 +48,8 @@ private const val FIRST_EXACT = 4
  * failure mode this whole design guards against first, and an allocation here costs a
  * fraction of the ~40 ns the tier already spends.
  *
- * [Profiler.currentExecution] gives the one a thread is inside, to hand to work that runs within it
- * on other threads: `within(parent) { }`, `Profiler.newContext(parent)`.
+ * [Profiler.currentExecution] gives the one a thread is inside: the parent of a strand made for work
+ * that starts there, `strand(parent)`.
  */
 class Execution @PublishedApi internal constructor(
     /** Which coarse operation this is an execution of. */
@@ -68,7 +68,7 @@ class Execution @PublishedApi internal constructor(
      * The context that opened it, and so the only one that may close it: a label closes as the last
      * one open in its own context. Null for an execution made outside the hook.
      */
-    @JvmField @field:JvmSynthetic @PublishedApi internal val context: Context? = null,
+    @JvmField @field:JvmSynthetic @PublishedApi internal val context: Strand? = null,
     /**
      * Whether `enter` opened it rather than an `op` block. Only `exit` closes it then, and only it can
      * be left open; and something an `op` block opened, still open on top of a closing label, says a
@@ -87,7 +87,7 @@ class Execution @PublishedApi internal constructor(
      * coarse boundary.
      */
     @JvmSynthetic
-    internal fun ownsWorkOn(strand: Context?): Boolean = context === strand
+    internal fun ownsWorkOn(strand: Strand?): Boolean = context === strand
 
     /**
      * The tick at which the sampler last counted this instance, so an instance occupied by three
@@ -150,11 +150,11 @@ class Execution @PublishedApi internal constructor(
 
 /**
  * **Whether an execution opened in [context] under [parent] is a fork of it** rather than nested in it: the first
- * execution of a strand started under [parent] - by `within`, `newContext` or a coroutine - which runs beside
+ * execution of a strand made under [parent] - by `strand()`, or a coroutine - which runs beside
  * [parent] and is no part of its time. Nested, it is a stretch of [parent]'s own strand, and its time is part of
  * [parent]'s. The one rule: the tree's path and the report's shares follow it.
  */
-internal fun forks(parent: Execution?, context: Context?): Boolean = parent != null && parent.context !== context
+internal fun forks(parent: Execution?, context: Strand?): Boolean = parent != null && parent.context !== context
 
 /**
  * Marks this execution finished, so a thread still mounted on it can be detected.

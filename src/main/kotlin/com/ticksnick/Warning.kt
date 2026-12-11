@@ -64,8 +64,8 @@ internal enum class Kind(val text: (List<String>) -> String) {
     COARSE_OPEN_AT_END({ g ->
         val were = if (g[1] == "1") "execution was" else "executions were"
         val are = if (g[1] == "1") "is" else "are"
-        if (g[0].isEmpty()) "${g[1]} coarse $were still open at `stop()` and $are left out of their ops' figures${sym.dash}call `stop()` after the work is done"
-        else "${g[0]}: ${g[1]} $were still open at `stop()` and $are left out of its figures${sym.dash}call `stop()` after the work is done"
+        if (g[0].isEmpty()) "${g[1]} coarse $were still open at `stop()` and $are left out of their ops' figures${sym.dash}call `stop()` after the work is done, and `exit` every op you `enter`"
+        else "${g[0]}: ${g[1]} $were still open at `stop()` and $are left out of its figures${sym.dash}call `stop()` after the work is done, and `exit` every op you `enter`"
     }),
     STALE_TIME({ g ->
         val wait = "; that time is left out${sym.dash}wait for them inside the block that starts them"
@@ -111,7 +111,7 @@ internal enum class Kind(val text: (List<String>) -> String) {
     }),
     OUTSIDE_COARSE({ g ->
         "${g[0]} of the fine ops' time${if (g[1].isEmpty()) "" else ", mostly ${g[1]},"} ran inside no coarse op${sym.dash}" +
-                "that is expected where no coarse label encloses the code; on other threads, wrap their tasks with `propagating()`"
+                "that is expected where no coarse label encloses the code; for a task on another thread, make a `strand()` where you hand it over and run the task in its `proceed`"
     }),
     COARSE_NOT_IN_TREE({ g -> "${g[0]} ${if (", " in g[0]) "have" else "has"} no row in the wall table${sym.dash}a TickSnick bug, please report it" }),
     TWO_ROLES({ g ->

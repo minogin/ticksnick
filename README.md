@@ -100,55 +100,61 @@ list.let { xs -> op(FILTER) { xs.filter { it.valid } } }
 
 ### Threads
 
-A coarse op that hands work to other threads keeps it under itself when each task runs within the op's
-execution:
+Work that runs on another thread, or waits for a reply on none, gets a **strand** of its own: one line of
+work, made where it starts, under the op the thread is inside. A task handed to a pool runs in its strand
+with `proceed`:
 
 ```kotlin
-val pool = Executors.newFixedThreadPool(8).propagating()
-
 op(BATCH) {
-    roots.map { root -> pool.submit(Callable { op(RESOLVE) { resolve(root) } }) }.forEach { it.get() }
+    roots.map { root ->
+        val s = strand()                                   // under BATCH, made on this thread
+        pool.submit(Callable { s.proceed { op(RESOLVE) { resolve(root) } } })
+    }.forEach { it.get() }
 }
 ```
 
-`Runnable.propagating()` and `Callable.propagating()` wrap a single task. By hand, for threads you start
-yourself:
+A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. The op
+waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
+made under: it runs beside that op, not in it, so the report shows it under that op, marked `>`, with no
+share of its time. A strand that opens no coarse op of its own has no row there: its fine ops are in the
+own table only.
+
+A request that waits for its reply marks its ops from any thread:
 
 ```kotlin
-val batch = Profiler.currentExecution()   // on the thread that hands the work over
-thread { within(batch) { op(RESOLVE) { resolve(root) } } }
+val request = strand()                   // under the op this thread is inside
+request.enter(QUERY)                     // the query is out; this thread goes on with its own work
+client.send(query).whenComplete { rows, _ ->
+    request.exit(QUERY)                  // on whatever thread runs the callback
+    request.proceed { toJson(rows) }     // the ops inside toJson go to the request
+}
 ```
 
-A task opens its ops under the execution it runs within, and never closes that execution: the op that
-opened it does. So the op waits for its tasks inside its block. Each op a task opens is a **fork** of that op: it
-runs beside it, not in it, so the report shows it under the op, marked `>`, with no share of the op's time. A
-task that opens no coarse op of its own has no row there: its fine ops are in the own table only.
+`s.enter` and `s.exit` take coarse ops only, and leave the thread in its own strand. `s.proceed { }` puts
+the strand on the thread for the block, for code with ops inside it: without it, the ops in `toJson` would
+go to the callback thread's own strand. `s.op(QUERY) { }` is `enter`, `proceed` and `exit` in one block.
+`strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
+from `Profiler.currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
 
-Work that moves from thread to thread, as an async request whose stages run on different pools, gets a
-context of its own, and each stage takes it onto its thread:
+A bare `op`, `enter` or `exit` acts on the strand on the thread now: the thread's own, or one `proceed` put
+there. Every op follows one rule: **an op closes as the last one open in its own strand**. An op closed
+anywhere else fails the run, and one left open at `stop()` is named there.
+
+**Coroutines:** `op { }` and `proceed { }` run on one thread, so keep suspend calls out of them. Put
+`s.enter` and `s.exit` around a suspend call instead:
 
 ```kotlin
-val request = Profiler.newContext()      // under the execution this thread is inside
-parsers.execute { using(request) { Profiler.enter(REQUEST); parse() } }
-// later, on another thread
-renderers.execute { using(request) { render(); Profiler.exit(REQUEST) } }
-// when the request is over
-request.end()
+val s = strand()
+s.enter(FETCH)
+val page = client.get(url)               // suspends, and may resume on another thread
+s.exit(FETCH)
+s.proceed { parse(page) }                // no suspend call inside
 ```
-
-`newContext()` places the context under the execution the calling thread is inside, so call it there;
-`newContext(parent)` takes one from elsewhere, and `newContext(null)` places it under nothing. For two hooks
-that are not one block, `request.mount()` puts it on the thread and the `close()` of what it returns takes it
-off.
-
-Every label follows one rule: **a label closes as the last one open in its own context**. A context is
-what one line of work has open: a thread's own, a task's within an execution, or one made by `newContext`.
-A label closed anywhere else, or left open when its context ends, fails the run.
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
-A fine op stays in one line of work: no other context may come onto its thread while it is open, by
-`using` or `mount()`, and the run fails if one does.
+A fine op stays on one thread: no other strand may come onto its thread while it is open, by `proceed`,
+and the run fails if one does.
 
 ### A boundary that is not a block
 
@@ -161,12 +167,12 @@ Profiler.expectBalanced()   // where no label should be open
 ```
 
 `enter` and `exit` have no `finally`, so an exception between them leaves the label set. TickSnick
-finds such a leak when a label around it closes, at an `exit` that names another label, or when its
-context ends: at the end of `within`, at `end()`, and for a thread's own at `expectBalanced()`. It stops
+finds such a leak when a label around it closes, at an `exit` that names another label, at the end of a
+`proceed` block for a fine label, and at `expectBalanced()`. It stops
 the session there: every sample after it would be charged to the wrong op. An `exit` with nothing open
 is ignored, as a library's "after" callback without its "before" is harmless; but when its label is
 still open in another thread at `stop()`, it was entered in one thread and exited in another, and the run
-fails: carry it across with `using`. The run has failed: its report says why and shows no figures, and a profile
+fails: across threads, `enter` and `exit` it on a strand. The run has failed: its report says why and shows no figures, and a profile
 leaves it out. TickSnick never reports figures it knows are false, so there is no switch to profile
 anyway. A label still open at `stop()` is a warning instead. Where the labels are in code you cannot
 fix, label one level up, where a `finally` fits.
@@ -218,7 +224,8 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
   past the coarse ones.
 - A scope is not allocated: each op has one, made at startup. A coarse execution is still an object
   of its own.
-- Hand-offs by hand: `Profiler.within(batch, () -> resolve(root))` and `Profiler.using(request, () -> parse())`.
+- Strands: `Strand s = Profiler.strand();`, then `s.enter(QUERY)` and `s.exit(QUERY)` from any thread, and
+  `try (var p = s.proceed()) { parse(); }` to put it on a thread.
 - `Profiler.fine(LOOKUP, keys.size())` is `op(LOOKUP, times = keys.size) { }`.
 - Families: `LEVEL.get(depth)`, and `Profiler.registerCoarse("resolve", Kind.class)` for an enum.
 - Settings by position, from the left: `Profiler.start(1.0, WaitStrategy.PARK)`.
@@ -270,7 +277,7 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   every core loses that core. `wait = PARK` frees it and samples less exactly.
 - **A tick holds every thread TickSnick samples.** The sampler reads each thread in about 620 ns a tick
   (measured with 8), and its work must end within the shortest jittered tick, `tick * (1 - jitter)`,
-  0.75 ms at the defaults. At the ceiling of 1,024 threads that is about 0.64 ms. Contexts waiting off
+  0.75 ms at the defaults. At the ceiling of 1,024 threads that is about 0.64 ms. Strands waiting off
   thread add to it: 21 million of them (10^6 requests with 20 statements each) took 240-290 us a tick.
   Past the tick the tick slips: the `Sampling` line names the tick achieved, and nothing warns yet.
 - **A fine label:** about 1 ns a call on its own, at most 2.5 ns by design. In real code it depends on
@@ -279,7 +286,8 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   `Allocated` leaves out. Most of it is two `System.nanoTime()` calls, so it costs more where
   `nanoTime` is slow, as on some VMs.
   `Allocated` adds about 30 ns, and each registered fine label about 0.5 ns.
-- **A hand-off** (`within`, and so `propagating()`): about 11 ns, most of it the task's context.
+- **A strand:** `strand()` makes one object, and `s.proceed { }` costs about 10 ns. An op opened with
+  `s.enter` and closed with `s.exit` costs about 60 ns, about 15 ns more than in `op { }`.
 - **In the background:** a body timed once a second, under 0.1% of a core; the CPU clock read from the
   OS once a second, on Windows by a `typeperf` process; and a few ms at `stop()`.
 - **On your program** the cost is per label entered, not per second of work: a fine label on a 50 ns
@@ -324,9 +332,9 @@ any order.
 - **A share is not a saving.** An op that takes 40% of the time can be worth far more than
   40% if removing it would also remove work it causes elsewhere. It can also be worth less, if the
   work moves somewhere else.
-- **It does not follow coroutines yet.** A coroutine that suspends inside a coarse op and resumes on
-  another thread fails the run; resumed on the same thread, after other coroutines ran there, its time
-  can go to the wrong op unnoticed.
+- **It does not follow coroutines by itself.** Mark them with strands (see Threads). A suspend call inside
+  `op { }` or `proceed { }` that resumes on another thread fails the run; resumed on the same thread, after
+  other coroutines ran there, their time can go to the wrong op unnoticed.
 - **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
   there are many.
 - Up to 256 fine and 64 coarse ops, and up to 1024 threads at once. A thread past that is not sampled, and the
@@ -359,13 +367,13 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **parent op** - of an op, the op it ran in directly.
 - **child op** - of an op, an op that ran in it directly.
 - **root op** - an op with no parent op.
-- **fork** - an op started under another op on a line of work of its own, by `within` or `newContext`: it
-  runs beside that op, its **origin**, not in it. The wall table shows it under its origin, marked `>`, with no
+- **fork** - the first op of a strand made under another op: it runs beside that op, its **origin**, not
+  in it. The wall table shows it under its origin, marked `>`, with no
   `% parent`.
-- **context** - what one line of work has open: its executions, from the innermost out. Every thread has
-  its own; `within` makes one for a task, and `newContext` one that `using` carries from thread to thread.
-- **off thread** - a context between two `using`, on no thread: a request waiting for its reply, or for a
-  free thread.
+- **strand** - one line of work and the ops it has open: a thread's own, or one made by `strand()` for a
+  request or a task, which `proceed` puts on a thread and which waits on none in between.
+- **off thread** - a strand on no thread with an op open: a request waiting for its reply, or for a free
+  thread.
 
 **Time**
 - **wall time** - time as a clock on the wall measures it.

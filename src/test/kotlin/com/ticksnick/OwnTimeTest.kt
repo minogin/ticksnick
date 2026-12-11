@@ -105,14 +105,14 @@ class OwnTimeTest {
         val job = Profiler.registerCoarse(JOB)
         val a = Profiler.registerFine("own.a")
         val b = Profiler.registerFine("own.b")
-        val helpers = Executors.newFixedThreadPool(4).propagating()
+        val helpers = Executors.newFixedThreadPool(4)
         Profiler.start()
         val drivers = (1..2).map {
             thread {
                 repeat(60) {
                     op(job) {
                         op(a) { spinFor(4 * ms) }
-                        (1..2).map { helpers.submit(Callable { op(b) { spinFor(4 * ms) } }) }.forEach { it.get() }
+                        (1..2).map { val s = strand(); helpers.submit(Callable { s.proceed { op(b) { spinFor(4 * ms) } } }) }.forEach { it.get() }
                     }
                 }
             }
@@ -141,8 +141,8 @@ class OwnTimeTest {
         val job = Profiler.registerCoarse(JOB)
         Profiler.start()
         op(job) {
-            val s = Profiler.newContext()
-            thread { using(s) { spinFor(200 * ms) } }.join()
+            val s = strand()
+            thread { s.proceed { spinFor(200 * ms) } }.join()
         }
         val p = Profiler.stop()
         val jobRow = p.rows().first { it.name == JOB }
@@ -161,13 +161,13 @@ class OwnTimeTest {
         val statement = Profiler.registerCoarse(PART)
         Profiler.start()
         val opened = System.nanoTime()
-        val requests = (1..8).map { Profiler.newContext(null).also { c -> using(c) { Profiler.enter(request) } } }
+        val requests = (1..8).map { strand(null).also { c -> c.proceed { Profiler.enter(request) } } }
         val statements = requests.map { r ->
-            Profiler.newContext(using(r) { Profiler.currentExecution() }).also { c -> using(c) { Profiler.enter(statement) } }
+            strand(r.proceed { Profiler.currentExecution() }).also { c -> c.proceed { Profiler.enter(statement) } }
         }
         Thread.sleep(300)
-        statements.forEach { c -> using(c) { Profiler.exit(statement) }; c.end() }
-        requests.forEach { c -> using(c) { Profiler.exit(request) }; c.end() }
+        statements.forEach { c -> c.proceed { Profiler.exit(statement) } }
+        requests.forEach { c -> c.proceed { Profiler.exit(request) } }
         val spanned = (System.nanoTime() - opened).toDouble()
         val p = Profiler.stop()
 
@@ -189,11 +189,11 @@ class OwnTimeTest {
         val request = Profiler.registerCoarse(JOB)
         val part = Profiler.registerCoarse(PART)
         val merge = Profiler.registerFine("own.merge")
-        val pool = Executors.newFixedThreadPool(3).propagating()
+        val pool = Executors.newFixedThreadPool(3)
         Profiler.start()
         repeat(60) {
             op(request) {
-                (1..3).map { pool.submit(Callable { op(part) { spinFor(6 * ms) } }) }.forEach { it.get() }
+                (1..3).map { val s = strand(); pool.submit(Callable { s.proceed { op(part) { spinFor(6 * ms) } } }) }.forEach { it.get() }
                 op(merge) { spinFor(2 * ms) }
             }
         }

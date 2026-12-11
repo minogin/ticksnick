@@ -311,7 +311,7 @@ batch                          |  1.24s |          |         20              | 6
   Working is the share of an op's time when something under it ran on a thread; Waiting is the rest, when nothing did. Sequential is how much shorter its forks' waiting on no thread could be, at most, had they all waited together
   Concurrent, Executions and Per parent count the row's own executions; every other column includes its child ops and forks
   A row marked - shows a fine op in its parent op's own time, outside the parent op's coarse child ops. Its Threads counts the threads that ran it at once in one execution of the parent op. A fine op with child ops shows only its own time
-  A row marked > is a fork: an op that runs beside the op it sits under, its origin, not inside it, started there by `within`, `propagating()` or `newContext`. No part of its time is the origin's, so it has no % parent
+  A row marked > is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first op of a strand made under the origin. No part of its time is the origin's, so it has no % parent
   - off thread is the parent op's own time on no thread: an execution waiting for a reply or for a free thread. Its forks do not change it, since they run beside it
 ```
 
@@ -327,12 +327,12 @@ batch                          |  1.24s |          |         20              | 6
   loop of two threads starts them two at a time, each after 2 ms of work, so their waits begin up to about 10 ms
   apart: a request queued for a free thread.
 
-**A row marked `>` is a fork:** an op started under another op but in a context of its own - by `newContext`,
-`within` or `propagating()` - so it runs beside that op, not inside it. It sits under the op it was started
+**A row marked `>` is a fork:** the first op of a strand made under another op with `strand()`, so it runs
+beside that op, not inside it. It sits under the op it was started
 under, its **origin**, which it worked for, and the origin's `Threads`, `Running`, `Blocked`, `Working`, `Waiting`
 and `Allocated` include it. No part of its time is the origin's, so its `% parent` is blank, and so is `% root` from
 there down. The ops nested in a fork are its child ops, as anywhere. A task that opens no coarse op of its own has
-no row: work is an op's own only in its own context, so the task's fine ops are in the own table only, and its
+no row: work is an op's own only in its own strand, so the task's fine ops are in the own table only, and its
 time outside any op is `(no op)` there.
 
 **The row `- off thread`** is the op's own time on no thread: an execution waiting for a reply or for a free

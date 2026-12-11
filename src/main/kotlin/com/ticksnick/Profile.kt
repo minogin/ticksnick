@@ -781,8 +781,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     "A fine op with child ops shows only its own time"
         )
         if (all.any { it.forked }) add(
-            "  A row marked $FORK_MARK is a fork: an op that runs beside the op it sits under, its origin, not inside it, started" +
-                    " there by `within`, `propagating()` or `newContext`. No part of its time is the origin's, so it has no ${PARENT_SHARE.name}"
+            "  A row marked $FORK_MARK is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first" +
+                    " op of a strand made under the origin. No part of its time is the origin's, so it has no ${PARENT_SHARE.name}"
         )
         if (all.any { it.own && it.name == OFF_THREAD_ROW }) add(
             "  $SPLIT_MARK $OFF_THREAD_ROW is the parent op's own time on no thread: an execution waiting for a reply or for a free" +

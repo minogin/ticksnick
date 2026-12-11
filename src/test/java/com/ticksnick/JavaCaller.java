@@ -75,28 +75,26 @@ public final class JavaCaller {
     }
 
     /**
-     * Work handed to other threads by hand: {@code within} for a task working within the plan, a
-     * context and {@code using} for a label entered on one thread and exited on another.
+     * Work handed to other threads by hand: a strand made under the plan for a task on a pool, and one
+     * for a label entered on one thread and exited on another.
      */
     static Run handOff() throws Exception {
         Profiler.start(1.0, WaitStrategy.PARK);
         var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             try (var plan = Profiler.coarse(PLAN)) {
-                Execution parent = Profiler.currentExecution();
-                pool.submit(() -> Profiler.within(parent, () -> {
-                    try (var level = Profiler.coarse(LEVEL.get(0))) {
+                Strand task = Profiler.strand();
+                pool.submit(() -> {
+                    try (var p = task.proceed(); var level = Profiler.coarse(LEVEL.get(0))) {
                         sink++;
                     }
-                })).get();
-                sink += pool.submit(() -> Profiler.within(parent, () -> 42)).get();
-                Context request = Profiler.newContext(parent);
-                Profiler.using(request, () -> Profiler.enterCoarse(PHASE.get(Kind.PARSE)));
-                pool.submit(() -> Profiler.using(request, () -> Profiler.exitCoarse(PHASE.get(Kind.PARSE)))).get();
-                try (var mounted = request.mount()) {
+                }).get();
+                Strand request = Profiler.strand(Profiler.currentExecution());
+                request.enter(PHASE.get(Kind.PARSE));
+                pool.submit(() -> request.exit(PHASE.get(Kind.PARSE))).get();
+                try (var p = request.proceed()) {
                     sink++;
                 }
-                request.end();
             }
         } finally {
             pool.shutdown();

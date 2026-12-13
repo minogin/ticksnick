@@ -282,14 +282,14 @@ internal class OpSlot(
     }
 
     /**
-     * This thread's own context: what it has open when no other context is on it. Made with the slot,
-     * so a thread pays for it once.
+     * This thread's own context: what its own work has open, outside any strand. Made with the slot, so a
+     * thread pays for it once. Not a strand to the user: never handed out, never mounted elsewhere.
      */
     @JvmField
     val own = Strand(OWN, null, this)
 
     /**
-     * The strand on this thread now: [own], or one put on it by `proceed` or `mount`. The
+     * What this thread runs now: [own], or a strand mounted on it by `mount` or a coroutine's `resume`. The
      * executions it opens belong to it, and only it closes them; its innermost is what the thread is
      * inside (see [executionOpaque]). Written by the owner, after raising [executionChanges]; read by
      * the sampler.
@@ -1148,28 +1148,28 @@ object Profiler {
     @JvmName("exitFine")
     fun exit(op: FineOp) = com.ticksnick.core.exit(op)
 
-    /** Derivable, Java's form of Kotlin's `enter(op)`: `currentStrand().enter(op)`. */
+    /** Primitive, Java's form: `enter(op)` of `com.ticksnick.core`, a coarse op entered until its [exit]. */
     @JvmStatic
     @JvmName("enterCoarse")
-    fun enter(op: CoarseOp) = com.ticksnick.enter(op)
+    fun enter(op: CoarseOp) = com.ticksnick.core.enter(op)
 
-    /** Derivable, Java's form of Kotlin's `exit(op)`: `currentStrand().exit(op)`. */
+    /** Derivable, Java's form of Kotlin's `exit(op)`: `exit(op, null)`. */
     @JvmStatic
     @JvmName("exitCoarse")
-    fun exit(op: CoarseOp) = com.ticksnick.exit(op)
+    fun exit(op: CoarseOp) = com.ticksnick.core.exit(op)
 
-    /** Derivable, Java's form of Kotlin's `exit(op, key)`: `currentStrand().exit(op, key)`, keeping [key] if slow. */
+    /** Primitive, Java's form: `exit(op, key)` of `com.ticksnick.core`, keeping [key] if slow. */
     @JvmStatic
     @JvmName("exitCoarse")
-    fun exit(op: CoarseOp, key: Any?) = com.ticksnick.exit(op, key)
+    fun exit(op: CoarseOp, key: Any?) = com.ticksnick.core.exit(op, key)
 
     /** Primitive, Java's form: `currentExecution()` of `com.ticksnick.core`, the execution this thread is inside. */
     @JvmStatic
     fun currentExecution(): Execution? = com.ticksnick.core.currentExecution()
 
-    /** Primitive, Java's form: `currentStrand()` of `com.ticksnick.core`, the strand on this thread now. */
+    /** Primitive, Java's form: `currentStrand()` of `com.ticksnick.core`, the strand mounted on this thread, or null. */
     @JvmStatic
-    fun currentStrand(): Strand = com.ticksnick.core.currentStrand()
+    fun currentStrand(): Strand? = com.ticksnick.core.currentStrand()
 
     /** Derivable, Java's form of Kotlin's `strand()`: `strand(currentExecution())`. */
     @JvmStatic

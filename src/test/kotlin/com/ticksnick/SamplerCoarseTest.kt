@@ -97,7 +97,7 @@ class SamplerCoarseTest {
         // Closed the moment the block ends, and captured on the way out.
         val ctx = assertNotNull(op(t) { Profiler.currentExecution() })
         val worker = onThread("stale-worker") {
-            strand(ctx).proceed { op(fine) { spinFor(holdNanos) } }
+            strand(ctx).mount { op(fine) { spinFor(holdNanos) } }
         }
         worker.start()
         worker.join()
@@ -199,7 +199,7 @@ class SamplerCoarseTest {
         })
 
         val borrowers = (0 until 2).map { i ->
-            onThread("borrower-$i") { strand(ctx).proceed { op(fine) { spinUntil(stop) } } }
+            onThread("borrower-$i") { strand(ctx).mount { op(fine) { spinUntil(stop) } } }
         }
         borrowers.forEach { it.start() }
         spinFor(holdNanos)
@@ -239,7 +239,7 @@ class SamplerCoarseTest {
         Profiler.enter(outer)
         val ctx = assertNotNull(Profiler.currentExecution())
         val worker = onThread("nesting-worker") {
-            strand(ctx).proceed {
+            strand(ctx).mount {
                 op(inner) {
                     // Checked here rather than only in the report: the chain is the mechanism, and
                     // a report that happened to look right would not prove the parent was set.

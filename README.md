@@ -100,15 +100,16 @@ list.let { xs -> op(FILTER) { xs.filter { it.valid } } }
 
 ### Threads
 
-Work that runs on another thread, or waits for a reply on none, gets a **strand** of its own: one line of
-work, made where it starts, under the op the thread is inside. A task handed to a pool runs in its strand
-with `proceed`:
+A thread does work. Work that runs on another thread, or waits for a reply on none, gets a **strand** of its
+own: one line of work, made where it starts, under the op the thread is inside. A thread's work goes to a
+strand only while the strand is mounted on it, from `s.mount()` to `s.unmount()`; outside any strand it is
+the thread's own. A task handed to a pool runs in its strand with `mount`:
 
 ```kotlin
 op(BATCH) {
     roots.map { root ->
         val s = strand()                                   // under BATCH, made on this thread
-        pool.submit(Callable { s.proceed { op(RESOLVE) { resolve(root) } } })
+        pool.submit(Callable { s.mount { op(RESOLVE) { resolve(root) } } })
     }.forEach { it.get() }
 }
 ```
@@ -123,38 +124,40 @@ A request that waits for its reply marks its ops from any thread:
 
 ```kotlin
 val request = strand()                   // under the op this thread is inside
-request.enter(QUERY)                     // the query is out; this thread goes on with its own work
+request.open(QUERY)                      // the query is out; this thread goes on with its own work
 client.send(query).whenComplete { rows, _ ->
-    request.exit(QUERY)                  // on whatever thread runs the callback
-    request.proceed { toJson(rows) }     // the ops inside toJson go to the request
+    request.close(QUERY)                 // on whatever thread runs the callback
+    request.mount { toJson(rows) }       // the ops inside toJson go to the request
 }
 ```
 
-`s.enter` and `s.exit` take coarse ops only, and leave the thread in its own strand. `s.proceed { }` puts
-the strand on the thread for the block, for code with ops inside it: without it, the ops in `toJson` would
-go to the callback thread's own strand. `s.op(QUERY) { }` is `enter`, `proceed` and `exit` in one block.
+`s.open` and `s.close` take coarse ops only: each is `enter` or `exit` with the strand mounted for that one
+call, so the thread goes on with its own work. `s.mount { }` mounts the strand for the block, for code with
+ops inside it: without it, the ops in `toJson` would go to the callback thread's own work. `s.op(QUERY) { }`
+is `op(QUERY) { }` inside `s.mount { }`.
 `strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
 from `currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
 
-A bare `op`, `enter` or `exit` acts on the strand on the thread now: the thread's own, or one `proceed` put
-there. Every op follows one rule: **an op closes as the last one open in its own strand**. An op closed
-anywhere else fails the run, and one left open at `stop()` is named there.
+A bare `op`, `enter` or `exit` acts on the line of work on the thread now: the strand mounted there, or the
+thread's own work. `currentStrand()` is the strand mounted, or null; `currentStrand() ?: strand()` gives a
+helper the caller's strand, or a new one. Every op follows one rule: **an op closes as the last one open in
+its own line of work**. An op closed anywhere else fails the run, and one left open at `stop()` is named there.
 
-**Coroutines:** `op { }` and `proceed { }` run on one thread, so keep suspend calls out of them. Put
-`s.enter` and `s.exit` around a suspend call instead:
+**Coroutines:** `op { }` and `mount { }` run on one thread, so keep suspend calls out of them. Put
+`s.open` and `s.close` around a suspend call instead:
 
 ```kotlin
 val s = strand()
-s.enter(FETCH)
+s.open(FETCH)
 val page = client.get(url)               // suspends, and may resume on another thread
-s.exit(FETCH)
-s.proceed { parse(page) }                // no suspend call inside
+s.close(FETCH)
+s.mount { parse(page) }                  // no suspend call inside
 ```
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
-A fine op stays on one thread: no other strand may come onto its thread while it is open, by `proceed`,
-and the run fails if one does.
+A fine op stays on one thread: no other strand may come onto its thread while it is open, by `mount`,
+`s.open` or `s.close`, and the run fails if one does.
 
 ### A boundary that is not a block
 
@@ -168,11 +171,11 @@ Profiler.expectBalanced()   // where no label should be open
 
 `enter` and `exit` have no `finally`, so an exception between them leaves the label set. TickSnick
 finds such a leak when a label around it closes, at an `exit` that names another label, at the end of a
-`proceed` block for a fine label, and at `expectBalanced()`. It stops
+`unmount()` for a fine label, and at `expectBalanced()`. It stops
 the session there: every sample after it would be charged to the wrong op. An `exit` with nothing open
 is ignored, as a library's "after" callback without its "before" is harmless; but when its label is
 still open in another thread at `stop()`, it was entered in one thread and exited in another, and the run
-fails: across threads, `enter` and `exit` it on a strand. The run has failed: its report says why and shows no figures, and a profile
+fails: across threads, `open` and `close` it on a strand. The run has failed: its report says why and shows no figures, and a profile
 leaves it out. TickSnick never reports figures it knows are false, so there is no switch to profile
 anyway. A label still open at `stop()` is a warning instead. Where the labels are in code you cannot
 fix, label one level up, where a `finally` fits.
@@ -226,11 +229,11 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
   past the coarse ones.
 - A scope is not allocated: each op has one, made at startup. A coarse execution is still an object
   of its own.
-- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.core.Strand`), then `s.enter(QUERY)` and
-  `s.exit(QUERY)` from any thread, and `try (var p = s.proceed()) { parse(); }` to put it on a thread.
-  `Profiler.currentStrand()` is the strand on this thread now, `Profiler.currentExecution()` the execution
-  it is inside.
-- Keys: `s.exit(QUERY, request.id)`, or `Profiler.exitCoarse(QUERY, key)`, keeps the key of a slow execution.
+- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.core.Strand`), then `s.open(QUERY)` and
+  `s.close(QUERY)` from any thread, and `try (var m = s.mount()) { parse(); }` to mount it on a thread:
+  closing `m` is `s.unmount()`. `Profiler.currentStrand()` is the strand mounted on this thread, or null,
+  and `Profiler.currentExecution()` the execution the thread is inside.
+- Keys: `s.close(QUERY, request.id)`, or `Profiler.exitCoarse(QUERY, key)`, keeps the key of a slow execution.
 - `Profiler.fine(LOOKUP, keys.size())` is `op(LOOKUP, times = keys.size) { }`.
 - Families: `LEVEL.get(depth)`, and `Profiler.registerCoarse("resolve", Kind.class)` for an enum.
 - Settings by position, from the left: `Profiler.start(1.0, WaitStrategy.PARK)`.
@@ -298,8 +301,9 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   `Allocated` leaves out. Most of it is two `System.nanoTime()` calls, so it costs more where
   `nanoTime` is slow, as on some VMs.
   `Allocated` adds about 30 ns, and each registered fine label about 0.5 ns.
-- **A strand:** `strand()` makes one object, and `s.proceed { }` costs about 10 ns. An op opened with
-  `s.enter` and closed with `s.exit` costs about 60 ns, about 15 ns more than in `op { }`.
+- **A strand:** `strand()` makes one object, and `s.mount { }` costs about 10 ns. An op opened with
+  `s.open` and closed with `s.close` costs about 85 ns, about 40 ns more than in `op { }`: each of the two
+  mounts the strand for its one call.
 - **In the background:** a body timed once a second, under 0.1% of a core; the CPU clock read from the
   OS once a second, on Windows by a `typeperf` process; and a few ms at `stop()`.
 - **On your program** the cost is per label entered, not per second of work: a fine label on a 50 ns
@@ -345,7 +349,7 @@ any order.
   40% if removing it would also remove work it causes elsewhere. It can also be worth less, if the
   work moves somewhere else.
 - **It does not follow coroutines by itself.** Mark them with strands (see Threads). A suspend call inside
-  `op { }` or `proceed { }` that resumes on another thread fails the run; resumed on the same thread, after
+  `op { }` or `mount { }` that resumes on another thread fails the run; resumed on the same thread, after
   other coroutines ran there, their time can go to the wrong op unnoticed.
 - **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
   there are many.
@@ -369,12 +373,12 @@ In `com.ticksnick.core`:
 | primitive | what it does |
 |---|---|
 | `strand(parent)` | makes a strand under an execution, or under nothing |
-| `currentStrand()` | the strand on this thread now: its own, or one a `proceed` put on it |
+| `currentStrand()` | the strand mounted on this thread, or null |
 | `currentExecution()` | the execution this thread is inside |
-| `s.enter(X)` | opens the coarse op `X` in strand `s`, from any thread |
-| `s.exit(X, key)` | closes it, from any thread; keeps `key` if the execution is among the slowest, for the report to name |
-| `s.proceed()`, `p.close()` | put strand `s` on this thread, until the scope `p` is closed |
-| `enter(X)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread: a fine op has no strand |
+| `s.mount()`, `s.unmount()` | mount strand `s` on this thread, and take it off: the work between goes to `s` |
+| `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
+| `exit(X, key)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
+| `enter(X)`, `enter(X, n)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted once or `n` times |
 
 ### Convenient forms
 
@@ -383,15 +387,14 @@ only written shorter, for speed:
 
 | form | defined as |
 |---|---|
-| `s.exit(X)` | `s.exit(X, null)`: no key kept |
-| `op(X) { body }`, `X` coarse | `val s = currentStrand(); s.enter(X); try { body } finally { s.exit(X) }` |
-| `enter(X)`, `exit(X)`, `exit(X, key)`, `X` coarse | `currentStrand().enter(X)`, `currentStrand().exit(X)`, `currentStrand().exit(X, key)` |
-| `op(X) { body }`, `X` fine | `enter(X); try { body } finally { exit(X) }` |
+| `exit(X)`, `X` coarse | `exit(X, null)`: no key kept |
+| `op(X) { body }` | `enter(X); try { body } finally { exit(X) }` |
 | `op(X, times = n) { body }` | `enter(X, n); try { body } finally { exit(X) }` |
+| `op(X, key = { k }) { body }` | `enter(X); try { body } finally { exit(X, k) }`; `k` is read only for the slowest |
 | `strand()` | `strand(currentExecution())` |
-| `s.proceed { body }` | `val p = s.proceed(); try { body } finally { p.close() }` |
-| `s.op(X) { body }`, `X` coarse | `s.enter(X); try { s.proceed { body } } finally { s.exit(X) }` |
-| `op(X, key = { k }) { body }` | `val s = currentStrand(); s.enter(X); try { body } finally { s.exit(X, k) }`; `k` is read only for the slowest |
+| `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
+| `s.op(X) { body }` | `s.mount { op(X) { body } }` |
+| `s.open(X)`, `s.close(X)`, `s.close(X, key)` | `s.mount { enter(X) }`, `s.mount { exit(X) }`, `s.mount { exit(X, key) }` |
 
 A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
 the definition would close `X` early.
@@ -423,8 +426,10 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **fork** - the first op of a strand made under another op: it runs beside that op, its **origin**, not
   in it. The wall table shows it under its origin, marked `>`, with no
   `% parent`.
-- **strand** - one line of work and the ops it has open: a thread's own, or one made by `strand()` for a
-  request or a task, which `proceed` puts on a thread and which waits on none in between.
+- **strand** - a line of work that is not a thread's own: made by `strand()` for a request or a task, on a
+  thread while mounted there, and on none while it waits.
+- **line of work** - a strand, or a thread's work outside any strand. An op nests, and closes, in its line
+  of work.
 - **off thread** - a strand on no thread with an op open: a request waiting for its reply, or for a free
   thread.
 - **primitive** - a function of the API that no other can be written with, in `com.ticksnick.core`. Every

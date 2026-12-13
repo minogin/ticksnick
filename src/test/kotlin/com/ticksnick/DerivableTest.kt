@@ -7,6 +7,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -87,17 +88,16 @@ class DerivableTest {
     }
 
     @Test
-    fun `op of a coarse op is enter and exit on the current strand around the body`() = same(
+    fun `op of a coarse op is enter and exit around the body`() = same(
         { op(batch) { repeat(3) { op(work) { body() } } } },
         {
             op(batch) {
                 repeat(3) {
-                    val s = currentStrand()
-                    s.enter(work)
+                    enter(work)
                     try {
                         body()
                     } finally {
-                        s.exit(work)
+                        exit(work)
                     }
                 }
             }
@@ -110,36 +110,16 @@ class DerivableTest {
         {
             op(batch) {
                 runCatching {
-                    val s = currentStrand()
-                    s.enter(work)
+                    enter(work)
                     try {
                         body(); error("boom")
                     } finally {
-                        s.exit(work)
+                        exit(work)
                     }
                 }
             }
         },
     )
-
-    @Test
-    fun `a bare coarse enter and exit are the current strand's`() = same(
-        { op(batch) { enter(work); body(); exit(work) } },
-        { op(batch) { currentStrand().enter(work); body(); currentStrand().exit(work) } },
-    )
-
-    @Test
-    fun `a bare coarse enter and exit inside a proceed are the strand's that proceed put on`() {
-        same(
-            { op(batch) { val s = strand(); onAnotherThread { s.proceed { enter(work); body(); exit(work) } } } },
-            {
-                op(batch) {
-                    val s = strand()
-                    onAnotherThread { s.proceed { currentStrand().enter(work); body(); currentStrand().exit(work) } }
-                }
-            },
-        )
-    }
 
     @Test
     fun `op of a fine op is the fine enter and exit around the body`() = same(
@@ -173,22 +153,22 @@ class DerivableTest {
 
     @Test
     fun `strand() is a strand made under the current execution`() = same(
-        { op(batch) { val s = strand(); onAnotherThread { s.proceed { op(work) { body() } } } } },
-        { op(batch) { val s = strand(currentExecution()); onAnotherThread { s.proceed { op(work) { body() } } } } },
+        { op(batch) { val s = strand(); onAnotherThread { s.mount { op(work) { body() } } } } },
+        { op(batch) { val s = strand(currentExecution()); onAnotherThread { s.mount { op(work) { body() } } } } },
     )
 
     @Test
-    fun `a strand's proceed block is proceed and close around the body`() = same(
-        { op(batch) { val s = strand(); onAnotherThread { s.proceed { op(work) { body() } } } } },
+    fun `a strand's mount block is mount and unmount around the body`() = same(
+        { op(batch) { val s = strand(); onAnotherThread { s.mount { op(work) { body() } } } } },
         {
             op(batch) {
                 val s = strand()
                 onAnotherThread {
-                    val p = s.proceed()
+                    s.mount()
                     try {
                         op(work) { body() }
                     } finally {
-                        p.close()
+                        s.unmount()
                     }
                 }
             }
@@ -196,59 +176,80 @@ class DerivableTest {
     )
 
     @Test
-    fun `a strand's op of a coarse op is its enter, its proceed around the body, and its exit`() = same(
-        { op(batch) { val s = strand(); onAnotherThread { repeat(2) { s.op(work) { body() } } } } },
+    fun `a strand's mount scope closes as unmount does`() = same(
+        { op(batch) { val s = strand(); onAnotherThread { s.mount().use { op(work) { body() } } } } },
         {
             op(batch) {
                 val s = strand()
                 onAnotherThread {
-                    repeat(2) {
-                        s.enter(work)
-                        try {
-                            s.proceed { body() }
-                        } finally {
-                            s.exit(work)
-                        }
+                    s.mount()
+                    try {
+                        op(work) { body() }
+                    } finally {
+                        s.unmount()
                     }
                 }
             }
         },
+    )
+
+    @Test
+    fun `a strand's op of a coarse op is the op inside its mount`() = same(
+        { op(batch) { val s = strand(); onAnotherThread { repeat(2) { s.op(work) { body() } } } } },
+        { op(batch) { val s = strand(); onAnotherThread { repeat(2) { s.mount { op(work) { body() } } } } } },
     )
 
     @Test
     fun `a strand's op of a coarse op on the thread the strand is on is the same`() = same(
-        { op(batch) { val s = strand(); s.proceed { s.op(work) { body() } } } },
+        { op(batch) { val s = strand(); s.mount { s.op(work) { body() } } } },
+        { op(batch) { val s = strand(); s.mount { s.mount { op(work) { body() } } } } },
+    )
+
+    @Test
+    fun `a strand's op of a fine op is the fine op inside its mount`() = same(
+        { op(batch) { val s = strand(); onAnotherThread { s.op(step) { } } } },
+        { op(batch) { val s = strand(); onAnotherThread { s.mount { op(step) { } } } } },
+    )
+
+    @Test
+    fun `a strand's open and close are enter and exit inside a mount`() = same(
+        { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work) } } },
         {
             op(batch) {
                 val s = strand()
-                s.proceed {
-                    s.enter(work)
-                    try {
-                        s.proceed { body() }
-                    } finally {
-                        s.exit(work)
-                    }
-                }
+                s.mount(); enter(work); s.unmount()
+                onAnotherThread { s.mount(); exit(work); s.unmount() }
             }
         },
     )
 
     @Test
-    fun `a strand's op of a fine op is its proceed around the fine op`() = same(
-        { op(batch) { val s = strand(); onAnotherThread { s.op(step) { } } } },
-        { op(batch) { val s = strand(); onAnotherThread { s.proceed { op(step) { } } } } },
+    fun `a strand's open and close on the thread the strand is on are the same`() = same(
+        { op(batch) { val s = strand(); s.mount { s.open(work); body(); s.close(work) } } },
+        { op(batch) { val s = strand(); s.mount { s.mount(); enter(work); s.unmount(); body(); s.mount(); exit(work); s.unmount() } } },
     )
+
+    @Test
+    fun `a strand's open inside a fine op fails the run, as its mount does`() {
+        // A failed run keeps no rows, so the two are compared by their failure alone.
+        val form = recorded { op(batch) { val s = strand(); op(step) { s.open(work) }; onAnotherThread { s.close(work) } } }
+        val spelling = recorded {
+            op(batch) { val s = strand(); op(step) { s.mount(); enter(work); s.unmount() }; onAnotherThread { s.close(work) } }
+        }
+        assertEquals(spelling, form, "the form failed otherwise than its spelling")
+        assertTrue("came onto its thread" in form, "an open inside a fine op passed: $form")
+    }
 
     @Test
     fun `Java's coarse block is enterCoarse and exitCoarse around the body`() = same(
         { op(batch) { Profiler.coarse(work).use { body() } } },
         {
             op(batch) {
-                currentStrand().enter(work)
+                enter(work)
                 try {
                     body()
                 } finally {
-                    currentStrand().exit(work)
+                    exit(work)
                 }
             }
         },
@@ -276,12 +277,11 @@ class DerivableTest {
         {
             op(batch) {
                 for (k in listOf("a", "b", "c")) {
-                    val s = currentStrand()
-                    s.enter(work)
+                    enter(work)
                     try {
                         body()
                     } finally {
-                        s.exit(work, k)
+                        exit(work, k)
                     }
                 }
             }
@@ -291,44 +291,42 @@ class DerivableTest {
     @Test
     fun `a keyed op block with a null key keeps none`() = same(
         { op(batch) { op(work, key = { null }) { body() } } },
-        { op(batch) { val s = currentStrand(); s.enter(work); try { body() } finally { s.exit(work, null) } } },
+        { op(batch) { enter(work); try { body() } finally { exit(work, null) } } },
     )
 
     @Test
-    fun `a strand's exit without a key is its exit with a null key`() = same(
-        { op(batch) { val s = strand(); s.enter(work); onAnotherThread { s.exit(work) } } },
-        { op(batch) { val s = strand(); s.enter(work); onAnotherThread { s.exit(work, null) } } },
+    fun `a bare coarse exit without a key is its exit with a null key`() = same(
+        { op(batch) { enter(work); body(); exit(work) } },
+        { op(batch) { enter(work); body(); exit(work, null) } },
     )
 
     @Test
-    fun `a bare coarse exit with a key is the current strand's`() = same(
-        { op(batch) { enter(work); body(); exit(work, "k") } },
-        { op(batch) { currentStrand().enter(work); body(); currentStrand().exit(work, "k") } },
+    fun `a strand's close without a key is its close with a null key`() = same(
+        { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work) } } },
+        { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work, null) } } },
     )
 
     @Test
-    fun `a strand's exit with a key from another thread keeps the key`() {
-        val keys = recorded { op(batch) { val s = strand(); s.enter(work); onAnotherThread { s.exit(work, "request-7") } } }
+    fun `a strand's close with a key from another thread keeps the key`() {
+        val keys = recorded { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work, "request-7") } } }
         assertTrue("keys [request-7]" in keys, "the key was not kept:\n$keys")
     }
 
     @Test
-    fun `a thread's own strand fails the run when marked from another thread`() {
+    fun `currentStrand is the strand mounted on this thread, or null`() {
         Profiler.start()
-        val own = currentStrand()
-        onAnotherThread { own.enter(work) }
-        val run = Profiler.stop()
-        assertEquals(
-            true, run.failure?.contains("was put on"),
-            "marking a thread's own strand from another thread passed: ${run.failure}"
-        )
-    }
-
-    @Test
-    fun `currentStrand on a thread with nothing put on it is the thread's own, and marks like a bare op`() {
-        Profiler.start()
-        op(batch) { currentStrand().enter(work); currentStrand().exit(work) }
-        val run = Profiler.stop()
-        assertNull(run.failure)
+        assertNull(currentStrand(), "a thread's own work was handed out as a strand")
+        val s = strand(null)
+        val t = strand(null)
+        s.mount {
+            assertSame(s, currentStrand())
+            t.mount { assertSame(t, currentStrand()) }
+            assertSame(s, currentStrand())
+        }
+        assertNull(currentStrand())
+        var other: Strand? = s
+        onAnotherThread { other = currentStrand() }
+        assertNull(other, "another thread's own work was handed out as a strand")
+        assertNull(Profiler.stop().failure)
     }
 }

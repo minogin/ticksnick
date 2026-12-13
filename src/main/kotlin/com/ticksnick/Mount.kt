@@ -1,7 +1,6 @@
 package com.ticksnick
 
 import com.ticksnick.core.Strand
-import com.ticksnick.core.StrandScope
 
 /** The furthest [OpSlot.unwindTo] walks: past the depth any program nests, short of a cycle. */
 internal const val MAX_UNWIND = 1 shl 16
@@ -9,11 +8,14 @@ internal const val MAX_UNWIND = 1 shl 16
 /** Strands one on another a thread holds room for before its frames grow. */
 internal const val MOUNT_FRAMES = 4
 
-/** A thread's own strand, the one it starts with. */
+/**
+ * A thread's own work, outside any strand: its context, made with its slot. Not a strand to the user: it never
+ * leaves its thread, `currentStrand()` never hands it out, and `mount` refuses it.
+ */
 @PublishedApi
 internal const val OWN = 0
 
-/** A strand made by `strand()`, put on a thread by `proceed` and moved between threads by hand. */
+/** A strand made by `strand()`, mounted on a thread by `mount` and moved between threads by hand. */
 @PublishedApi
 internal const val MADE = 2
 
@@ -33,17 +35,6 @@ internal fun Strand.hasOpen(): Boolean {
     return x != null && x !== bottom
 }
 
-/**
- * Lets [c] go from this thread after an [Strand.enter] or [Strand.exit] that did not put it on: listed
- * while it has something open, and a line in the log, as [takeOff] does.
- */
-internal fun OpSlot.setDown(c: Strand) {
-    if (c.hasOpen()) park(c)
-    val listed = Strand.PARKED_ON.getOpaque(c) != null
-    Strand.ON.setRelease(c, null)
-    if (listed) note(c)
-}
-
 /** A strand put on a thread, with what its mount saved, put back when it comes off. Made once per depth, reused. */
 internal class Frame {
     @JvmField var context: Strand? = null
@@ -57,11 +48,11 @@ internal class Frame {
      */
     @JvmField var savedCurrent: Int = NO_OP
 
-    /** Times it was put on again while on top, `proceed` inside `proceed`: each comes off before it does. */
+    /** Times it was put on again while on top, `mount` inside `mount`: each comes off before it does. */
     @JvmField var remounts: Int = 0
 
-    /** Put on by `mount()`, so another thread's `mount()` may take it over. */
-    @JvmField var byMount: Boolean = false
+    /** Put on by `resume()`, so another thread's `resume()` may take it over. */
+    @JvmField var byResume: Boolean = false
 }
 
 /** How a failure names a strand: `thread 'main'`, `the strand made by strand()`, `coroutine#5 launched in 'x'`. */
@@ -85,16 +76,16 @@ internal fun describeThread(t: Thread?): String = when {
 /**
  * Puts [c] on this thread: saves the thread's fine depth in a frame, and makes [c]'s innermost what the
  * thread is inside. False, and the run fails, when [c] is on another thread already: a strand is one
- * line of work, on one thread at a time - but for the hand-over a `mount()` [byMount] may make, see
- * [Strand.mount].
+ * line of work, on one thread at a time - but for the hand-over a `resume()` [byResume] may make, see
+ * [Strand.resume]. A thread's own work is never mounted: it is not a strand, and no `on` marks it.
  */
 @PublishedApi
-internal fun OpSlot.mount(c: Strand, byMount: Boolean = false): Boolean {
+internal fun OpSlot.mount(c: Strand, byResume: Boolean = false): Boolean {
     if (context === c && frameCount > 0) {
         frames[frameCount - 1]!!.remounts++
         return true
     }
-    val taken = if (byMount) c.markOn(this) else Strand.ON.compareAndSet(c, null, this)
+    val taken = c.kind != OWN && (if (byResume) c.markOn(this) else Strand.ON.compareAndSet(c, null, this))
     if (!taken) {
         Profiler.failInUse(c, this)
         return false
@@ -108,7 +99,7 @@ internal fun OpSlot.mount(c: Strand, byMount: Boolean = false): Boolean {
         Profiler.failFineSwitch(Profiler.nameOf(fine), c.describe(), suspended = false)
         setOpaque(NO_OP)
     }
-    pushFrame(c, byMount, fine)
+    pushFrame(c, byResume, fine)
     setContextOpaque(c)
     // Back from waiting: the sampler counts it on no thread until it reads this, then leaves it to the walk.
     if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
@@ -116,8 +107,8 @@ internal fun OpSlot.mount(c: Strand, byMount: Boolean = false): Boolean {
 }
 
 /**
- * Marks [c] on this thread for a `mount()`. Refused when it is on another thread by `proceed`, or by a
- * `mount()` not on top there: two lines of work in one context. On top there by `mount()`, it is a
+ * Marks [c] on this thread for a `resume()`. Refused when it is on another thread by `mount`, or by a
+ * `resume()` not on top there: two lines of work in one context. On top there by `resume()`, it is a
  * coroutine resumed here before that thread has let it go, which runs none of its work by now: taken.
  * That thread still shows what the coroutine left open as it suspended, which must hold no fine op: its
  * `op` block, ending here, will put that thread's label back before that thread can look.
@@ -126,7 +117,7 @@ private fun Strand.markOn(slot: OpSlot): Boolean {
     while (true) {
         val o = Strand.ON.getAcquire(this) as OpSlot?
         if (o == null) break
-        if (o.onTopByMount(this)) {
+        if (o.onTopByResume(this)) {
             o.fineLeftOnTop()?.let { Profiler.failFineSwitch(Profiler.nameOf(it), describe(), suspended = true) }
             break
         }
@@ -138,7 +129,7 @@ private fun Strand.markOn(slot: OpSlot): Boolean {
     return true
 }
 
-/** Takes [c] off this thread at the end of a `proceed` block, on the thread it began on. See [takeOff]. */
+/** Takes [c] off this thread at the end of a `mount { }` block, on the thread it began on. See [takeOff]. */
 @PublishedApi
 internal fun OpSlot.unmount(c: Strand) {
     if (Thread.currentThread().threadId() != threadId) {
@@ -146,18 +137,18 @@ internal fun OpSlot.unmount(c: Strand) {
         Profiler.failMoved(c, this)
         return
     }
-    takeOff(c, byMount = false)
+    takeOff(c, byResume = false)
 }
 
 /**
  * Takes [c] off this thread, the calling one, and puts back the strand below it. A fine label opened
  * while [c] was on must be closed by now, since a fine op stays in one strand - at a coroutine's
- * suspension, [suspending], as at the end of a block. [c] keeps its innermost; nothing of it is written
- * but its mark, and that only while the mark is this thread's: another thread's `mount()` may have taken
+ * suspension, [suspending], as at [Strand.unmount]. [c] keeps its innermost; nothing of it is written
+ * but its mark, and that only while the mark is this thread's: another thread's `resume()` may have taken
  * it meanwhile.
  */
 @PublishedApi
-internal fun OpSlot.takeOff(c: Strand, byMount: Boolean, suspending: Boolean = false) {
+internal fun OpSlot.takeOff(c: Strand, byResume: Boolean, suspending: Boolean = false) {
     val f = frameOf(c)
     if (f < 0) {
         // Not on this thread: taken off already, or closed on a thread it was not put on.
@@ -171,15 +162,15 @@ internal fun OpSlot.takeOff(c: Strand, byMount: Boolean, suspending: Boolean = f
         frame.remounts--
         return
     }
-    // A `mount()` inside the block was never closed: taken off too.
+    // A `mount()` inside the block was never unmounted: taken off too.
     if (f < top) Profiler.failMountLeftOn(c, context)
     if (depth > frame.savedDepth || getOpaque() != frame.savedCurrent) {
         // Closed here, on the thread that opened it; its `exit` elsewhere finds nothing open, and is ignored.
         val left = Profiler.nameOf(if (depth > frame.savedDepth) entered[depth - 1] else getOpaque())
         when {
             suspending -> Profiler.failFineSwitch(left, c.describe(), suspended = true)
-            byMount -> Profiler.failLeftOpen(left, "`close()` of `mount()`")
-            else -> Profiler.failLeftOpen(left, "the end of `proceed`")
+            byResume -> Profiler.failLeftOpen(left, "`close()` of `resume()`")
+            else -> Profiler.failLeftOpen(left, "`unmount()`")
         }
         setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
@@ -210,14 +201,14 @@ private fun Strand.letGo(slot: OpSlot) {
 }
 
 /** Saves this thread's fine depth, and the fine label it showed, as [c] comes on. */
-private fun OpSlot.pushFrame(c: Strand, byMount: Boolean, fine: Int) {
+private fun OpSlot.pushFrame(c: Strand, byResume: Boolean, fine: Int) {
     if (frameCount == frames.size) frames = frames.copyOf(frameCount * 2)
     val f = frames[frameCount] ?: Frame().also { frames[frameCount] = it }
     f.context = c
     f.savedDepth = depth
     f.savedCurrent = fine
     f.remounts = 0
-    f.byMount = byMount
+    f.byResume = byResume
     OpSlot.FRAME_COUNT.setRelease(this, frameCount + 1)
 }
 
@@ -246,13 +237,13 @@ private fun OpSlot.fineLeftOnTop(): Int? {
     }
 }
 
-/** Whether [c] is on top of this thread, put there by `mount()`. Read by another thread, to take [c] over. */
-private fun OpSlot.onTopByMount(c: Strand): Boolean {
+/** Whether [c] is on top of this thread, put there by `resume()`. Read by another thread, to take [c] over. */
+private fun OpSlot.onTopByResume(c: Strand): Boolean {
     val n = OpSlot.FRAME_COUNT.getAcquire(this) as Int
     val fs = frames
     if (n <= 0 || n > fs.size) return false
     val f = fs[n - 1] ?: return false
-    return f.context === c && f.byMount
+    return f.context === c && f.byResume
 }
 
 /**

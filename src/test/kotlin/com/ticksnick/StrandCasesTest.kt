@@ -67,7 +67,7 @@ class StrandCasesTest {
         supplyAsync({ "rows" }, delayedExecutor(ms, MILLISECONDS))
 
     private fun <T> CompletableFuture<T>.exitOnComplete(s: Strand, l: CoarseOp): CompletableFuture<T> =
-        whenComplete { _: T?, _: Throwable? -> s.exit(l) }
+        whenComplete { _: T?, _: Throwable? -> s.close(l) }
 
     /** Runs [case] once to warm it, then once under a session, and gives the profile of that run. */
     private fun profile(case: () -> Unit): Profile {
@@ -117,9 +117,9 @@ class StrandCasesTest {
             op(query1) { t = thread { blockingQuery() } }
             val s = strand()
             val t2 = thread {
-                s.enter(query2)
+                s.open(query2)
                 blockingQuery()
-                s.exit(query2)
+                s.close(query2)
             }
             work(WORK_MS)
             t.join()
@@ -131,32 +131,32 @@ class StrandCasesTest {
         op(batch) {
             val q1 = strand()
             val q2 = strand()
-            q1.enter(query1)
-            q2.enter(query2)
+            q1.open(query1)
+            q2.open(query2)
             work(WORK_MS)
-            q1.exit(query1)
-            q2.exit(query2)
+            q1.close(query1)
+            q2.close(query2)
         }
     }
 
     private fun `off thread halved`() {
         op(batch) {
             val q = strand()
-            q.enter(query)
-            val t = thread { q.proceed { work(WORK_MS / 2) } }
+            q.open(query)
+            val t = thread { q.mount { work(WORK_MS / 2) } }
             work(WORK_MS)
             t.join()
-            q.exit(query)
+            q.close(query)
         }
     }
 
     private fun `non blocking query, batch works`() {
         op(batch) {
             val qs = strand()
-            qs.enter(query1)
+            qs.open(query1)
             val f = nonBlockingQuery().exitOnComplete(qs, query1)
             val qs2 = strand()
-            qs2.enter(query2)
+            qs2.open(query2)
             val f2 = nonBlockingQuery().exitOnComplete(qs2, query2)
             work(WORK_MS)
             f.join()
@@ -167,10 +167,10 @@ class StrandCasesTest {
     private fun `non blocking query, batch waits`() {
         op(batch) {
             val qs = strand()
-            qs.enter(query1)
+            qs.open(query1)
             val f = nonBlockingQuery().exitOnComplete(qs, query1)
             val qs2 = strand()
-            qs2.enter(query2)
+            qs2.open(query2)
             val f2 = nonBlockingQuery().exitOnComplete(qs2, query2)
             Thread.sleep(WORK_MS)
             f.join()
@@ -181,10 +181,10 @@ class StrandCasesTest {
     private fun `awaits in a loop`() {
         op(batch) {
             val qs = strand()
-            qs.enter(query1)
+            qs.open(query1)
             nonBlockingQuery(WORK_MS).exitOnComplete(qs, query1).join()
             val qs2 = strand()
-            qs2.enter(query2)
+            qs2.open(query2)
             nonBlockingQuery(WORK_MS).exitOnComplete(qs2, query2).join()
         }
     }
@@ -192,10 +192,10 @@ class StrandCasesTest {
     private fun `awaits together`() {
         op(batch) {
             val qs = strand()
-            qs.enter(query1)
+            qs.open(query1)
             val f = nonBlockingQuery(WORK_MS).exitOnComplete(qs, query1)
             val qs2 = strand()
-            qs2.enter(query2)
+            qs2.open(query2)
             val f2 = nonBlockingQuery(WORK_MS).exitOnComplete(qs2, query2)
             f.join()
             f2.join()
@@ -205,9 +205,9 @@ class StrandCasesTest {
     private fun `awaits half time`() {
         op(batch) {
             val qs = strand()
-            qs.enter(query)
+            qs.open(query)
             nonBlockingQuery(WORK_MS / 2)
-                .thenAccept { qs.proceed { work(WORK_MS / 2) } }
+                .thenAccept { qs.mount { work(WORK_MS / 2) } }
                 .exitOnComplete(qs, query)
                 .join()
         }
@@ -217,14 +217,14 @@ class StrandCasesTest {
         op(batch) {
             val qs = strand()
             val qs2 = strand()
-            qs.enter(query)
-            qs2.enter(query)
+            qs.open(query)
+            qs2.open(query)
             val f = nonBlockingQuery(WORK_MS)
             val f2 = nonBlockingQuery(WORK_MS)
             f.join()
             f2.join()
-            qs.exit(query)
-            qs2.exit(query)
+            qs.close(query)
+            qs2.close(query)
         }
     }
 
@@ -232,7 +232,7 @@ class StrandCasesTest {
         op(batch) {
             repeat(5) {
                 val qs = strand()
-                qs.enter(query)
+                qs.open(query)
                 nonBlockingQuery(WORK_MS / 5).exitOnComplete(qs, query).join()
             }
         }
@@ -242,7 +242,7 @@ class StrandCasesTest {
         op(batch) {
             (1..5).map {
                 val qs = strand()
-                qs.enter(query)
+                qs.open(query)
                 nonBlockingQuery(WORK_MS / 5).exitOnComplete(qs, query)
             }.forEach { it.join() }
         }
@@ -253,29 +253,29 @@ class StrandCasesTest {
             val c1 = strand()
             val c2 = strand()
             val c3 = strand()
-            c1.enter(coroutine1)
-            c2.enter(coroutine2)
-            c3.enter(coroutine3)
-            c1.proceed { work(WORK_MS) }
-            c1.exit(coroutine1)
-            c2.proceed { work(WORK_MS / 2) }
-            c3.proceed { work(WORK_MS / 2) }
-            c2.exit(coroutine2)
-            c3.exit(coroutine3)
+            c1.open(coroutine1)
+            c2.open(coroutine2)
+            c3.open(coroutine3)
+            c1.mount { work(WORK_MS) }
+            c1.close(coroutine1)
+            c2.mount { work(WORK_MS / 2) }
+            c3.mount { work(WORK_MS / 2) }
+            c2.close(coroutine2)
+            c3.close(coroutine3)
         }
     }
 
     private fun `fork with only a fine op`() {
         op(batch) {
             val s = strand()
-            thread { s.proceed { op(step) { work(WORK_MS) } } }.join()
+            thread { s.mount { op(step) { work(WORK_MS) } } }.join()
         }
     }
 
     private fun `fork with a coarse op`() {
         op(batch) {
             val s = strand()
-            thread { s.proceed { op(work) { work(WORK_MS) } } }.join()
+            thread { s.mount { op(work) { work(WORK_MS) } } }.join()
         }
     }
 
@@ -283,7 +283,7 @@ class StrandCasesTest {
         op(batch) {
             val s = strand()
             thread {
-                s.proceed {
+                s.mount {
                     op(work1) { op(step) { work(WORK_MS / 2) } }
                     op(work2) { op(step) { work(WORK_MS / 2) } }
                 }
@@ -524,12 +524,12 @@ class StrandCasesTest {
         Profiler.start()
         op(batch) {
             s = strand()
-            s.enter(query)
+            s.open(query)
         }
         val run = try {
             Profiler.stop()
         } finally {
-            s.exit(query)
+            s.close(query)
         }
         assertEquals(1, run.openExecutionsAtEndByName["case-query"], "${run.openExecutionsAtEndByName}")
         val text = Profile("p", listOf(Path.of("0.tsr")), listOf(run)).render()

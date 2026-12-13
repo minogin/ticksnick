@@ -76,8 +76,8 @@ class SampledTimeTest {
 
     /** A query out for [ms] on no thread: entered here, exited on a timer thread. */
     private fun send(s: Strand, l: CoarseOp, ms: Long): CompletableFuture<Void> {
-        s.enter(l)
-        return runAsync({ s.exit(l) }, delayedExecutor(ms, MILLISECONDS))
+        s.open(l)
+        return runAsync({ s.close(l) }, delayedExecutor(ms, MILLISECONDS))
     }
 
     /** Runs [case] once to warm it, then once under a session, and gives the profile of that run. */

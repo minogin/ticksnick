@@ -375,7 +375,7 @@ internal fun coarseFloorNanos(share: Double, flatFloorNanos: Double, executionNa
  * Where a failure says a coroutine is the cause, the remedy: a block runs on one thread, and a suspension
  * inside it can move the coroutine to another thread, or run another coroutine on this one.
  */
-internal const val SUSPEND_REMEDY = "keep suspend calls out of `op { }` and `proceed { }`, and `enter` and `exit` the op on a strand around them"
+internal const val SUSPEND_REMEDY = "keep suspend calls out of `op { }` and `mount { }`, and `open` and `close` the op on a strand around them"
 
 // A label closed wrong (`closed-wrong`): it was not the last one open in its own context, so time
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names
@@ -396,10 +396,10 @@ internal fun movedMessage(closed: String, opened: String, closedIn: String): Str
     "${code(closed)} opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
             "a coroutine suspended inside it; $SUSPEND_REMEDY"
 
-/** An `op` block that ended under a strand a `proceed()` inside it left on the thread. */
+/** An `op` block that ended under a strand a `mount()` inside it left on the thread. */
 internal fun mountLeftMessage(closed: String, opened: String, closedIn: String): String =
     "${code(closed)} opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
-            "a `proceed()` inside it was not closed; open it with try-with-resources"
+            "a `mount()` inside it was not unmounted; use `mount { }`, or try-with-resources in Java"
 
 /** An `exit` that closes past a label an `op` block opened, or closes one an `op` block opened. */
 internal fun crossedMessage(closed: String, inner: String): String =
@@ -414,7 +414,7 @@ internal fun crossedMessage(closed: String, inner: String): String =
 /** An `exit` of a label not open in this thread's strand, while another was. */
 internal fun notOpenMessage(closed: String, closedIn: String, open: String): String =
     "${code(closed)} closed in $closedIn, where it was not open and ${code(open)} was, so time went to the wrong label${sym.dash}" +
-            "it was entered in another thread or coroutine; across threads, `enter` and `exit` it on a strand"
+            "it was entered in another thread or coroutine; across threads, `open` and `close` it on a strand"
 
 /** An `exit` of the execution a strand was made under: the strand closing the op that started it. */
 internal fun borrowedMessage(closed: String, opened: String, closedIn: String): String =
@@ -423,7 +423,7 @@ internal fun borrowedMessage(closed: String, opened: String, closedIn: String): 
 
 /**
  * The failure of a label left open where it must be closed (`left-open`): at `expectBalanced()`, and a fine
- * label at the end of `proceed`, which it must not cross. Names it, because its share is the one now wrong
+ * label at `unmount()`, which it must not cross. Names it, because its share is the one now wrong
  * and the reader has no other way to know which.
  */
 internal fun leftOpenMessage(label: String, place: String): String =
@@ -439,7 +439,7 @@ internal fun fineSuspendedMessage(label: String, context: String): String =
             "a fine op cannot span a suspension; close it first, or make ${code(label)} coarse"
 
 /**
- * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `proceed`, a
+ * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `mount`, a
  * coroutine resumed or started there. That strand's time would have gone to it.
  */
 internal fun fineCameOnMessage(label: String, context: String): String =
@@ -454,23 +454,23 @@ internal fun fineCameOnMessage(label: String, context: String): String =
 internal fun strayExitMessage(label: String, exits: Long, openIn: String, fine: Boolean): String =
     "${code(label)} was exited ${Run.plural(exits, "time")} in a thread or coroutine where it was not open, " +
             "and is still open in $openIn${sym.dash}it was entered in one thread or coroutine and exited in another; " +
-            if (fine) "a fine op stays on one thread, so make ${code(label)} coarse and `enter` and `exit` it on a strand"
-            else "across threads, `enter` and `exit` it on a strand"
+            if (fine) "a fine op stays on one thread, so make ${code(label)} coarse and `open` and `close` it on a strand"
+            else "across threads, `open` and `close` it on a strand"
 
 /** The failure of a strand put on a thread while on another (`in-use`): one line of work on two threads at once. */
 internal fun inUseMessage(context: String, thread: String, onThread: String): String =
     "$context was put on $thread while still on $onThread, so time went to the wrong label${sym.dash}" +
             "a strand is one line of work, on one thread at a time; for work in parallel, make a strand for each part"
 
-/** A `proceed` block that began in one thread and ended in another. */
+/** A `mount { }` block that began in one thread and ended in another, or an `unmount()` on another thread. */
 internal fun blockMovedMessage(began: String, ended: String): String =
-    "`proceed` began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +
+    "`mount { }` began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +
             "a coroutine suspended inside it; $SUSPEND_REMEDY"
 
-/** A `proceed` block that ended with a strand a `proceed()` inside it left on the thread. */
+/** A `mount { }` block, or an `unmount()`, that ended with a strand a `mount()` inside it left on the thread. */
 internal fun blockMountLeftMessage(stillOn: String): String =
-    "`proceed` ended while $stillOn was still on its thread, so time went to the wrong label${sym.dash}" +
-            "a `proceed()` inside it was not closed; open it with try-with-resources"
+    "`mount { }` ended while $stillOn was still on its thread, so time went to the wrong label${sym.dash}" +
+            "a `mount()` inside it was not unmounted; use `mount { }`, or try-with-resources in Java"
 
 /**
  * The failure of the sampler itself (`sampler-error`): it stopped on [e], so the rest of the session

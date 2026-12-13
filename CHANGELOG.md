@@ -4,6 +4,14 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **A thread is not a strand.** A thread's work goes to a strand only while the strand is mounted on it, from
+  `s.mount()` to `s.unmount()`; outside any strand the work is the thread's own, and no other thread can mount
+  it. `currentStrand()` is the strand mounted on the thread, or null: it gave the thread's own strand, which
+  failed the run once a reply came on another thread. `s.mount()` returns a scope whose `close()` is
+  `unmount()`, for try-with-resources in Java. `s.open(op)` and `s.close(op)` open and close a coarse op in a
+  strand from any thread, defined as `enter` and `exit` inside a mount, so inside a fine op they fail the run,
+  as a mount there does. Breaking: `s.proceed { }` is `s.mount { }`, `s.enter` and `s.exit` are `s.open` and
+  `s.close`, and the coarse `enter` and `exit` are primitives, imported from `com.ticksnick.core`.
 - **A sample counts the time its tick stood for:** the time since the tick before, less a pause in it.
   Counted 1 each and turned into time by the mean step, a stretch where ticks fell closer together than the
   mean read long, and a stretch where they fell further apart read short: an op waiting on no thread could

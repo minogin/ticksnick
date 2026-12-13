@@ -39,20 +39,20 @@ class OffThreadTest {
     /** Opens a request and [statements] statements under it on this thread, and sets them all down off it. */
     private fun open(statements: Int): Waiting {
         val r = strand(null)
-        val parent = r.proceed {
+        val parent = r.mount {
             Profiler.enter(request)
             Profiler.currentExecution()
         }
-        val ss = (1..statements).map { strand(parent).also { c -> c.proceed { Profiler.enter(statement) } } }
+        val ss = (1..statements).map { strand(parent).also { c -> c.mount { Profiler.enter(statement) } } }
         return Waiting(r, ss)
     }
 
     /** Answers [w]: its statements still open, then the request. */
     private fun close(w: Waiting, statements: List<Strand> = w.statements) {
         statements.forEach { c ->
-            c.proceed { Profiler.exit(statement) }
+            c.mount { Profiler.exit(statement) }
         }
-        w.request.proceed { Profiler.exit(request) }
+        w.request.mount { Profiler.exit(request) }
     }
 
     private fun nodeOf(p: Run, name: String): CoarseNode = p.coarseTree.flatMap { it.flatten() }.first { it.name == name }
@@ -109,7 +109,7 @@ class OffThreadTest {
         Profiler.start()
         val ws = (1..8).map { open(1) }
         Thread.sleep(100)
-        ws.map { w -> thread { w.request.proceed { Thread.sleep(100) } } }.forEach { it.join() }
+        ws.map { w -> thread { w.request.mount { Thread.sleep(100) } } }.forEach { it.join() }
         Thread.sleep(100)
         ws.forEach { close(it) }
         val p = Profiler.stop()
@@ -129,7 +129,7 @@ class OffThreadTest {
         Thread.sleep(200)
         ws.map { w ->
             thread {
-                w.statements[0].proceed {
+                w.statements[0].mount {
                     Profiler.exit(statement)
                     Thread.sleep(200)
                 }
@@ -155,7 +155,7 @@ class OffThreadTest {
         val go = java.util.concurrent.CountDownLatch(1)
         val ts = ws.map { w ->
             thread {
-                w.statements[0].proceed {
+                w.statements[0].mount {
                     on.countDown()
                     go.await()
                     Profiler.exit(statement)
@@ -202,7 +202,7 @@ class OffThreadTest {
     fun `requests set down by a thread that ended count in the next session`() {
         val ws = (1..8).map { open(1) }
         // Taken onto another thread and set down there: listed on its list, which goes when it ends.
-        thread { ws.forEach { w -> (w.statements + w.request).forEach { it.proceed { } } } }.join()
+        thread { ws.forEach { w -> (w.statements + w.request).forEach { it.mount { } } } }.join()
         Profiler.reclaimDeadSlots()
         Profiler.start()
         Thread.sleep(300)
@@ -234,7 +234,7 @@ class OffThreadTest {
                     phaser.arriveAndAwaitAdvance()
                     val ws = box.get()
                     for (j in k until ws.size step takers) {
-                        ws[j].request.proceed { Profiler.exit(request) }
+                        ws[j].request.mount { Profiler.exit(request) }
                     }
                     phaser.arriveAndAwaitAdvance()
                 }
@@ -285,7 +285,7 @@ class OffThreadTest {
         Thread.sleep(50)
         ws.map { w ->
             val parent = w.request.innermost
-            thread { strand(parent).proceed { Profiler.enter(statement); Thread.sleep(200); Profiler.exit(statement) } }
+            thread { strand(parent).mount { Profiler.enter(statement); Thread.sleep(200); Profiler.exit(statement) } }
         }.forEach { it.join() }
         ws.forEach { close(it) }
         val p = Profiler.stop()
@@ -302,7 +302,7 @@ class OffThreadTest {
         (1..4).map {
             thread {
                 val r = strand(null)
-                r.proceed {
+                r.mount {
                     Profiler.enter(request)
                     Thread.sleep(300)
                     Profiler.exit(request)
@@ -400,7 +400,7 @@ class OffThreadTest {
         val ws = (1..8).map {
             val w = open(0)
             past.mount(w.request)
-            past.takeOff(w.request, byMount = false)
+            past.takeOff(w.request, byResume = false)
             w
         }
         Thread.sleep(300)

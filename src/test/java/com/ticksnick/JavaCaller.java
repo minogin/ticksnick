@@ -87,14 +87,14 @@ public final class JavaCaller {
             try (var plan = Profiler.coarse(PLAN)) {
                 Strand task = Profiler.strand();
                 pool.submit(() -> {
-                    try (var p = task.proceed(); var level = Profiler.coarse(LEVEL.get(0))) {
+                    try (var p = task.mount(); var level = Profiler.coarse(LEVEL.get(0))) {
                         sink++;
                     }
                 }).get();
                 Strand request = Profiler.strand(Profiler.currentExecution());
-                request.enter(PHASE.get(Kind.PARSE));
-                pool.submit(() -> request.exit(PHASE.get(Kind.PARSE))).get();
-                try (var p = request.proceed()) {
+                request.open(PHASE.get(Kind.PARSE));
+                pool.submit(() -> request.close(PHASE.get(Kind.PARSE))).get();
+                try (var p = request.mount()) {
                     sink++;
                 }
             }

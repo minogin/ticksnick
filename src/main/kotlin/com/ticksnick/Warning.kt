@@ -111,7 +111,7 @@ internal enum class Kind(val text: (List<String>) -> String) {
     }),
     OUTSIDE_COARSE({ g ->
         "${g[0]} of the fine ops' time${if (g[1].isEmpty()) "" else ", mostly ${g[1]},"} ran inside no coarse op${sym.dash}" +
-                "that is expected where no coarse label encloses the code; for a task on another thread, make a `strand()` where you hand it over and run the task in its `proceed`"
+                "that is expected where no coarse label encloses the code; for a task on another thread, make a `strand()` where you hand it over and run the task in its `mount { }`"
     }),
     COARSE_NOT_IN_TREE({ g -> "${g[0]} ${if (", " in g[0]) "have" else "has"} no row in the wall table${sym.dash}a TickSnick bug, please report it" }),
     TWO_ROLES({ g ->

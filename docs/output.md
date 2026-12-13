@@ -333,7 +333,7 @@ beside that op, not inside it. It sits under the op it was started
 under, its **origin**, which it worked for, and the origin's `Threads`, `Running`, `Blocked`, `Working`, `Waiting`
 and `Allocated` include it. No part of its time is the origin's, so its `% parent` is blank, and so is `% root` from
 there down. The ops nested in a fork are its child ops, as anywhere. A task that opens no coarse op of its own has
-no row: work is an op's own only in its own strand, so the task's fine ops are in the own table only, and its
+no row: work is an op's own only in its own line of work, so the task's fine ops are in the own table only, and its
 time outside any op is `(no op)` there.
 
 **The row `- off thread`** is the op's own time on no thread: an execution waiting for a reply or for a free

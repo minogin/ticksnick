@@ -76,7 +76,7 @@ class AllocationsTest {
 
     private fun fork() = op(outer) {
         val ctx = Profiler.currentExecution()
-        thread { strand(ctx).proceed { sink = ByteArray(MB) } }.join()
+        thread { strand(ctx).mount { sink = ByteArray(MB) } }.join()
     }
 
     @Test
@@ -98,7 +98,7 @@ class AllocationsTest {
         Profiler.start(allocations = true)
         op(outer) {
             val ctx = Profiler.currentExecution()
-            thread { strand(ctx).proceed { repeat(100_000) { op(inner) { } } }; Profiler.release() }.join()
+            thread { strand(ctx).mount { repeat(100_000) { op(inner) { } } }; Profiler.release() }.join()
         }
         repeat(100_000) { op(inner) { } }
         val p = Profiler.stop()
@@ -118,7 +118,7 @@ class AllocationsTest {
             op(outer) {
                 val ctx = Profiler.currentExecution()
                 Thread.ofVirtual().start {
-                    strand(ctx).proceed { op(inner) { sink = ByteArray(MB) } }
+                    strand(ctx).mount { op(inner) { sink = ByteArray(MB) } }
                     Profiler.release()
                 }.join()
             }
@@ -428,7 +428,7 @@ class AllocationsTest {
                 val gate = CountDownLatch(forks)
                 List(forks) {
                     thread {
-                        strand(ctx).proceed {
+                        strand(ctx).mount {
                             gate.countDown()
                             gate.await()
                             sink = ByteArray(MB)

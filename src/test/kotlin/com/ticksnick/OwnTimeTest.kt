@@ -113,7 +113,7 @@ class OwnTimeTest {
                 repeat(60) {
                     op(job) {
                         op(a) { spinFor(4 * ms) }
-                        (1..2).map { val s = strand(); helpers.submit(Callable { s.proceed { op(b) { spinFor(4 * ms) } } }) }.forEach { it.get() }
+                        (1..2).map { val s = strand(); helpers.submit(Callable { s.mount { op(b) { spinFor(4 * ms) } } }) }.forEach { it.get() }
                     }
                 }
             }
@@ -143,7 +143,7 @@ class OwnTimeTest {
         Profiler.start()
         op(job) {
             val s = strand()
-            thread { s.proceed { spinFor(200 * ms) } }.join()
+            thread { s.mount { spinFor(200 * ms) } }.join()
         }
         val p = Profiler.stop()
         val jobRow = p.rows().first { it.name == JOB }
@@ -162,13 +162,13 @@ class OwnTimeTest {
         val statement = Profiler.registerCoarse(PART)
         Profiler.start()
         val opened = System.nanoTime()
-        val requests = (1..8).map { strand(null).also { c -> c.proceed { Profiler.enter(request) } } }
+        val requests = (1..8).map { strand(null).also { c -> c.mount { Profiler.enter(request) } } }
         val statements = requests.map { r ->
-            strand(r.proceed { Profiler.currentExecution() }).also { c -> c.proceed { Profiler.enter(statement) } }
+            strand(r.mount { Profiler.currentExecution() }).also { c -> c.mount { Profiler.enter(statement) } }
         }
         Thread.sleep(300)
-        statements.forEach { c -> c.proceed { Profiler.exit(statement) } }
-        requests.forEach { c -> c.proceed { Profiler.exit(request) } }
+        statements.forEach { c -> c.mount { Profiler.exit(statement) } }
+        requests.forEach { c -> c.mount { Profiler.exit(request) } }
         val spanned = (System.nanoTime() - opened).toDouble()
         val p = Profiler.stop()
 
@@ -194,7 +194,7 @@ class OwnTimeTest {
         Profiler.start()
         repeat(60) {
             op(request) {
-                (1..3).map { val s = strand(); pool.submit(Callable { s.proceed { op(part) { spinFor(6 * ms) } } }) }.forEach { it.get() }
+                (1..3).map { val s = strand(); pool.submit(Callable { s.mount { op(part) { spinFor(6 * ms) } } }) }.forEach { it.get() }
                 op(merge) { spinFor(2 * ms) }
             }
         }

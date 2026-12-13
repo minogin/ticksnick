@@ -145,7 +145,7 @@ class ContextTest {
             op(search) {
                 val parent = Profiler.currentExecution()
                 val s = strand()
-                pool.run { s.proceed { op(shard) { assertSame(parent, Profiler.currentExecution()?.parent) } } }
+                pool.run { s.mount { op(shard) { assertSame(parent, Profiler.currentExecution()?.parent) } } }
             }
         }
         assertNull(failure)
@@ -160,7 +160,7 @@ class ContextTest {
         op(search) {
             val s = strand()
             pool.run {
-                s.proceed { Profiler.enter(shard) }
+                s.mount { Profiler.enter(shard) }
                 assertNull(Profiler.currentExecution(), "the task's thread was left inside something")
             }
         }
@@ -175,7 +175,7 @@ class ContextTest {
         val failure = session {
             op(search) {
                 val parent = assertNotNull(Profiler.currentExecution())
-                worker("w7").run { strand(parent).proceed { Profiler.exit(search) } }
+                worker("w7").run { strand(parent).mount { Profiler.exit(search) } }
                 assertSame(parent, Profiler.currentExecution(), "the borrowed execution was closed")
             }
         }
@@ -206,7 +206,7 @@ class ContextTest {
         assertFails(
             failure,
             "`ctx:9download` opened in thread `worker-1` and closed in thread `worker-3`",
-            "a coroutine suspended inside it; keep suspend calls out of `op { }` and `proceed { }`",
+            "a coroutine suspended inside it; keep suspend calls out of `op { }` and `mount { }`",
         )
     }
 
@@ -268,7 +268,7 @@ class ContextTest {
         assertFails(
             failure,
             "`ctx:13request` was exited 1 time in a thread or coroutine where it was not open, and is still open in thread `w13a`",
-            "across threads, `enter` and `exit` it on a strand",
+            "across threads, `open` and `close` it on a strand",
         )
     }
 
@@ -307,14 +307,14 @@ class ContextTest {
         val render = Profiler.registerCoarse("ctx:13ctx-render")
         val failure = session {
             val ctx = strand(Profiler.currentExecution())
-            worker("w13c").run { ctx.proceed { Profiler.enter(request) } }
+            worker("w13c").run { ctx.mount { Profiler.enter(request) } }
             worker("w13d").run {
-                ctx.proceed {
+                ctx.mount {
                     op(render) { assertEquals(request.id, Profiler.currentExecution()?.parent?.type) }
                 }
                 assertNull(Profiler.currentExecution(), "the context stayed on the thread")
             }
-            worker("w13e").run { ctx.proceed { Profiler.exit(request) } }
+            worker("w13e").run { ctx.mount { Profiler.exit(request) } }
         }
         assertNull(failure)
         val stat = assertNotNull(Profiler.coarseTotals()[request.id])
@@ -328,21 +328,21 @@ class ContextTest {
         val failure = session {
             val (inBatch, outside) = op(batch) { strand() } to strand()
             worker("w-here").run {
-                inBatch.proceed { op(request) { assertEquals(batch.id, Profiler.currentExecution()?.parent?.type) } }
-                outside.proceed { op(request) { assertNull(Profiler.currentExecution()?.parent, "a context made inside nothing has a parent") } }
+                inBatch.mount { op(request) { assertEquals(batch.id, Profiler.currentExecution()?.parent?.type) } }
+                outside.mount { op(request) { assertNull(Profiler.currentExecution()?.parent, "a context made inside nothing has a parent") } }
             }
         }
         assertNull(failure)
     }
 
     @Test
-    fun `a fine label must not cross the end of proceed`() {
+    fun `a fine label must not cross unmount`() {
         val parse = Profiler.registerFine("ctx:using-fine")
         val failure = session {
             val ctx = strand(null)
-            worker("w-uf").run { ctx.proceed { Profiler.enter(parse) } }
+            worker("w-uf").run { ctx.mount { Profiler.enter(parse) } }
         }
-        assertFails(failure, "`ctx:using-fine` was still open at the end of `proceed`")
+        assertFails(failure, "`ctx:using-fine` was still open at `unmount()`")
     }
 
     // ---------------------------------------------------------------- a fine op stays in one strand
@@ -354,7 +354,7 @@ class ContextTest {
             val ctx = strand(null)
             worker("w-came-on").run {
                 op(parse) {
-                    ctx.proceed { assertEquals(NO_OP, Profiler.slot().getOpaque(), "the fine op shown under another context") }
+                    ctx.mount { assertEquals(NO_OP, Profiler.slot().getOpaque(), "the fine op shown under another context") }
                     assertEquals(parse.id, Profiler.slot().getOpaque(), "the fine op not shown again")
                 }
             }
@@ -369,10 +369,10 @@ class ContextTest {
             val ctx = Strand(COROUTINE, null).also { it.name = StrandName { "coroutine#7 launched outside any op" } }
             worker("w-suspends").run {
                 val slot = Profiler.slot()
-                slot.mount(ctx, byMount = true)
+                slot.mount(ctx, byResume = true)
                 // What `op(parse) { delay(1) }` leaves at the suspension.
                 slot.setOpaque(parse.id)
-                slot.takeOff(ctx, byMount = true, suspending = true)
+                slot.takeOff(ctx, byResume = true, suspending = true)
                 assertEquals(NO_OP, slot.getOpaque(), "the fine op left shown on the thread")
             }
         }
@@ -385,13 +385,13 @@ class ContextTest {
         val failure = session {
             val ctx = strand(null)
             worker("w-mount-fine").run {
-                val m = ctx.mount()
+                val m = ctx.resume()
                 Profiler.enter(parse)
                 m.close()
                 assertEquals(0, Profiler.depth(), "the fine label left entered")
             }
         }
-        assertFails(failure, "`ctx:mount-fine` was still open at `close()` of `mount()`")
+        assertFails(failure, "`ctx:mount-fine` was still open at `close()` of `resume()`")
     }
 
     @Test
@@ -419,8 +419,8 @@ class ContextTest {
     fun `a context on two threads at once fails`() {
         val failure = session {
             val ctx = strand(null)
-            val m = worker("w-in-use-a").run { ctx.mount() }
-            worker("w-in-use-b").run { ctx.proceed { } }
+            val m = worker("w-in-use-a").run { ctx.resume() }
+            worker("w-in-use-b").run { ctx.mount { } }
             workers[0].run { m.close() }
         }
         assertFails(failure, "the strand made by `strand()` was put on thread `w-in-use-b` while still on thread `w-in-use-a`")
@@ -434,10 +434,10 @@ class ContextTest {
         val failure = session {
             val ctx = strand(null)
             // Suspended inside `fetch` on the first thread, resumed on the second before the first let go.
-            val (m, opened) = a.run { ctx.mount() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
+            val (m, opened) = a.run { ctx.resume() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
             val (aSlot, e) = opened
             b.run {
-                ctx.mount()
+                ctx.resume()
                 assertSame(e, Profiler.currentExecution(), "the second thread did not get the label open")
                 a.run {
                     m.close()
@@ -461,11 +461,11 @@ class ContextTest {
         val b = worker("w-late-b")
         val failure = session {
             val ctx = strand(null)
-            val (m, opened) = a.run { ctx.mount() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
+            val (m, opened) = a.run { ctx.resume() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
             val (aSlot, e) = opened
             // The second thread closes `fetch`, suspends inside `parse`, and lets go: all before the first.
             val (bSlot, p) = b.run {
-                ctx.mount()
+                ctx.resume()
                 aSlot.closeOp(e)
                 val p = Profiler.slot().let { it to it.openCoarse(parse.id) }
                 m.close()
@@ -474,7 +474,7 @@ class ContextTest {
             a.run { m.close() }
             assertSame(p, ctx.innermost, "the first thread's late take-off wrote its stale innermost")
             worker("w-late-c").run {
-                ctx.mount()
+                ctx.resume()
                 bSlot.closeOp(p)
                 m.close()
             }
@@ -487,7 +487,7 @@ class ContextTest {
         val failure = session {
             val ctx = strand(null)
             val slot = worker("w-using-held").run { Profiler.slot().also { it.mount(ctx) } }
-            worker("w-using-taker").run { ctx.mount().close() }
+            worker("w-using-taker").run { ctx.resume().close() }
             workers[0].run { slot.unmount(ctx) }
         }
         assertFails(failure, "was put on thread `w-using-taker` while still on thread `w-using-held`")
@@ -498,7 +498,7 @@ class ContextTest {
         val failure = session {
             val ctx = strand(null)
             worker("w-nested").run {
-                ctx.proceed { ctx.proceed { } }
+                ctx.mount { ctx.mount { } }
                 assertSame(Profiler.slot().own, Profiler.slot().context)
             }
         }
@@ -506,7 +506,7 @@ class ContextTest {
     }
 
     @Test
-    fun `proceed that ends on another thread fails and writes no other thread's slot`() {
+    fun `a mount that ends on another thread fails and writes no other thread's slot`() {
         val failure = session {
             val ctx = strand(null)
             val slot = worker("w-using-moved-a").run { Profiler.slot().also { it.mount(ctx) } }
@@ -514,28 +514,28 @@ class ContextTest {
             assertSame(ctx, workers[0].run { Profiler.slot().context }, "the first thread's slot was written")
             workers[0].run { slot.unmount(ctx) }
         }
-        assertFails(failure, "`proceed` began in thread `w-using-moved-a` and ended in thread `w-using-moved-b`")
+        assertFails(failure, "`mount { }` began in thread `w-using-moved-a` and ended in thread `w-using-moved-b`")
     }
 
     @Test
-    fun `a proceed() left open inside proceed fails at its end, and is taken off`() {
+    fun `a mount() left on inside a mount block fails at its end, and is taken off`() {
         val failure = session {
             val ctx = strand(null)
             worker("w-left-on").run {
-                strand(null).proceed { ctx.proceed() }
+                strand(null).mount { ctx.mount() }
                 assertSame(Profiler.slot().own, Profiler.slot().context, "the thread was left with a context on it")
             }
         }
-        assertFails(failure, "`proceed` ended while the strand made by `strand()` was still on its thread", "open it with try-with-resources")
+        assertFails(failure, "`mount { }` ended while the strand made by `strand()` was still on its thread", "use `mount { }`")
     }
 
     @Test
-    fun `an op that ends with a proceed() left open fails`() {
+    fun `an op that ends with a mount() left on fails`() {
         val a = Profiler.registerCoarse("ctx:op-left-on")
         val failure = session {
             val ctx = strand(null)
             worker("w-op-left-on").run {
-                val m = op(a) { ctx.proceed() }
+                val m = op(a) { ctx.mount() }
                 m.close()
             }
         }
@@ -552,7 +552,7 @@ class ContextTest {
             op(search) {
                 val parent = Profiler.currentExecution()
                 worker("w-eb").run {
-                    strand(parent).proceed {
+                    strand(parent).mount {
                         assertTrue(Profiler.expectBalanced(), "the borrowed execution read as a leak")
                         Profiler.enter(shard)
                         assertFalse(Profiler.expectBalanced())
@@ -572,7 +572,7 @@ class ContextTest {
         val failure = session {
             op(search) {
                 val parent = Profiler.currentExecution()
-                (1..8).map { pool.submit(Callable { strand(parent).proceed { op(shard) { Thread.sleep(1) } } }) }.forEach { it.get() }
+                (1..8).map { pool.submit(Callable { strand(parent).mount { op(shard) { Thread.sleep(1) } } }) }.forEach { it.get() }
             }
         }
         pool.shutdown()

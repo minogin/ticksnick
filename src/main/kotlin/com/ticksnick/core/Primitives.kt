@@ -5,17 +5,17 @@ import com.ticksnick.*
 /*
  * TickSnick's primitives: what no other part of the API can be written with. Here, and the members of [Strand]:
  *
- *   strand(parent)        a strand made under an execution, or under nothing
- *   currentStrand()       the strand on this thread now
- *   currentExecution()    the execution this thread is inside
- *   s.enter(op)           a coarse op opened in strand s, from any thread
- *   s.exit(op, key)       and closed, keeping a key if slow; s.exit(op) is s.exit(op, null)
- *   s.proceed()           strand s put on this thread, until the scope's close()
- *   enter(op) / exit(op)  a fine op on this thread: a fine op has no strand
+ *   strand(parent)          a strand made under an execution, or under nothing
+ *   currentStrand()         the strand mounted on this thread now, or null
+ *   currentExecution()      the execution this thread is inside
+ *   s.mount() / unmount()   this thread's work goes to strand s, from one to the other
+ *   enter(op) / exit(op)    where this thread's work in an op begins and ends, coarse or fine;
+ *   exit(op, key)           the coarse one keeping a key if slow; exit(op) is exit(op, null)
  *
- * Everything else - `op { }`, a bare coarse `enter` and `exit`, `strand()`, `s.proceed { }`, `s.op { }` - is
- * derivable from these and is in `com.ticksnick`, each with its spelling in primitives. The session -
- * registering ops, `start`, `stop` - is in `Profiler`, which also carries Java's form of everything here.
+ * Everything else - `op { }`, `strand()`, `s.mount { }`, `s.op { }`, `s.open` and `s.close` - is derivable from
+ * these, each with its spelling in primitives: in `com.ticksnick`, but for `s.open` and `s.close`, members of
+ * [Strand] so that Java finds them. The session - registering ops, `start`, `stop` - is in `Profiler`, which also
+ * carries Java's form of everything here.
  */
 
 /**
@@ -26,11 +26,15 @@ import com.ticksnick.*
 fun strand(parent: Execution?): Strand = Strand(MADE, parent)
 
 /**
- * The strand on this thread now: the thread's own, or the one a `proceed` put on it. A bare op acts on it.
- * A thread's own strand stays on its thread: its `enter` and `exit` from another thread fail the run.
- * Java: `Profiler.currentStrand()`.
+ * The strand mounted on this thread now, or null when none is: then the thread runs its own work, which is
+ * not a strand. Code that hands work over reads it to carry the line of work it is in into a callback;
+ * `currentStrand() ?: strand()` carries it, or starts a new one. Java: `Profiler.currentStrand()`.
  */
-fun currentStrand(): Strand = Profiler.slot().context
+fun currentStrand(): Strand? {
+    val slot = Profiler.slot()
+    val c = slot.context
+    return if (c === slot.own) null else c
+}
 
 /**
  * The coarse execution this thread is inside now, or null: the parent to pass to `strand(parent)` for work
@@ -40,6 +44,37 @@ fun currentStrand(): Strand = Profiler.slot().context
  * the thread is inside now. Java: `Profiler.currentExecution()`.
  */
 fun currentExecution(): Execution? = Profiler.slot().executionOpaque()
+
+/**
+ * Enters the coarse op [op] until a matching [exit]: where this thread's work in it begins, in the strand
+ * mounted on the thread, or with none in the thread's own work. For a boundary of two callbacks rather than a
+ * block, which is most of what third-party code offers. From Java an `int` that is not a coarse op throws
+ * [IllegalArgumentException].
+ *
+ * **There is no `finally` here**, so a body that throws leaves the execution open, and everything the
+ * thread does afterwards is billed to it. See `Profiler.expectBalanced()`. Java: `Profiler.enterCoarse(op)`.
+ */
+fun enter(op: CoarseOp) {
+    // From Java a handle is an int, and a fine one past the coarse ids would otherwise reach the
+    // sampler's arrays and stop it.
+    require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
+    Profiler.slot().openCoarse(op.id, byEnter = true)
+}
+
+/**
+ * Defined as `exit(op, null)`: closes the innermost execution of what this thread runs now, the one [enter]
+ * opened, and records its time. Checked against [op], as the keyed form is. Java: `Profiler.exitCoarse(op)`.
+ */
+fun exit(op: CoarseOp) = Profiler.slot().exitEntered(op.id)
+
+/**
+ * Closes the innermost execution of what this thread runs now - the strand mounted on it, or its own work -
+ * the one [enter] opened, and records its time; keeps [key] when it is not null and the execution is among
+ * the 5 slowest on its row so far. Checked against [op]: with nothing open it is ignored and counted, and the
+ * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. A
+ * failure is never thrown. Java: `Profiler.exitCoarse(op, key)`.
+ */
+fun exit(op: CoarseOp, key: Any?) = Profiler.slot().exitEntered(op.id, key)
 
 /**
  * Enters the fine op [op] on this thread until a matching [exit]: a boundary of two callbacks, one before and

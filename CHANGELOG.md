@@ -13,6 +13,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   the mean over a stretch. `jitter` is 0.5 by default, so a tick can fall anywhere in its step.
 - **The first tick is taken before `start()` returns.** Its walk is slow, and work begun right after
   `start()` was counted from it.
+- **A pause is what the JVM confirms, at the late tick.** A tick late by a step or more reads the JVM's
+  collection count then: what it confirms comes out of that tick's time, and the rest - the sampler's core
+  taken while the threads ran on - stays that tick's time, where it was spread over the whole run. A tick
+  late only because the tick before ran long is not late.
 
 ## 0.8.0 - 2026-12-11
 

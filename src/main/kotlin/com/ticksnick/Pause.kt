@@ -15,14 +15,17 @@ import kotlin.math.min
  * garbage collection. Checked against the JVM's own safepoint log, the lateness summed here agrees
  * with the logged pause time to within about a percent.
  *
- * **Everything late is summed, whatever caused it.** The sampler cannot tell a collection from any
- * other safepoint, or from the scheduler taking its core away, and it does not try: the name the
- * report prints is the observation - *paused* - and the cause is offered as a hint beside it, with
- * the JVM's own collection count ([GcPauseClock]) as the check on that hint.
+ * **Everything late is summed, whatever caused it,** but for the sampler's own lateness: a tick late
+ * only because the tick before ran long. The sampler cannot tell a collection from any other
+ * safepoint, or from the scheduler taking its core away, and it does not try: the name the report
+ * prints is the observation - *paused* - and the cause is offered as a hint beside it, with the
+ * JVM's own collection count ([GcPauseClock]) as the check on that hint.
  *
  * **Seen is not the same as confirmed, and only confirmed time is ever subtracted from anything.**
  * [pausedNanos] is what this thread saw. [confirmedNanos] is the part of it the JVM also counted,
- * and it is the only figure the report takes out of wall time - see [settle].
+ * and it is the only figure the report takes out of wall time - see [settle]. It is confirmed at the
+ * late tick itself, [pausedAt], so a pause comes out of that tick's time and a lateness the JVM did
+ * not count stays in it.
  *
  * One subtraction and one compare per tick, on the sampling thread. Nothing here is on the hot path.
  */
@@ -41,6 +44,41 @@ internal class PauseTracker(
 
     /** Paused time that both this thread saw and the JVM counted. Never more than either. */
     var confirmedNanos: Long = 0; private set
+
+    /** The lateness of the last tick [pausedAt] was asked about, as [tick] counts it: 0 for one on time. */
+    var lastLateNanos: Long = 0; private set
+
+    /** What [settle] confirmed at late ticks and [takeSettled] has not handed on yet. */
+    private var unclaimedNanos = 0L
+
+    /**
+     * The part of a tick's time that was a pause, which is no thread's time.
+     *
+     * The tick was due at [dueNanos] and ran at [nowNanos]; [readyNanos] is when the sampler was done
+     * with the tick before. Lateness counts from the later of the two, as [tick] counts it: a tick
+     * late only because the one before ran long - a slow walk - was late by the sampler's own doing,
+     * and nothing stopped. On a tick late by a step or more the JVM's collection count is read,
+     * [gcNow], and only what it confirms is a pause: what [settle] confirms now, at most this
+     * lateness. The rest is lateness the JVM did not count - the scheduler taking the sampler's core
+     * while the threads ran on - and it stays the tick's time. On time, nothing is read.
+     */
+    fun pausedAt(dueNanos: Long, readyNanos: Long, nowNanos: Long, gcNow: () -> Long): Long {
+        lastLateNanos = tick(max(dueNanos, readyNanos), nowNanos)
+        if (lastLateNanos == 0L) return 0
+        val grew = settle(gcNow())
+        unclaimedNanos += grew
+        return min(lastLateNanos, grew)
+    }
+
+    /**
+     * What was confirmed since the last call, settled now and at late ticks since: the pause time the
+     * duty cycle leaves out of a window. See [settle].
+     */
+    fun takeSettled(gcNowNanos: Long): Long {
+        val grew = unclaimedNanos + settle(gcNowNanos)
+        unclaimedNanos = 0
+        return grew
+    }
 
     /**
      * Called on every tick with when it was due and when it actually ran. Returns the lateness

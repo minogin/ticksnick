@@ -166,6 +166,57 @@ class PauseTest {
         assertEquals(200 * ms, t.settle(200 * ms))
     }
 
+    // ---------------------------------------------------------------- a late tick's time
+
+    /** A tick five steps late, and the JVM counted five steps of collection: the lateness was a pause, no thread's time. */
+    @Test
+    fun `a late tick the JVM confirms is a pause`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        assertEquals(5 * ms, t.pausedAt(dueNanos = ms, readyNanos = 0, nowNanos = 6 * ms) { 5 * ms })
+        assertEquals(5 * ms, t.lastLateNanos)
+        assertEquals(5 * ms, t.confirmedNanos)
+    }
+
+    /**
+     * A tick five steps late with no collection behind it: the sampler lost its core while the threads ran on,
+     * so the lateness is no pause, and stays the tick's time. Seen still, for the report to say.
+     */
+    @Test
+    fun `a late tick the JVM does not confirm stays the tick's time`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = 0, nowNanos = 6 * ms) { 0 })
+        assertEquals(5 * ms, t.lastLateNanos)
+        assertEquals(5 * ms, t.pausedNanos)
+        assertEquals(0, t.confirmedNanos)
+    }
+
+    /**
+     * A tick due at 1 ms, but the tick before ran until 3 ms - a slow walk - and this one ran right after it:
+     * late by the sampler's own doing, which is no pause, and the JVM's count is not read.
+     */
+    @Test
+    fun `a tick late because the tick before ran long is no pause`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        var read = false
+        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = 3 * ms, nowNanos = 3 * ms + 10_000) { read = true; 5 * ms })
+        assertEquals(0, t.lastLateNanos)
+        assertEquals(0, t.pausedNanos)
+        assertFalse(read, "the JVM's count read on a tick that was not late")
+    }
+
+    /**
+     * An earlier lateness the JVM did not confirm, then a collection that counted more than this tick's lateness:
+     * the tick loses at most its own lateness, and the duty cycle is handed all that was confirmed.
+     */
+    @Test
+    fun `a late tick loses at most its lateness, and the duty cycle gets all that was confirmed`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = 0, nowNanos = 3 * ms) { 0 })
+        assertEquals(5 * ms, t.pausedAt(dueNanos = 10 * ms, readyNanos = 0, nowNanos = 15 * ms) { 7 * ms })
+        assertEquals(7 * ms, t.takeSettled(7 * ms))
+        assertEquals(0, t.takeSettled(7 * ms), "handed on once")
+    }
+
     // ---------------------------------------------------------------- the JVM's own count
 
     @Test

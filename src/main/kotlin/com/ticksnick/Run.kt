@@ -1032,9 +1032,9 @@ class Run internal constructor(
     internal val askedStepNanos: Long = 0,
     /**
      * The time the session's samples stand for, added up. Each tick's samples stand for the time since
-     * the tick before, less any pause in it, so this is the sampling span less the pauses its ticks
-     * saw, and a counter of samples holds nanoseconds. -1 for a run saved before, whose samples count 1
-     * each. See [sampleNanos].
+     * the tick before, less the pause the JVM confirmed in it, so this is the sampling span less those
+     * pauses, and a counter of samples holds nanoseconds. -1 for a run saved before, whose samples
+     * count 1 each. See [sampleNanos].
      */
     internal val sampledNanos: Long = -1,
     /** Whether this session counted the bytes allocated under each coarse path. */
@@ -1158,19 +1158,11 @@ class Run internal constructor(
     internal val stepNanos: Double get() = if (ticks > 1) activeNanos.toDouble() / (ticks - 1) else Double.NaN
 
     /**
-     * What one unit of a sample counter is worth in thread-time.
-     *
-     * A sample adds its tick's time in nanoseconds, so this is 1, but for one scale: a pause the ticks
-     * saw and the JVM did not confirm is no pause, and its time goes back over the whole run, as
-     * [activeNanos] keeps it. It is 1 exactly when there is none. For a run saved before, whose samples
-     * count 1 each, it is the mean step - which reads a stretch long where ticks fell denser than the mean.
+     * What one unit of a sample counter is worth in thread-time: 1, since a sample adds its tick's time
+     * in nanoseconds. For a run saved before, whose samples count 1 each, it is the mean step - which
+     * reads a stretch long where ticks fell closer together than the mean.
      */
-    internal val sampleNanos: Double
-        get() = when {
-            sampledNanos < 0 -> stepNanos
-            sampledNanos == 0L -> Double.NaN
-            else -> activeNanos.toDouble() / sampledNanos
-        }
+    internal val sampleNanos: Double get() = if (sampledNanos < 0) stepNanos else 1.0
 
     /** About how many samples [units] of a sample counter are: for what needs a count, as the noise of a share does. */
     internal fun samplesOf(units: Long): Double = units * sampleNanos / stepNanos

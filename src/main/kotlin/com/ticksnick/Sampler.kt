@@ -1005,20 +1005,27 @@ internal class Sampler(
         var next = 0L
         var prev = 0L
         var first = 0L
+        // When the sampler was done with the tick before: a tick late only past this is late by its own doing.
+        var ready = 0L
 
         while (running) {
-            if (ticks > 0) waitUntil(next)
+            if (ticks > 0) {
+                ready = System.nanoTime()
+                waitUntil(next)
+            }
             if (!running) break
             val now = System.nanoTime()
             // The pause, charged: a tick that ran late found every thread stopped for that long,
             // and the spans open now were open through it - a span can only have ended in the
-            // microseconds between the pause lifting and this read. So the lateness goes to every
+            // microseconds between the pause lifting and this read. So the pause goes to every
             // node this walk finds open, once per node. It is the span that was interrupted, not
-            // the span that caused the collection; the report says so.
-            val lateNanos = if (ticks == 0L) 0L else pause.tick(next, now)
+            // the span that caused the collection; the report says so. Only what the JVM confirms
+            // is a pause: see PauseTracker.pausedAt.
+            val pausedNanos = if (ticks == 0L) 0L else pause.pausedAt(next, ready, now) { GcPauseClock.pauseNanos() }
+            val lateNanos = if (ticks == 0L) 0L else pause.lastLateNanos
             // The time this tick's samples stand for: since the previous tick, less the pause in it,
             // which is no thread's time. Tick 0 stands for none: no tick came before it.
-            val w = if (ticks == 0L) 0L else (now - prev - lateNanos).coerceAtLeast(0L)
+            val w = if (ticks == 0L) 0L else (now - prev - pausedNanos).coerceAtLeast(0L)
             duty.everyTick(now, lateNanos)
 
             val walkStart = System.nanoTime()
@@ -1188,7 +1195,7 @@ internal class Sampler(
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                             f[fine] += w
-                            if (lateNanos > 0 && chargePause(node.pathId)) node.pausedNanos += lateNanos
+                            if (pausedNanos > 0 && chargePause(node.pathId)) node.pausedNanos += pausedNanos
                         }
                         var seen = false
                         var j = 0
@@ -1296,7 +1303,7 @@ internal class Sampler(
             sampledNanos += w
             if (ticks == 1L) started.countDown()
             // Self-throttling: these return immediately on all but one tick in a thousand.
-            if (duty.due(now)) duty.tick(now, pause.settle(GcPauseClock.pauseNanos()))
+            if (duty.due(now)) duty.tick(now, pause.takeSettled(GcPauseClock.pauseNanos()))
             if (now >= nextReclaim) {
                 Profiler.reclaimDeadSlots()
                 nextReclaim = now + RECLAIM_NANOS
@@ -1320,7 +1327,7 @@ internal class Sampler(
         // rather than in shutdown() so that it happens on this thread, before the slots go.
         // Settled here whether or not the duty cycle takes a last window, so that the confirmed
         // total covers the whole session even where there is no CPU clock to correct.
-        duty.finish(System.nanoTime(), pause.settle(GcPauseClock.pauseNanos()))
+        duty.finish(System.nanoTime(), pause.takeSettled(GcPauseClock.pauseNanos()))
         // The table holds executions; let them go with the session.
         pairParent.fill(null)
     }

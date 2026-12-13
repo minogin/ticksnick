@@ -1790,10 +1790,6 @@ object Profiler {
                 staleHits = s.coarseStaleHits[t],
             )
         }
-        // A node's pauses are what the sampler saw; the header prints what the JVM confirmed. The
-        // same scale brings the column under the header, so that the rows cannot add up to more
-        // than the line above them says there was.
-        val pauseScale = if (pauses.pausedNanos > 0) pauses.confirmedNanos.toDouble() / pauses.pausedNanos else 0.0
         fun nodeOf(n: CoarsePath): CoarseNode = CoarseNode(
             type = n.type,
             name = coarseNameOf(n.type) + (if (n.past) ", deeper than $MAX_COARSE_DEPTH, not followed" else ""),
@@ -1811,7 +1807,8 @@ object Profiler {
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),
-            pausedNanos = (n.pausedNanos * pauseScale).toLong(),
+            // What the JVM confirmed of each late tick it was open at, as the header's is: see PauseTracker.pausedAt.
+            pausedNanos = n.pausedNanos,
             children = (n.children?.toList().orEmpty() + n.forks?.toList().orEmpty()).filterNotNull().filter { !it.isEmpty() }.map { nodeOf(it) },
             slowest = n.slowest(),
             forked = n.forked,

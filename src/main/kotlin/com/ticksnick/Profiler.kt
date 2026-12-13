@@ -1655,8 +1655,10 @@ object Profiler {
      * [wait] is how the sampler waits between ticks: [WaitStrategy.SPIN] from 4 processors and
      * [WaitStrategy.PARK] below, unless given.
      *
-     * [jitter] varies each tick at random by up to this share of it, so sampling does not fall in step with
-     * a loop in the program: 0.25 by default.
+     * [jitter] moves each tick at random by up to this share of a tick either way, so sampling does not fall
+     * in step with a loop in the program: 0.5 by default, at which a tick can fall anywhere in its step.
+     * Each tick moves on its own, and the ticks keep to [tickMillis] apart on average over any stretch.
+     * A sample counts for the time its tick actually stood for, so the jitter biases no figure.
      *
      * [sampleState] records with each sample whether its thread was running or blocked, for the report's
      * `Running` and `Blocked`: on by default.
@@ -1675,7 +1677,7 @@ object Profiler {
     fun start(
         tickMillis: Double = 1.0,
         wait: WaitStrategy = defaultWait(),
-        jitter: Double = 0.25,
+        jitter: Double = 0.5,
         sampleState: Boolean = true,
         allocations: Boolean = false,
         tags: Map<String, Any> = emptyMap(),
@@ -1839,6 +1841,7 @@ object Profiler {
             openExecutionsAtEndByName = openExecutionsByName(),
             wait = s.wait,
             askedStepNanos = s.stepNanos,
+            sampledNanos = s.sampledNanos,
             allocations = allocations,
             allocationsMissing = allocationsMissing,
             setup = setup,

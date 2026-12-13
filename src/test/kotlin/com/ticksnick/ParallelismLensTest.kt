@@ -116,7 +116,7 @@ class ParallelismLensTest {
         assertTrue("  - off thread is the parent op's own time on no thread" in text, text)
 
         // The own table's Off thread: each op's `- off thread` time summed, so an op that only waited is a row.
-        val statementsOff = p.rows().first { it.name == STATEMENT }.offOwnTicks * p.stepNanos / 1e9
+        val statementsOff = p.rows().first { it.name == STATEMENT }.offOwnTicks * p.sampleNanos / 1e9
         assertNear(16 * 0.4, statementsOff, 1.0, "sixteen statements' own time off thread, summed")
         assertTrue(text.lines().any { it.startsWith("$STATEMENT *") }, "a statement that only waited has its own row: $text")
         assertFalse(Regex("never sampled: [^\n]*$STATEMENT").containsMatchIn(text), text)
@@ -339,7 +339,7 @@ class ParallelismLensTest {
         val row = p.tableRows().first { it.name == Run.NO_OPERATION }
         assertNear(2.0, row.running, 0.3, "threads running in no op, at once")
         assertTrue(row.concurrency >= row.running, "concurrency ${row.concurrency} under running ${row.running}")
-        assertTrue(row.activeTicks * p.stepNanos < 300 * ms, "no op's clock time: ${row.activeTicks * p.stepNanos / ms} ms")
+        assertTrue(row.activeTicks * p.sampleNanos < 300 * ms, "no op's clock time: ${row.activeTicks * p.sampleNanos / ms} ms")
     }
 
     /** A run saved before the time off thread was recorded loads with no off-thread row. */

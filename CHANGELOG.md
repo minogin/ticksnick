@@ -2,6 +2,18 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
+## Unreleased
+
+- **A sample counts the time its tick stood for:** the time since the tick before, less a pause in it.
+  Counted 1 each and turned into time by the mean step, a stretch where ticks fell closer together than the
+  mean read long, and a stretch where they fell further apart read short: an op waiting on no thread could
+  read above 100% of its parent. A run file is format 4; format 3 still reads, its samples counted as before.
+- **The ticks keep to a grid:** tick k is due k ticks after the first, moved at random by up to `jitter` of a
+  tick either way, each move its own. Each tick's jitter carried over to the next, so the ticks wandered from
+  the mean over a stretch. `jitter` is 0.5 by default, so a tick can fall anywhere in its step.
+- **The first tick is taken before `start()` returns.** Its walk is slow, and work begun right after
+  `start()` was counted from it.
+
 ## 0.8.0 - 2026-12-11
 
 - **Primitives apart from what is written with them.** `com.ticksnick.core` holds the functions no other can

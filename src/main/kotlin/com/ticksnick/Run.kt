@@ -632,7 +632,10 @@ internal fun percent(value: Double): String = when {
  */
 internal fun row(key: String, value: String): String = String.format(Locale.ROOT, "%-13s %s", key, value)
 
-/** One operation's line in a [Run]. */
+/**
+ * One operation's line in a [Run]. Its hits and ticks are in the units of [Run.sampleNanos]: each
+ * sample the time its tick stood for, in nanoseconds, or 1 in a run saved before.
+ */
 internal class OperationStat internal constructor(
     val id: Int,
     val name: String,
@@ -706,7 +709,8 @@ internal fun spanPercentile(spans: Spans, count: Long, min: Long, max: Long, p: 
  * The wall table is drawn from these. A [CoarseStat] is the operation over every path, which is
  * what the floor check, the own table's folding and the parallelism line want; a node is what the
  * tree wants, and the two are the same figures only for an operation with one caller. See
- * `CoarsePath` for where the figures come from.
+ * `CoarsePath` for where the figures come from. Its hits and ticks are in the units of
+ * [Run.sampleNanos], as [OperationStat]'s are.
  */
 internal class CoarseNode internal constructor(
     val type: Int,
@@ -827,7 +831,8 @@ internal data class SlowExecution(val key: String, val nanos: Long)
  * The asymmetry with [OperationStat] is the point of the tier. **Span is measured**, exactly, by two
  * timestamps per execution — it is the only quantity in this whole tool that is not sampled, and it
  * is the one a fine label can never produce. Everything about *where the time went* is still
- * sampled, because that is the only way to see inside an execution without pricing it.
+ * sampled, because that is the only way to see inside an execution without pricing it. Its hits and
+ * ticks are in the units of [Run.sampleNanos], as [OperationStat]'s are.
  */
 internal class CoarseStat internal constructor(
     val type: Int,
@@ -1025,6 +1030,13 @@ class Run internal constructor(
     internal val wait: WaitStrategy? = null,
     /** The step asked for at `start()`, in nanoseconds; 0 for a run saved before it was recorded. */
     internal val askedStepNanos: Long = 0,
+    /**
+     * The time the session's samples stand for, added up. Each tick's samples stand for the time since
+     * the tick before, less any pause in it, so this is the sampling span less the pauses its ticks
+     * saw, and a counter of samples holds nanoseconds. -1 for a run saved before, whose samples count 1
+     * each. See [sampleNanos].
+     */
+    internal val sampledNanos: Long = -1,
     /** Whether this session counted the bytes allocated under each coarse path. */
     internal val allocations: Boolean = false,
     /** Whether it was asked to on a JVM that cannot say. */
@@ -1138,17 +1150,33 @@ class Run internal constructor(
     internal val activeNanos: Long get() = samplingSpanNanos - pause.confirmedPausedIn(samplingSpanNanos)
 
     /**
-     * What one sample is worth in thread-time: the step the sampler achieved over *active* time.
+     * The mean step the sampler achieved over *active* time.
      *
      * Not the wall step over the whole span, which a pause stretches: 1.108 ms on a run that asked
-     * for 1 ms would make every thread-time and time per call read about 10% high, with the pauses
-     * spread over every operation in proportion to its samples. No sample is taken in a pause, so
-     * the step a sample stands for is the active one.
+     * for 1 ms. No sample is taken in a pause, so the step a sample stands for is the active one.
      */
     internal val stepNanos: Double get() = if (ticks > 1) activeNanos.toDouble() / (ticks - 1) else Double.NaN
 
+    /**
+     * What one unit of a sample counter is worth in thread-time.
+     *
+     * A sample adds its tick's time in nanoseconds, so this is 1, but for one scale: a pause the ticks
+     * saw and the JVM did not confirm is no pause, and its time goes back over the whole run, as
+     * [activeNanos] keeps it. It is 1 exactly when there is none. For a run saved before, whose samples
+     * count 1 each, it is the mean step - which reads a stretch long where ticks fell denser than the mean.
+     */
+    internal val sampleNanos: Double
+        get() = when {
+            sampledNanos < 0 -> stepNanos
+            sampledNanos == 0L -> Double.NaN
+            else -> activeNanos.toDouble() / sampledNanos
+        }
+
+    /** About how many samples [units] of a sample counter are: for what needs a count, as the noise of a share does. */
+    internal fun samplesOf(units: Long): Double = units * sampleNanos / stepNanos
+
     /** Thread-time spent inside any label. */
-    internal val labelledNanos: Double get() = labelledHits * stepNanos
+    internal val labelledNanos: Double get() = labelledHits * sampleNanos
 
     /** Of [labelledHits], those that caught a thread that was not runnable. Zero without state. */
     internal val labelledWaitingHits: Long
@@ -1165,9 +1193,9 @@ class Run internal constructor(
      * that makes a coverage figure actionable: *"operations cover 94 s of 181"* is a sentence you can do
      * something about in a way that *"52%"* is not.
      */
-    internal val observedNanos: Double get() = (labelledHits + unlabelledHits) * stepNanos
+    internal val observedNanos: Double get() = (labelledHits + unlabelledHits) * sampleNanos
 
-    /** Occupancy that was not CPU, in samples. The whole run's supply of stalling. */
+    /** Occupancy that was not CPU, in the units of the sample counters. The whole run's supply of stalling. */
     internal val offCpuSamples: Double
         get() = if (duty.available) (1 - duty.duty) * (labelledHits + unlabelledHits) else Double.NaN
 
@@ -1180,7 +1208,7 @@ class Run internal constructor(
      */
     internal fun tooSmall(): List<OperationStat> = operations
         // Per entry, not per call: the hook runs once for a batch label's n calls.
-        .filter { isTooSmall(it.hits, it.hookEntries, stepNanos, fineFloorNanos) }
+        .filter { isTooSmall(Math.round(samplesOf(it.hits)), it.hookEntries, stepNanos, fineFloorNanos) }
         .sortedByDescending { it.calls }
 
     /**
@@ -1236,7 +1264,7 @@ class Run internal constructor(
      * out: one operation holding most of the occupancy drags it up until nothing can clear it.
      */
     internal fun typicalStuckShare(): Double {
-        val rates = operations.filter { it.hits >= MEDIAN_MIN_HITS }.map { it.stuckShare }.sorted()
+        val rates = operations.filter { samplesOf(it.hits) >= MEDIAN_MIN_HITS }.map { it.stuckShare }.sorted()
         if (rates.isEmpty()) return Double.NaN
         return if (rates.size % 2 == 1) rates[rates.size / 2]
         else (rates[rates.size / 2 - 1] + rates[rates.size / 2]) / 2
@@ -1279,7 +1307,7 @@ class Run internal constructor(
      * subtraction is a shortcut that fan-out invalidates, and the report's legend says so.
      */
     internal fun busyPerExecutionNanos(c: CoarseStat): Double =
-        if (c.count == 0L) Double.NaN else c.runningInclusiveHits * stepNanos / c.count
+        if (c.count == 0L) Double.NaN else c.runningInclusiveHits * sampleNanos / c.count
 
     /**
      * The most of [c]'s `working` the measured CPU duty cycle can support.
@@ -1392,15 +1420,15 @@ class Run internal constructor(
             val calls = callsOf(f)
             if (n.ownFineCovered[f] == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, calls)
             else {
-                val w = n.ownFineCovered[f] * stepNanos / d
+                val w = n.ownFineCovered[f] * sampleNanos / d
                 OwnRow(
                     name, w, n.ownFine[f].toDouble() / n.ownFineCovered[f], if (wall > 0) w / wall else Double.NaN,
-                    calls, if (calls > 0) n.ownFine[f] * stepNanos / calls else Double.NaN,
+                    calls, if (calls > 0) n.ownFine[f] * sampleNanos / calls else Double.NaN,
                     if (split) n.ownFineRunning[f].toDouble() / n.ownFineCovered[f] else Double.NaN,
                 )
             }
         }
-        val off = if (n.offOwnTicks > 0) (n.offOwnTicks * stepNanos / d).let { w ->
+        val off = if (n.offOwnTicks > 0) (n.offOwnTicks * sampleNanos / d).let { w ->
             listOf(OwnRow(OFF_THREAD_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
         } else emptyList()
         return (labels + off).sortedByDescending { it.wallNanos }
@@ -1444,7 +1472,7 @@ class Run internal constructor(
      * whole tier: **the duration here is measured, not inferred.**
      */
     internal fun coarseFloorNanosOf(c: CoarseStat): Double {
-        val noise = if (c.inclusiveHits <= 0L) 1.0 else 1.0 / sqrt(c.inclusiveHits.toDouble())
+        val noise = if (c.inclusiveHits <= 0L) 1.0 else 1.0 / sqrt(samplesOf(c.inclusiveHits))
         return coarseFloorNanos((spanShareOf(c) * (1 - noise)).coerceAtLeast(0.0), coarseFlatFloorNanos, coarseExecutionNanos)
     }
 
@@ -1610,7 +1638,7 @@ class Run internal constructor(
         /** NaN with no sample, which is no share, not 0% waiting. */
         val waitingShare: Double get() = if (hits == 0L) Double.NaN else (hits - runningHits).toDouble() / hits
 
-        fun perCallNanos(): Double = if (calls == 0L) Double.NaN else hits * stepNanos / calls
+        fun perCallNanos(): Double = if (calls == 0L) Double.NaN else hits * sampleNanos / calls
 
         /** `Concurrency`: threads inside at once, averaged over the ticks where any were. NaN when never seen. */
         val concurrency: Double get() = if (activeTicks <= 0L) Double.NaN else hits.toDouble() / activeTicks

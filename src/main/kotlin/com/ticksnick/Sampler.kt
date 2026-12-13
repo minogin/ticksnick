@@ -64,17 +64,22 @@ private val ROOT = Any()
 private const val NET_PER_TICK = 64
 
 /**
- * The sampling thread. Wakes on a fixed step, reads every slot, increments the counter for
- * whatever id it found. Reads other threads' slots with opaque reads and no further
- * synchronisation, deliberately: a sample is one instant's reading and needs no ordering with
- * anything else.
+ * The sampling thread. Wakes on a fixed step, reads every slot, adds to the counters for whatever
+ * id it found. Reads other threads' slots with opaque reads and no further synchronisation,
+ * deliberately: a sample is one instant's reading and needs no ordering with anything else.
+ *
+ * **A sample adds the time its tick stands for, not 1:** the time since the previous tick, less any
+ * of it every thread was stopped for. So a counter of samples holds nanoseconds, and a run of ticks
+ * adds up to the time it covered, however unevenly the ticks fell, where ticks counted 1 each and
+ * turned into time by the mean step would read a stretch long wherever they fell closer together
+ * than the mean. Counts that are not samples stay counts: ticks, executions, threads.
  *
  * Counters are plain longs: this thread is their only writer.
  */
 internal class Sampler(
     internal val stepNanos: Long,
     internal val wait: WaitStrategy = WaitStrategy.SPIN,
-    private val jitterFraction: Double = 0.25,
+    jitterFraction: Double = 0.5,
     dutyWindowNanos: Long = DutyCycle.DEFAULT_WINDOW_NANOS,
     /**
      * Whether each hit also records whether the owning thread was runnable.
@@ -110,15 +115,8 @@ internal class Sampler(
     /** When to next look for slots whose thread died without releasing. See Profiler.reclaimDeadSlots. */
     private var nextReclaim = Long.MIN_VALUE
 
-    // Ticking on an exact beat can lock onto a workload that has a rhythm of its own near the
-    // same period — the wagon-wheel effect, where more samples do not help because every sample
-    // catches the same phase. Scattering the interval makes that impossible. The jitter is
-    // symmetric, so the mean interval is still the requested step. Seeded, so runs repeat.
-    private val rnd = java.util.Random(20260820L)
-
-    private fun nextInterval(): Long =
-        if (jitterFraction <= 0.0) stepNanos
-        else stepNanos + ((rnd.nextDouble() * 2 - 1) * jitterFraction * stepNanos).toLong()
+    /** When each tick is due. See [TickSchedule]. */
+    private val schedule = TickSchedule(stepNanos, jitterFraction)
 
     /** Hits per operation; the last entry counts slots that held no operation. */
     internal val counters = LongArray(MAX_OPERATIONS + 1)
@@ -156,10 +154,10 @@ internal class Sampler(
     internal val stuckWaitingHits = LongArray(MAX_OPERATIONS)
 
     /**
-     * The longest unbroken run of stuck ticks one execution produced, per operation. In ticks: a
-     * run of `n` means the execution was seen open at `n + 1` consecutive ticks, so it lasted at
-     * least `n` intervals. It is what tells two dozen resizes of ten milliseconds from one lock
-     * held for two seconds, which a share cannot.
+     * The longest unbroken run of stuck ticks one execution produced, per operation, as the time
+     * those ticks stand for: from the first tick that saw the execution open to the last, so a
+     * lower bound on its length. It is what tells two dozen resizes of ten milliseconds from one
+     * lock held for two seconds, which a share cannot.
      */
     internal val longestStuckTicks = LongArray(MAX_OPERATIONS)
 
@@ -193,7 +191,7 @@ internal class Sampler(
      * This is the divisor that turns summed occupancy back into elapsed time. Occupancy alone
      * cannot distinguish a hundred threads waiting one second from one thread waiting a hundred
      * seconds; both are a hundred thread-seconds and their real costs are a hundredfold apart.
-     * `activeTicks × step` is the first, `hits / activeTicks` is the mean concurrency that
+     * `activeTicks` is the first, `hits / activeTicks` is the mean concurrency that
      * separates them, and on a contended lock that is the difference between *break up the convoy*
      * and *design the contention out*.
      */
@@ -327,13 +325,13 @@ internal class Sampler(
      * One sample of fine label [f] in [ctx]'s own time, on its path [node], its thread [running] or not. See
      * `CoarsePath.ownFine`.
      */
-    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, running: Boolean) {
+    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, running: Boolean, w: Long) {
         val own = node.ownFine ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFine = it }
-        own[f]++
-        if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f]++
+        own[f] += w
+        if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f] += w
         if (bump(ctx, FINE_KEY + f) == 1) {
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
-            covered[f]++
+            covered[f] += w
         }
     }
 
@@ -718,9 +716,9 @@ internal class Sampler(
      * What the tables hold, added to every node they hold something on: once per execution, once per parent
      * with one, once per context inside one, and once per execution waiting with nothing under it. A node
      * that holds nothing any more leaves the list, so the tick costs what waits now, not every node that ever
-     * waited; it comes back, zeroed, when something on it waits again.
+     * waited; it comes back, zeroed, when something on it waits again. Each adds [w], the tick's time.
      */
-    private fun countOff() {
+    private fun countOff(w: Long) {
         var i = 0
         while (i < offNodes.size) {
             val n = offNodes[i]
@@ -730,9 +728,9 @@ internal class Sampler(
                 if (last !== n) offNodes[i] = last
                 continue
             }
-            n.instanceTicks += n.offExecs
-            n.coveredTicks += n.offParents
-            n.offOwnTicks += n.offOwn
+            n.instanceTicks += n.offExecs * w
+            n.coveredTicks += n.offParents * w
+            n.offOwnTicks += n.offOwn * w
             i++
         }
     }
@@ -852,6 +850,9 @@ internal class Sampler(
     /** How many consecutive ticks the execution on this slot has been seen stuck. */
     private val stuckRun = IntArray(MAX_SLOTS)
 
+    /** The time [stuckRun] stands for: the ticks' own, added up. See [longestStuckTicks]. */
+    private val stuckRunNanos = LongArray(MAX_SLOTS)
+
     /** Closes the run of stuck ticks on slot [idx], which was inside [op], into the histogram. */
     private fun endStuckRun(op: Int, idx: Int) {
         val run = stuckRun[idx]
@@ -879,6 +880,9 @@ internal class Sampler(
 
     var ticks: Long = 0; private set
 
+    /** The time every tick's samples stood for, added up. See [Run.sampledNanos]. */
+    var sampledNanos: Long = 0; private set
+
     /** The tick whose pause was last charged to each path, by [PathIds] id. See [chargePause]. */
     private var pauseChargedAt = LongArray(256) { -1L }
 
@@ -899,7 +903,8 @@ internal class Sampler(
         pauseChargedAt[id] = ticks
         return true
     }
-    var lagged: Long = 0; private set
+    /** How many times the sampler fell a whole step behind its schedule. See [TickSchedule.next]. */
+    val lagged: Long get() = schedule.behind
     var minStep: Long = Long.MAX_VALUE; private set
     var maxStep: Long = 0; private set
     var span: Long = 0; private set
@@ -967,7 +972,12 @@ internal class Sampler(
         if (sampleState) duty.watch(slotHits, slotLabelled, slotWaiting, slotLabelledWaiting)
     }
 
-    /** Opened once the snapshots are taken. [start] waits for it, so it returns into a running session. */
+    /**
+     * Opened once the snapshots and the first tick are taken. [start] waits for it, so it returns into a
+     * running session, and the first tick - slow, the walk's code not yet compiled - is over before
+     * any work the caller starts: a tick that ran a millisecond late would find that work open and
+     * give it the whole millisecond.
+     */
     private val started = CountDownLatch(1)
 
     override fun run() {
@@ -981,24 +991,23 @@ internal class Sampler(
         } finally {
             // Nothing reads the threads' logs from here on, failed or stopped: they stop writing them.
             Profiler.logging = false
+            // A session that failed before its first tick still lets start() return.
+            started.countDown()
         }
     }
 
     private fun loop() {
         // Before the first tick, so that no call is counted whose sample could not have been taken.
-        try {
-            for (id in 0 until MAX_OPERATIONS) callsAtStart[id] = Profiler.callsOf(id)
-            for (id in 0 until MAX_OPERATIONS) batchExcessAtStart[id] = Profiler.batchExcessOf(id)
-            for (id in 0 until MAX_OPERATIONS) threadsAtStart[id] = Profiler.threadsOf(id)
-        } finally {
-            started.countDown()
-        }
-        var next = System.nanoTime() + nextInterval()
+        for (id in 0 until MAX_OPERATIONS) callsAtStart[id] = Profiler.callsOf(id)
+        for (id in 0 until MAX_OPERATIONS) batchExcessAtStart[id] = Profiler.batchExcessOf(id)
+        for (id in 0 until MAX_OPERATIONS) threadsAtStart[id] = Profiler.threadsOf(id)
+        // Tick 0 at once, and the grid starts there.
+        var next = 0L
         var prev = 0L
         var first = 0L
 
         while (running) {
-            waitUntil(next)
+            if (ticks > 0) waitUntil(next)
             if (!running) break
             val now = System.nanoTime()
             // The pause, charged: a tick that ran late found every thread stopped for that long,
@@ -1006,7 +1015,10 @@ internal class Sampler(
             // microseconds between the pause lifting and this read. So the lateness goes to every
             // node this walk finds open, once per node. It is the span that was interrupted, not
             // the span that caused the collection; the report says so.
-            val lateNanos = pause.tick(next, now)
+            val lateNanos = if (ticks == 0L) 0L else pause.tick(next, now)
+            // The time this tick's samples stand for: since the previous tick, less the pause in it,
+            // which is no thread's time. Tick 0 stands for none: no tick came before it.
+            val w = if (ticks == 0L) 0L else (now - prev - lateNanos).coerceAtLeast(0L)
             duty.everyTick(now, lateNanos)
 
             val walkStart = System.nanoTime()
@@ -1051,7 +1063,7 @@ internal class Sampler(
                 // sample still counts; only its coarse half, which could be torn, is left out.
                 if (!paired) unpairedSamples++
                 val c = pairedFine
-                counters[if (c < 0) NO_OP_INDEX else c]++
+                counters[if (c < 0) NO_OP_INDEX else c] += w
 
                 // Carried down to the long-execution test below, so that a hit which is both long
                 // and waiting is counted as such. Knowing an operation waits somewhere is not the
@@ -1067,7 +1079,7 @@ internal class Sampler(
                     // sixteen.
                     if (seenAt[c] != ticks) {
                         seenAt[c] = ticks
-                        activeTicks[c]++
+                        activeTicks[c] += w
                         insideThisTick[c] = 1
                     } else {
                         insideThisTick[c]++
@@ -1075,9 +1087,9 @@ internal class Sampler(
                     // Two array writes on the sampling thread, inside a walk that is already
                     // reading every slot. The application's hook is untouched.
                     if (insideThisTick[c] > peakInside[c]) peakInside[c] = insideThisTick[c]
-                    if (waiting) waitingHits[c]++
+                    if (waiting) waitingHits[c] += w
                 } else if (waiting) {
-                    idleWaitingHits++
+                    idleWaitingHits += w
                 }
 
                 // The coarse half of the same photograph, read with the fine half above. It costs
@@ -1087,7 +1099,7 @@ internal class Sampler(
                 // In no op until a coarse execution takes the sample as its own.
                 var noOp = c < 0
                 if (ctx != null) {
-                    coarseSampleHits++
+                    coarseSampleHits += w
                     val t = ctx.type
                     // Is the thread *still* in this execution, now that we have seen it closed?
                     //
@@ -1110,25 +1122,25 @@ internal class Sampler(
                     // from the inclusive walk below. Everything about this execution is over; the
                     // only honest thing left to record is that somebody is still working under it.
                     if (!stale(ctx, s, ctx)) {
-                        coarseHits[t]++
-                        if (!waiting) coarseRunningHits[t]++
+                        coarseHits[t] += w
+                        if (!waiting) coarseRunningHits[t] += w
                         // This execution's own time, by fine label: its own strand on this thread, running or
                         // waiting - a caller parked on a join waits there, and that is its own time. A fork with
                         // no execution of its own open is beside it, not in it, and none of its time.
                         val own = ctx.path
                         val mine = ctx.ownsWorkOn(pairedContext)
-                        if (own != null && mine) countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c, !waiting)
+                        if (own != null && mine) countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c, !waiting, w)
                         // No fine label open, so this sample is the span's own work rather than
                         // something nested in it. Counted here, where the innermost execution and the
                         // fine label are both already in hand. Not on a fork with no execution of its own
                         // open: that work is beside the execution, in no op, `(no op)` in the own table.
                         if (c < 0 && mine) {
                             noOp = false
-                            coarseSelfHits[t]++
-                            if (!waiting) coarseSelfRunningHits[t]++
+                            coarseSelfHits[t] += w
+                            if (!waiting) coarseSelfRunningHits[t] += w
                             if (coarseSelfSeenAt[t] != ticks) {
                                 coarseSelfSeenAt[t] = ticks
-                                coarseSelfActiveTicks[t]++
+                                coarseSelfActiveTicks[t] += w
                                 coarseSelfInsideThisTick[t] = 1
                             } else {
                                 coarseSelfInsideThisTick[t]++
@@ -1155,12 +1167,12 @@ internal class Sampler(
                         // the reason the per-type counters skip it.
                         val node = p.path
                         if (node != null && !stale) {
-                            node.inclusiveHits++
-                            if (!waiting) node.runningInclusiveHits++
+                            node.inclusiveHits += w
+                            if (!waiting) node.runningInclusiveHits += w
                             // Working: once per execution per tick that something under it ran.
                             if (!waiting && p.runStamp != ticks) {
                                 p.runStamp = ticks
-                                node.workingTicks++
+                                node.workingTicks += w
                             }
                             // Once per execution per tick, and once per parent execution per tick:
                             // the two counts whose ratio is how many ran at a time under the same
@@ -1170,12 +1182,12 @@ internal class Sampler(
                                 // One the tables count, on no thread when last they heard, is theirs
                                 // this tick; and so is a parent they hold a child of this path under.
                                 if (!held(p)) {
-                                    node.instanceTicks++
-                                    if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks++
+                                    node.instanceTicks += w
+                                    if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks += w
                                 }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
-                            f[fine]++
+                            f[fine] += w
                             if (lateNanos > 0 && chargePause(node.pathId)) node.pausedNanos += lateNanos
                         }
                         var seen = false
@@ -1189,37 +1201,37 @@ internal class Sampler(
                             // appearing twice at different depths is still counted at most once.
                             chain[n++] = pt
                             if (stale) {
-                                coarseStaleHits[pt]++
+                                coarseStaleHits[pt] += w
                                 anyStale = true
                             } else {
-                                coarseInclusiveHits[pt]++
-                                if (!waiting) coarseRunningInclusiveHits[pt]++
+                                coarseInclusiveHits[pt] += w
+                                if (!waiting) coarseRunningInclusiveHits[pt] += w
                                 // The pair, and the whole reason both halves are read in one visit.
-                                pairHits[pt * (MAX_OPERATIONS + 1) + fine]++
+                                pairHits[pt * (MAX_OPERATIONS + 1) + fine] += w
                                 if (coarseSeenAt[pt] != ticks) {
                                     coarseSeenAt[pt] = ticks
-                                    coarseActiveTicks[pt]++
+                                    coarseActiveTicks[pt] += w
                                 }
                                 // Stamped on the instance, so an execution occupied by four threads at
                                 // one tick counts once here and four times in the hits above. That
                                 // ratio is the parallelism.
                                 if (p.tickStamp != ticks) {
                                     p.tickStamp = ticks
-                                    coarseInstanceTicks[pt]++
+                                    coarseInstanceTicks[pt] += w
                                 }
                             }
                         }
                         p = p.parent
                         d++
                     }
-                    if (anyStale) staleExecutionHits++
+                    if (anyStale) staleExecutionHits += w
                 } else if (paired && c >= 0) {
                     // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
-                    labelledOutsideCoarse++
+                    labelledOutsideCoarse += w
                 }
                 if (noOp && noOpSeenAt != ticks) {
                     noOpSeenAt = ticks
-                    noOpActiveTicks++
+                    noOpActiveTicks += w
                 }
 
                 val idx = s.index
@@ -1231,16 +1243,17 @@ internal class Sampler(
                     prevCount[idx] = 0
                     prevStuck[idx] = false
                     stuckRun[idx] = 0
+                    stuckRunNanos[idx] = 0
                 }
                 // The other half of the per-thread bound. The duty walk knows how much of thread
                 // i's time was CPU; this is how much of it was inside a label, and the bound is
                 // what the two agree could have been stalling *there*. Two increments on the
                 // sampling thread, nothing on the hot path.
-                slotHits[idx]++
-                if (c >= 0) slotLabelled[idx]++
+                slotHits[idx] += w
+                if (c >= 0) slotLabelled[idx] += w
                 if (waiting) {
-                    slotWaiting[idx]++
-                    if (c >= 0) slotLabelledWaiting[idx]++
+                    slotWaiting[idx] += w
+                    if (c >= 0) slotLabelledWaiting[idx] += w
                 }
                 if (c < 0) {
                     if (prevStuck[idx]) endStuckRun(prevOp[idx], idx)
@@ -1253,19 +1266,21 @@ internal class Sampler(
                 // maintained by the hook for the calls column.
                 val n = s.countOpaque(c)
                 if (prevOp[idx] == c && prevCount[idx] == n) {
-                    stuckHits[c]++
-                    if (waiting) stuckWaitingHits[c]++
+                    stuckHits[c] += w
+                    if (waiting) stuckWaitingHits[c] += w
                     // Only the first tick of a run counts as an instance, so a single execution
                     // spanning ten ticks is one long execution and not ten.
                     if (!prevStuck[idx]) {
                         stuckInstances[c]++
                         prevStuck[idx] = true
                         stuckRun[idx] = 0
+                        stuckRunNanos[idx] = 0
                     }
-                    // The length of the run, and the longest per operation. One increment and
-                    // one compare, on the sampling thread.
-                    val run = ++stuckRun[idx]
-                    if (run > longestStuckTicks[c]) longestStuckTicks[c] = run.toLong()
+                    // The length of the run, in ticks and in time, and the longest per operation.
+                    // Two additions and one compare, on the sampling thread.
+                    ++stuckRun[idx]
+                    val run = (stuckRunNanos[idx] + w).also { stuckRunNanos[idx] = it }
+                    if (run > longestStuckTicks[c]) longestStuckTicks[c] = run
                 } else {
                     if (prevStuck[idx]) endStuckRun(prevOp[idx], idx)
                     prevStuck[idx] = false
@@ -1273,11 +1288,13 @@ internal class Sampler(
                 prevOp[idx] = c
                 prevCount[idx] = n
             }
-            countOff()
+            countOff(w)
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
             if (live > maxSlots) maxSlots = live
             ticks++
+            sampledNanos += w
+            if (ticks == 1L) started.countDown()
             // Self-throttling: these return immediately on all but one tick in a thousand.
             if (duty.due(now)) duty.tick(now, pause.settle(GcPauseClock.pauseNanos()))
             if (now >= nextReclaim) {
@@ -1295,13 +1312,9 @@ internal class Sampler(
             prev = now
             span = now - first
 
-            next += nextInterval()
-            // Fell behind by more than a whole step: resync rather than fire a burst of catch-up
-            // ticks, which would bunch samples and distort the shares.
-            if (next <= now) {
-                next = now + nextInterval()
-                lagged++
-            }
+            // The grid starts once tick 0 is over, its walk slow: its code not yet compiled. Started at tick 0's
+            // reading, tick 1 would run late by that walk, and the lateness would read as a pause.
+            next = if (ticks == 1L) schedule.start(System.nanoTime()) else schedule.next(now)
         }
         // The tail of the run belongs to the measurement as much as the middle does. Taken here
         // rather than in shutdown() so that it happens on this thread, before the slots go.
@@ -1423,7 +1436,7 @@ internal class Sampler(
         if (interrupted) Thread.currentThread().interrupt()
     }
 
-    /** Total samples taken: one per slot per tick. */
+    /** Total samples taken, each as the time its tick stood for. */
     internal fun totalSamples(): Long = counters.sum()
 
     private companion object {

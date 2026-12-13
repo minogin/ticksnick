@@ -66,7 +66,7 @@ class ProfileDiffTest {
             val runs = Profile.load(before)
             val rare = runs.ownTable.rows.first { it.name == "rare" }
             assertEquals(3, rare.present, "a run that called it and never sampled it is one of its runs")
-            assertEquals(5.0 / 3 * runs.runs[0].stepNanos, rare.figures.getValue(THREAD_TIME).mean, 1e-6)
+            assertEquals(5.0 / 3 * runs.runs[0].sampleNanos, rare.figures.getValue(THREAD_TIME).mean, 1e-6)
             assertTrue(Profile.load(after).ownTable.rows.none { it.name == "unused" }, "a label never called is in no run")
 
             val text = ProfileDiff(runs, Profile.load(after)).render()

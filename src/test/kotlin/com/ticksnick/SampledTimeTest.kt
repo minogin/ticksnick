@@ -1,0 +1,284 @@
+package com.ticksnick
+
+import com.ticksnick.core.*
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletableFuture.delayedExecutor
+import java.util.concurrent.CompletableFuture.runAsync
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlin.io.path.createTempDirectory
+import kotlin.math.abs
+import kotlin.math.sqrt
+import kotlin.random.Random
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** The step every case here runs at, the default: 1 ms. */
+private const val STEP = 1_000_000L
+
+/** How long the long cases wait or work, in milliseconds. */
+private const val LONG_MS = 1000L
+
+/**
+ * How far one execution's sampled time may be from the time it was open, in steps: it began and ended between
+ * two ticks, and two ticks can be up to two steps apart.
+ */
+private const val ENDS = 2.0
+
+/** The short waits of the many-waits case: how many, and how long each, in milliseconds. */
+private const val SHORT_WAITS = 400
+private const val SHORT_MIN_MS = 40L
+private const val SHORT_MAX_MS = 60L
+
+/**
+ * The most the many short waits may read off, on average per wait, in steps. Each wait's error is a step or less
+ * at each end and averages out; a bias does not.
+ */
+private const val MEAN_ERROR = 0.15
+
+/**
+ * **A sample stands for its tick's time, and the ticks keep to the grid.** The base of every figure in the
+ * report: an execution sampled from tick to tick reads the time it was open, to within a step at each end,
+ * however the ticks fell. Each case here sets what the sampler made of an op against the op's own clock.
+ */
+class SampledTimeTest {
+
+    @AfterTest
+    fun stopSampling() {
+        try {
+            Profiler.stop()
+        } catch (_: IllegalStateException) {
+            // Not sampling: the test stopped it itself.
+        }
+        Profiler.reclaimDeadSlots()
+    }
+
+    private val batch = Profiler.registerCoarse("sampled-batch")
+    private val query = Profiler.registerCoarse("sampled-query")
+    private val query2 = Profiler.registerCoarse("sampled-query2")
+    private val work = Profiler.registerCoarse("sampled-work")
+    private val step = Profiler.registerFine("sampled-step")
+
+    @Volatile
+    private var sink: Long = 0
+
+    private fun busy(ms: Long) {
+        val until = System.nanoTime() + ms * 1_000_000
+        var s = sink or 1L
+        while (System.nanoTime() < until) {
+            for (i in 0 until 256) s = s * 31 + i
+        }
+        sink = s
+    }
+
+    /** A query out for [ms] on no thread: entered here, exited on a timer thread. */
+    private fun send(s: Strand, l: CoarseOp, ms: Long): CompletableFuture<Void> {
+        s.enter(l)
+        return runAsync({ s.exit(l) }, delayedExecutor(ms, MILLISECONDS))
+    }
+
+    /** Runs [case] once to warm it, then once under a session, and gives the profile of that run. */
+    private fun profile(case: () -> Unit): Profile {
+        case()
+        Profiler.start()
+        case()
+        val run = Profiler.stop()
+        return Profile("p", listOf(Path.of("0.tsr")), listOf(run))
+    }
+
+    /** The wall table's row at [path], names from the top. */
+    private fun Profile.wall(vararg path: String): Row {
+        var rows = wallTable.rows
+        var row: Row? = null
+        for (name in path) {
+            row = rows.firstOrNull { it.name == name } ?: throw AssertionError("no row $name in ${rows.map { it.name }}")
+            rows = row.children
+        }
+        return row!!
+    }
+
+    private fun Row.of(c: Column): Double = figures[c]?.mean ?: Double.NaN
+
+    /** [sampled] within [steps] steps of [open], both in nanoseconds. */
+    private fun close(open: Double, sampled: Double, steps: Double, what: String) =
+        assertTrue(
+            abs(sampled - open) <= steps * STEP,
+            "$what: sampled %.3f ms, open %.3f ms, %+.3f ms, allowed +/- %.3f ms".format(
+                sampled / 1e6, open / 1e6, (sampled - open) / 1e6, steps * STEP / 1e6,
+            ),
+        )
+
+    // The schedule ////////////////////////////////////////////////////////////////////////////////////////////////
+
+    /** A million ticks, each run when due: the mean interval is the step in the first second and in the last. */
+    @Test
+    fun `the ticks keep to the grid, in the first second as in the thousandth`() {
+        val s = TickSchedule(STEP, 0.5)
+        val ticks = 1_000_000
+        val due = LongArray(ticks + 1)
+        due[1] = s.start(0)
+        for (k in 2..ticks) due[k] = s.next(due[k - 1])
+        fun meanSteps(from: Int, to: Int) = (due[to] - due[from]).toDouble() / (to - from) / STEP
+        assertTrue(abs(meanSteps(0, 1000) - 1) <= 0.001, "first second: ${meanSteps(0, 1000)} steps apart")
+        assertTrue(abs(meanSteps(ticks - 1000, ticks) - 1) <= 0.001, "thousandth second: ${meanSteps(ticks - 1000, ticks)} steps apart")
+        for (k in 1..ticks) assertTrue(abs(due[k] - k * STEP) <= STEP / 2, "tick $k due ${due[k]}, half a step or less from ${k * STEP}")
+        assertEquals(0L, s.behind)
+    }
+
+    /** Where a tick falls in its step: anywhere, evenly, so no rhythm in the program keeps out of the samples' way. */
+    @Test
+    fun `a tick can fall anywhere in its step`() {
+        val s = TickSchedule(STEP, 0.5)
+        val bins = IntArray(10)
+        val ticks = 100_000
+        var due = s.start(0)
+        for (k in 1..ticks) {
+            bins[((due - k * STEP + STEP / 2) * bins.size / STEP).toInt().coerceIn(0, bins.size - 1)]++
+            due = s.next(due)
+        }
+        for (b in bins) assertTrue(abs(b - ticks / bins.size) <= ticks / bins.size / 10, "ticks by tenth of their step: ${bins.toList()}")
+    }
+
+    /** A sampler that fell behind, by a pause, skips to the grid point after it, rather than ticking in a burst to catch up. */
+    @Test
+    fun `a sampler a whole step behind skips ahead, one a little late does not`() {
+        val s = TickSchedule(STEP, 0.0)
+        assertEquals(STEP, s.start(0))
+        assertEquals(2 * STEP, s.next(STEP + STEP * 9 / 10))
+        assertEquals(0L, s.behind)
+        assertEquals(53 * STEP, s.next(52 * STEP + 1))
+        assertEquals(1L, s.behind)
+        assertEquals(54 * STEP, s.next(53 * STEP))
+    }
+
+    // Sampled against open ////////////////////////////////////////////////////////////////////////////////////////
+
+    /** One query out on no thread for a second, sent as the session starts: its off-thread time is the time it was out. */
+    @Test
+    fun `a query on no thread reads the time it was out`() {
+        val p = profile { op(batch) { send(strand(), query, LONG_MS).join() } }
+        close(p.wall("sampled-batch", "sampled-query").of(WALL), p.wall("sampled-batch", "sampled-query", OFF_THREAD_ROW).of(WALL), ENDS, "query")
+    }
+
+    /**
+     * Two queries of a second, the second sent when the first is back: each reads its own second, though ticks
+     * counted 1 each at the mean step would read one long where they fell closer together than the mean.
+     */
+    @Test
+    fun `two queries one after the other each read the time they were out`() {
+        val p = profile {
+            op(batch) {
+                send(strand(), query, LONG_MS).join()
+                send(strand(), query2, LONG_MS).join()
+            }
+        }
+        for (q in listOf("sampled-query", "sampled-query2")) {
+            close(p.wall("sampled-batch", q).of(WALL), p.wall("sampled-batch", q, OFF_THREAD_ROW).of(WALL), ENDS, q)
+        }
+    }
+
+    /** Work on a thread for a second, in a fine op inside a coarse one: the fine op's time is the time it ran. */
+    @Test
+    fun `work on a thread reads the time it ran`() {
+        var ran = 0L
+        val p = profile {
+            op(batch) {
+                op(work) {
+                    val t0 = System.nanoTime()
+                    op(step) { busy(LONG_MS) }
+                    ran = System.nanoTime() - t0
+                }
+            }
+        }
+        close(ran.toDouble(), p.wall("sampled-batch", "sampled-work", "sampled-step").of(WALL), ENDS, "step")
+    }
+
+    /** An op begun the moment start() returns: the first tick is taken before, so it does not catch the op begun after it. */
+    @Test
+    fun `an op begun as the session starts reads the time it ran`() {
+        repeat(5) {
+            op(work) { busy(10) }
+            Profiler.start()
+            val t0 = System.nanoTime()
+            op(work) { busy(10) }
+            val ran = System.nanoTime() - t0
+            val run = Profiler.stop()
+            val sampled = run.coarseTree.first { it.name == "sampled-work" }.inclusiveHits * run.sampleNanos
+            close(ran.toDouble(), sampled, ENDS, "work, session ${it + 1}")
+        }
+    }
+
+    /**
+     * Four hundred waits of 40 to 60 ms, each sent at its own moment within a second. Each reads within a step
+     * or two of its time; together the errors average out, and what is left is a bias.
+     */
+    @Test
+    fun `many short waits read their time, on average`() {
+        val random = Random(20261213)
+        val waits = List(SHORT_WAITS) { random.nextLong(LONG_MS) to random.nextLong(SHORT_MIN_MS, SHORT_MAX_MS + 1) }
+        val p = profile {
+            op(batch) {
+                waits.map { (at, ms) ->
+                    val s = strand()
+                    CompletableFuture.supplyAsync({ send(s, query, ms) }, delayedExecutor(at, MILLISECONDS)).thenCompose { it }
+                }.forEach { it.join() }
+            }
+        }
+        // The sums, not the rows: a row divides both by the waits' Concurrent, here about 20.
+        val run = p.runs[0]
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        // Each wait's error spreads about 0.4 of a step; three of its standard errors on top of the bias allowed.
+        close(
+            q.spanSumNanos.toDouble(), q.offOwnTicks * run.sampleNanos,
+            SHORT_WAITS * MEAN_ERROR + 3 * 0.41 * sqrt(SHORT_WAITS.toDouble()), "$SHORT_WAITS waits, summed",
+        )
+    }
+
+    /**
+     * Work on a thread with two collections in it. A pause is no thread's time: the work's time and its pauses add
+     * up to the time it was open. The head of each pause, before the tick that came due in it, reads as the work's
+     * time, and so one step a pause is allowed beside the ends.
+     */
+    @Test
+    fun `a pause is no op's time`() {
+        val p = profile {
+            op(batch) {
+                op(work) {
+                    op(step) { busy(200) }
+                    System.gc()
+                    op(step) { busy(200) }
+                    System.gc()
+                    op(step) { busy(200) }
+                }
+            }
+        }
+        val w = p.wall("sampled-batch", "sampled-work")
+        val paused = w.of(PAUSED).takeIf { !it.isNaN() } ?: 0.0
+        // Every row under the work: the steps, and the collections' calls outside them, unlabelled.
+        close(w.of(WALL), w.children.sumOf { it.of(WALL) } + paused, ENDS + 2, "work and its pauses")
+    }
+
+    // The run file ////////////////////////////////////////////////////////////////////////////////////////////////
+
+    /** A run saved keeps its samples' time; a run file from before, whose samples count 1 each, reads them as such. */
+    @Test
+    fun `a run file keeps its samples' time, and one from before reads its counts`() {
+        Profiler.start()
+        op(work) { busy(50) }
+        val run = Profiler.stop()
+        val dir = createTempDirectory()
+        val now = dir.resolve("now.tsr").also { RunStore.save(run, it) }
+        val back = RunStore.load(now)
+        assertEquals(run.sampledNanos, back.sampledNanos)
+        assertEquals(run.sampleNanos, back.sampleNanos)
+
+        val lines = Files.readAllLines(now).filter { !it.startsWith("sampledNanos\t") }.toMutableList()
+        lines[0] = "ticksnick-run 3"
+        val before = RunStore.load(dir.resolve("before.tsr").also { Files.write(it, lines) })
+        assertEquals(-1L, before.sampledNanos)
+        assertEquals(before.stepNanos, before.sampleNanos)
+    }
+}

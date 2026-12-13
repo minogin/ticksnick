@@ -188,8 +188,10 @@ fix, label one level up, where a `finally` fits.
   `SPIN` takes a core and keeps the tick exact. `PARK` and `SLEEP` leave the core free, and the tick
   grows longer and less regular. The `Setup` line names the one that ran, and the `Sampling` line
   says what it cost.
-- `jitter` (0.25): each tick varies at random by up to this fraction, so sampling does not fall
-  in step with a loop in the program.
+- `jitter` (0.5): each tick moves at random by up to this fraction of a tick either way, so sampling
+  does not fall in step with a loop in the program. Each tick moves on its own, so the ticks keep to
+  `tickMillis` apart on average over any stretch, and a sample counts the time its tick actually
+  stood for, so no figure depends on where the ticks fell.
 - `sampleState` (true): record whether each sampled thread was running or blocked, for `Running` and
   `Blocked` in the Parallelism lens.
 - `allocations` (false): count the bytes allocated under each coarse op, for the report's `Allocated`
@@ -286,8 +288,8 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   busy for the whole session. A program that leaves a core free loses nothing to it; one that uses
   every core loses that core. `wait = PARK` frees it and samples less exactly.
 - **A tick holds every thread TickSnick samples.** The sampler reads each thread in about 620 ns a tick
-  (measured with 8), and its work must end within the shortest jittered tick, `tick * (1 - jitter)`,
-  0.75 ms at the defaults. At the ceiling of 1,024 threads that is about 0.64 ms. Strands waiting off
+  (measured with 8), and its work must end within the tick, 1 ms at the default: a tick due before
+  the work ends runs when it ends, and counts the time it stood for. At the ceiling of 1,024 threads that is about 0.64 ms. Strands waiting off
   thread add to it: 21 million of them (10^6 requests with 20 statements each) took 240-290 us a tick.
   Past the tick the tick slips: the `Sampling` line names the tick achieved, and nothing warns yet.
 - **A fine label:** about 1 ns a call on its own, at most 2.5 ns by design. In real code it depends on

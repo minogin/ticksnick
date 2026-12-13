@@ -315,7 +315,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     internal fun sampledText(): String {
         val per = if (runs.size > 1) " a run" else ""
         val about = if (runs.size > 1) "about " else ""
-        return fixed(runs.map { it.allHits }.average(), 0, grouped = true) + " samples$per: one sample of each thread at each tick, from " +
+        return fixed(runs.map { it.samplesOf(it.allHits) }.average(), 0, grouped = true) + " samples$per: one sample of each thread at each tick, from " +
             fixed(runs.map { it.ticks }.average(), 0, grouped = true) + " ticks " + fixed(runs.map { it.stepNanos }.average() / 1e6, 3) +
             "ms apart on average (the interval is jittered) and $about" + Run.plural(Math.round(runs.map { it.threads }.average()), "thread")
     }
@@ -642,14 +642,14 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 rows[present.first()][label]!!.name,
                 mapOf(
                     THREAD_SHARE to of { _, r -> r.shareOf() * 100 },
-                    THREAD_TIME to of { p, r -> r.hits * p.stepNanos },
+                    THREAD_TIME to of { p, r -> r.hits * p.sampleNanos },
                     CALLS to of { _, r -> r.calls.toDouble() },
                     PER_CALL to of { _, r -> r.perCallNanos() },
-                    OWN_OFF_THREAD to of { p, r -> if (r.offOwnTicks < 0) Double.NaN else r.offOwnTicks * p.stepNanos },
+                    OWN_OFF_THREAD to of { p, r -> if (r.offOwnTicks < 0) Double.NaN else r.offOwnTicks * p.sampleNanos },
                     LONG_CALLS to long { _, r -> r.stuckInstances.toDouble() },
-                    LONG_TIME to long { p, r -> r.stuckHits * p.stepNanos },
-                    LONGEST to long { p, r -> r.longestStuckTicks * p.stepNanos },
-                    WALL_TIME to of { p, r -> if (r.activeTicks < 0) Double.NaN else r.activeTicks * p.stepNanos },
+                    LONG_TIME to long { p, r -> r.stuckHits * p.sampleNanos },
+                    LONGEST to long { p, r -> r.longestStuckTicks * p.sampleNanos },
+                    WALL_TIME to of { p, r -> if (r.activeTicks < 0) Double.NaN else r.activeTicks * p.sampleNanos },
                     OWN_THREADS to of { _, r -> r.concurrency },
                     OWN_RUNNING to of { p, r -> if (p.stateSampled) r.running else Double.NaN },
                     OWN_BLOCKED to of { p, r -> if (p.stateSampled) r.concurrency - r.running else Double.NaN },
@@ -830,7 +830,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         val fine = ownTable
         // The active time is the header's `Active`, a figure with an interval: written by its rule, as everywhere.
         appendLine(
-            "OWN THREAD-TIME${sym.dash}$OWN_TIMED, out of ${durationWithInterval(over { it.allHits * it.stepNanos }, view)} of thread-time," +
+            "OWN THREAD-TIME${sym.dash}$OWN_TIMED, out of ${durationWithInterval(over { it.allHits * it.sampleNanos }, view)} of thread-time," +
                 " summed over all threads in ${durationWithInterval(over { it.activeNanos.toDouble() }, view)} of active time$overRuns"
         )
         if (fine.rows.isNotEmpty()) {

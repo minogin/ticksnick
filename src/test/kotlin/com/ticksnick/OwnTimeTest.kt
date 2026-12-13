@@ -148,7 +148,7 @@ class OwnTimeTest {
         val p = Profiler.stop()
         val jobRow = p.rows().first { it.name == JOB }
         assertEquals(1, jobRow.peakInside, "threads at once in the job's own time: only its own, parked on the join")
-        assertNear(200.0, jobRow.hits * p.stepNanos / 1e6, 40.0, "the job's own time in ms: its thread alone, not the fork's too")
+        assertNear(200.0, jobRow.hits * p.sampleNanos / 1e6, 40.0, "the job's own time in ms: its thread alone, not the fork's too")
     }
 
     /**

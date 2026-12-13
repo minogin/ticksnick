@@ -8,7 +8,10 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /** The first line of a run file, with the format's version. */
-internal const val RUN_FORMAT = "ticksnick-run 3"
+internal const val RUN_FORMAT = "ticksnick-run 4"
+
+/** The format before: the same lines, its samples counted 1 each rather than by their tick's time. Still read. */
+private const val COUNTED_FORMAT = "ticksnick-run 3"
 
 /** The file extension a saved run gets, and the one a folder of runs is read by. */
 internal const val RUN_EXTENSION = ".tsr"
@@ -26,7 +29,8 @@ private const val STAMP_LENGTH = 19
  * pairs, because a 2,624-bucket histogram has a few dozen non-empty buckets; a loader that finds an
  * index past its array drops it. A node's durations are written one by one while they are exact,
  * and as its histogram after. A file of another format version is refused rather than read with
- * the wrong histogram buckets. Strings are escaped for tab, newline and backslash. The tree is
+ * the wrong histogram buckets, but for format 3, whose samples count 1 each and which is read as
+ * such. Strings are escaped for tab, newline and backslash. The tree is
  * written in pre-order with a parent index, so a node's parent is always loaded before it.
  *
  * Every field of every constructor is here and nothing derived is: a newer renderer re-renders an
@@ -125,6 +129,7 @@ internal object RunStore {
         // Only when recorded; a file without them has no `Sampling` line.
         p.wait?.let { line("sampler.wait", it.name) }
         line("sampler.askedStepNanos", p.askedStepNanos)
+        line("sampledNanos", p.sampledNanos)
         if (p.allocations) line("allocations", true)
         if (p.allocationsMissing) line("allocationsMissing", true)
 
@@ -259,7 +264,9 @@ internal object RunStore {
     private fun loadUnchecked(path: Path): Run {
         val lines = Files.readAllLines(path)
         require(lines.isNotEmpty() && lines[0].startsWith("ticksnick-")) { "'$path' is not a TickSnick run" }
-        require(lines[0] == RUN_FORMAT) { "'$path' is format '${lines[0]}', this build reads '$RUN_FORMAT'" }
+        require(lines[0] == RUN_FORMAT || lines[0] == COUNTED_FORMAT) {
+            "'$path' is format '${lines[0]}', this build reads '$RUN_FORMAT' and '$COUNTED_FORMAT'"
+        }
         val m = HashMap<String, String>()
         for (l in lines.drop(1)) {
             if (l.isEmpty()) continue
@@ -412,6 +419,7 @@ internal object RunStore {
             coarseSampleHits = long("coarseSampleHits"), pause = pause, coarseTree = tree, clock = clock,
             wait = m["sampler.wait"]?.let { WaitStrategy.valueOf(it) },
             askedStepNanos = m["sampler.askedStepNanos"]?.toLong() ?: 0L,
+            sampledNanos = if (lines[0] == COUNTED_FORMAT) -1L else long("sampledNanos"),
             allocations = m["allocations"]?.toBoolean() ?: false,
             allocationsMissing = m["allocationsMissing"]?.toBoolean() ?: false,
             setup = setup,

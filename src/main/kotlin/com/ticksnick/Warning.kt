@@ -1,6 +1,5 @@
 package com.ticksnick
 
-
 /**
  * One gap of a warning, filled by a run. Its type says how the gaps of several runs merge into one
  * warning: see [mergeWarnings].

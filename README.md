@@ -234,7 +234,7 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
   past the coarse ones.
 - A scope is not allocated: each op has one, made at startup. A coarse execution is still an object
   of its own.
-- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.core.Strand`), then `s.open(QUERY)` and
+- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.Strand`), then `s.open(QUERY)` and
   `s.close(QUERY)` from any thread, and `try (var m = s.mount()) { parse(); }` to mount it on a thread:
   closing `m` is `s.unmount()`. `Profiler.currentStrand()` is the strand mounted on this thread, or null,
   and `Profiler.currentExecution()` the execution the thread is inside.
@@ -369,37 +369,33 @@ any order.
 ## API
 
 A few functions of the API cannot be written with each other: they are the primitives. Every other form is
-written with them, for convenience.
+written with them, for convenience. All of them are in `com.ticksnick`, and each is one function: an optional
+argument is a default, never a second function.
 
 ### Primitives
 
-In `com.ticksnick.core`:
-
 | primitive | what it does |
 |---|---|
-| `strand(parent)` | makes a strand under an execution, or under nothing |
+| `strand(parent = currentExecution())` | makes a strand under an execution, or under nothing |
 | `currentStrand()` | the strand mounted on this thread, or null |
 | `currentExecution()` | the execution this thread is inside |
 | `s.mount()`, `s.unmount()` | mount strand `s` on this thread, and take it off: the work between goes to `s` |
 | `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
-| `exit(X, key)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
-| `enter(X)`, `enter(X, n)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted once or `n` times |
+| `exit(X, key = null)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
+| `enter(X, n = 1)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted `n` times |
 
 ### Convenient forms
 
-In `com.ticksnick`. Each is defined by a spelling in primitives, and records what that spelling records; it is
-only written shorter, for speed:
+Each is defined by a spelling in primitives, and records what that spelling records; it is only written
+shorter, for speed:
 
 | form | defined as |
 |---|---|
-| `exit(X)`, `X` coarse | `exit(X, null)`: no key kept |
-| `op(X) { body }` | `enter(X); try { body } finally { exit(X) }` |
-| `op(X, times = n) { body }` | `enter(X, n); try { body } finally { exit(X) }` |
-| `op(X, key = { k }) { body }` | `enter(X); try { body } finally { exit(X, k) }`; `k` is read only for the slowest |
-| `strand()` | `strand(currentExecution())` |
+| `op(X, key = { null }) { body }`, `X` coarse | `enter(X); try { body } finally { exit(X, key()) }`; `key` is read only for the slowest |
+| `op(X, times = 1) { body }`, `X` fine | `enter(X, times); try { body } finally { exit(X) }` |
 | `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
 | `s.op(X) { body }` | `s.mount { op(X) { body } }` |
-| `s.open(X)`, `s.close(X)`, `s.close(X, key)` | `s.mount { enter(X) }`, `s.mount { exit(X) }`, `s.mount { exit(X, key) }` |
+| `s.open(X)`, `s.close(X, key = null)` | `s.mount { enter(X) }`, `s.mount { exit(X, key) }` |
 
 A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
 the definition would close `X` early.
@@ -437,7 +433,7 @@ The words the report and the API use, each with one meaning. Every column is exp
   of work.
 - **off thread** - a strand on no thread with an op open: a request waiting for its reply, or for a free
   thread.
-- **primitive** - a function of the API that no other can be written with, in `com.ticksnick.core`. Every
+- **primitive** - a function of the API that no other can be written with. Every
   other form is a **convenient form**: defined by a spelling in primitives, and written shorter. See [API](#api).
 
 **Time**

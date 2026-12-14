@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.*
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -1,6 +1,5 @@
-package com.ticksnick.core
+package com.ticksnick
 
-import com.ticksnick.*
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 
@@ -21,8 +20,8 @@ import java.lang.invoke.VarHandle
  * s.close(QUERY)            // in the callback, on whatever thread runs it
  * ```
  *
- * Derivable from them, in `com.ticksnick`: `s.mount { }` and `s.op(op) { }`; and [open] and [close], members
- * so that Java finds them.
+ * Derivable from them, in Derivable.kt: `s.mount { }` and `s.op(op) { }`; and [open] and [close], members so
+ * that Java finds them.
  *
  * **A strand is on one thread at a time**: work in parallel needs a strand for each part. **An op
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
@@ -127,36 +126,23 @@ class Strand @PublishedApi internal constructor(
     }
 
     /**
-     * Defined as `close(op, null)`: closes this strand's innermost execution, the one [open] opened, from any
-     * thread, records its time, and keeps no key. Checked against [op], as [close] with a key is.
-     */
-    @JvmName("close")
-    fun close(op: CoarseOp) {
-        val slot = Profiler.slot()
-        if (!slot.mount(this)) return
-        try {
-            slot.exitEntered(op.id)
-        } finally {
-            slot.unmount(this)
-        }
-    }
-
-    /**
      * Defined as `mount(); exit(op, key); unmount()`: closes this strand's innermost execution, the one [open]
      * opened, from any thread, and records its time. When [key] is not null and the execution is among the 5
      * slowest on its row so far, it is kept under `key.toString()`, for the report to name:
-     * `s.close(QUERY, request.id)`. A key whose `toString` throws is kept as `(the key threw X)`.
+     * `s.close(QUERY, request.id)`. [key] defaults to null, which keeps none. A key whose `toString` throws is
+     * kept as `(the key threw X)`.
      *
      * Checked against [op], as `exit` is: with nothing open in the strand it is ignored and counted, and the
      * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. It
      * fails the run, too, as [mount] does. A failure is never thrown.
      */
     @JvmName("close")
-    fun close(op: CoarseOp, key: Any?) {
+    @JvmOverloads
+    fun close(op: CoarseOp, key: Any? = null) {
         val slot = Profiler.slot()
         if (!slot.mount(this)) return
         try {
-            slot.exitEntered(op.id, key)
+            if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
         } finally {
             slot.unmount(this)
         }

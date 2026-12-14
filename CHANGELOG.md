@@ -11,7 +11,12 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   `unmount()`, for try-with-resources in Java. `s.open(op)` and `s.close(op)` open and close a coarse op in a
   strand from any thread, defined as `enter` and `exit` inside a mount, so inside a fine op they fail the run,
   as a mount there does. Breaking: `s.proceed { }` is `s.mount { }`, `s.enter` and `s.exit` are `s.open` and
-  `s.close`, and the coarse `enter` and `exit` are primitives, imported from `com.ticksnick.core`.
+  `s.close`, and the coarse `enter` and `exit` are primitives.
+- **One package, one function for one thing.** Everything is in `com.ticksnick`; `com.ticksnick.core` is gone.
+  An optional argument is a default of its function, never a second function: `strand(parent =
+  currentExecution())`, `exit(op, key = null)`, `s.close(op, key = null)`, the fine `enter(op, times = 1)`,
+  `op(op, key = { null }) { }` and `op(op, times = 1) { }`; Java keeps its overloads. Breaking: imports from
+  `com.ticksnick.core` are imports from `com.ticksnick`.
 - **A sample counts the time its tick stood for:** the time since the tick before, less a pause in it.
   Counted 1 each and turned into time by the mean step, a stretch where ticks fell closer together than the
   mean read long, and a stretch where they fell further apart read short: an op waiting on no thread could

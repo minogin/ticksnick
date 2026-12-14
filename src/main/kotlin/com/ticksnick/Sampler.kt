@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.Strand
 import java.lang.invoke.VarHandle
 import java.util.Locale
 import java.util.concurrent.CountDownLatch

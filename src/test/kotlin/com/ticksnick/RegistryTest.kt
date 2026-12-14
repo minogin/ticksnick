@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.*
 import java.util.concurrent.CountDownLatch
 import kotlin.test.AfterTest
 import kotlin.test.Test

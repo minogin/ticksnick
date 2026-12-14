@@ -1,6 +1,4 @@
-package com.ticksnick.core
-
-import com.ticksnick.*
+package com.ticksnick
 
 /*
  * TickSnick's primitives: what no other part of the API can be written with. Here, and the members of [Strand]:
@@ -10,20 +8,25 @@ import com.ticksnick.*
  *   currentExecution()      the execution this thread is inside
  *   s.mount() / unmount()   this thread's work goes to strand s, from one to the other
  *   enter(op) / exit(op)    where this thread's work in an op begins and ends, coarse or fine;
- *   exit(op, key)           the coarse one keeping a key if slow; exit(op) is exit(op, null)
+ *   exit(op, key)           the coarse one keeping a key if slow
  *
- * Everything else - `op { }`, `strand()`, `s.mount { }`, `s.op { }`, `s.open` and `s.close` - is derivable from
- * these, each with its spelling in primitives: in `com.ticksnick`, but for `s.open` and `s.close`, members of
- * [Strand] so that Java finds them. The session - registering ops, `start`, `stop` - is in `Profiler`, which also
- * carries Java's form of everything here.
+ * An optional argument is a default of its function, never a second function: `strand()` is `strand(parent)`
+ * with its default. Everything else - `op { }`, `s.mount { }`, `s.op { }`, `s.open` and `s.close` - is derivable
+ * from these, each with its spelling in primitives, in Derivable.kt; `s.open` and `s.close` are members of
+ * [Strand], so that Java finds them. The session - registering ops, `start`, `stop` - is in `Profiler`, which
+ * also carries Java's form of everything here.
  */
 
 /**
  * A strand made under [parent], for work that runs apart from the thread making it: the first op it opens
  * is a fork of [parent]. A null [parent] places it under nothing: the first op it opens is a top row.
- * Java: `Profiler.strand(parent)`.
+ *
+ * [parent] defaults to `currentExecution()`, the execution this thread is inside now: `op(BATCH) { val request =
+ * strand() }` puts the request under `BATCH`. Call it so on the thread that is inside the parent; called
+ * anywhere else - a callback, say - it reads whatever that thread is inside, often nothing. Java:
+ * `Profiler.strand()`, `Profiler.strand(parent)`.
  */
-fun strand(parent: Execution?): Strand = Strand(MADE, parent)
+fun strand(parent: Execution? = currentExecution()): Strand = Strand(MADE, parent)
 
 /**
  * The strand mounted on this thread now, or null when none is: then the thread runs its own work, which is
@@ -62,42 +65,34 @@ fun enter(op: CoarseOp) {
 }
 
 /**
- * Defined as `exit(op, null)`: closes the innermost execution of what this thread runs now, the one [enter]
- * opened, and records its time. Checked against [op], as the keyed form is. Java: `Profiler.exitCoarse(op)`.
- */
-fun exit(op: CoarseOp) = Profiler.slot().exitEntered(op.id)
-
-/**
  * Closes the innermost execution of what this thread runs now - the strand mounted on it, or its own work -
  * the one [enter] opened, and records its time; keeps [key] when it is not null and the execution is among
- * the 5 slowest on its row so far. Checked against [op]: with nothing open it is ignored and counted, and the
- * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. A
- * failure is never thrown. Java: `Profiler.exitCoarse(op, key)`.
+ * the 5 slowest on its row so far. [key] defaults to null, which keeps none. Checked against [op]: with
+ * nothing open it is ignored and counted, and the run fails at `stop()` if [op] is still open somewhere then;
+ * any other mismatch fails the run at once. A failure is never thrown. Java: `Profiler.exitCoarse(op)`,
+ * `Profiler.exitCoarse(op, key)`.
  */
-fun exit(op: CoarseOp, key: Any?) = Profiler.slot().exitEntered(op.id, key)
+fun exit(op: CoarseOp, key: Any? = null) {
+    val slot = Profiler.slot()
+    if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
+}
 
 /**
  * Enters the fine op [op] on this thread until a matching [exit]: a boundary of two callbacks, one before and
- * one after, as third-party code often offers. `op(op) { }` is the block form, defined by it.
+ * one after, as third-party code often offers. `op(op) { }` is the block form, defined by it. [times] is how
+ * many units of the op the boundary holds, 1 by default; see `op(op, times) { }`.
  *
  * **There is no `finally` here, so a body that throws leaves the op set**, and every later sample on this
  * thread is billed to it, a plausible wrong number. `Profiler.expectBalanced()` finds it and fails the run,
  * and an op still open at `stop()` is a warning. A library's "after" callback is often not inside a
- * `finally`, so this is not hypothetical. Java: `Profiler.enterFine(op)`.
+ * `finally`, so this is not hypothetical. Java: `Profiler.enterFine(op)`, `Profiler.enterFine(op, times)`.
  */
-fun enter(op: FineOp) {
+fun enter(op: FineOp, times: Int = 1) {
     val s = Profiler.slot()
     s.pushEntered(op.id)
     s.setOpaque(op.id)
-    s.count(op.id)
-}
-
-/** The same, for a boundary around [times] units of the op rather than one. See `op(op, times) { }`. */
-fun enter(op: FineOp, times: Int) {
-    val s = Profiler.slot()
-    s.pushEntered(op.id)
-    s.setOpaque(op.id)
-    s.count(op.id, times)
+    // One unit takes the plain count, which writes nothing for batches.
+    if (times == 1) s.count(op.id) else s.count(op.id, times)
 }
 
 /**

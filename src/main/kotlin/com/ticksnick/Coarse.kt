@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.Strand
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 

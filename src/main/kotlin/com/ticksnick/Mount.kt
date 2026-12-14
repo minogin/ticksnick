@@ -1,7 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.Strand
-
 /** The furthest [OpSlot.unwindTo] walks: past the depth any program nests, short of a cycle. */
 internal const val MAX_UNWIND = 1 shl 16
 

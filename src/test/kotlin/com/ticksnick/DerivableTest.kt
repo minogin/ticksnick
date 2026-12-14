@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.*
 import java.nio.file.Path
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest

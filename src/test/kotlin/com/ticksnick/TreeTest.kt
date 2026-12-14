@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.*
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean

@@ -1,6 +1,5 @@
 package com.ticksnick
 
-import com.ticksnick.core.Strand
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 import java.util.concurrent.ConcurrentHashMap
@@ -662,8 +661,8 @@ internal fun OpSlot.changesOpaque(): Int = OpSlot.CHANGES.getOpaque(this) as Int
 /**
  * TickSnick's session, and Java's single entry: registering ops ([registerFine], [registerCoarse]), [start],
  * [tag], [stop], [expectBalanced], [release], and Java's form of every op call, each marked as a primitive or
- * derivable. In Kotlin the primitives are in `com.ticksnick.core` and the derivable forms are top-level in
- * `com.ticksnick`.
+ * derivable. In Kotlin they are top-level functions: the primitives in Primitives.kt, the derivable forms in
+ * Derivable.kt.
  */
 object Profiler {
     /**
@@ -1130,54 +1129,47 @@ object Profiler {
     @PublishedApi
     internal fun slot(): OpSlot = local.get()
 
-    // Java's forms of the op API. Java reaches everything through this object; in Kotlin, the primitives are in
-    // `com.ticksnick.core` and the forms derivable from them are top-level in `com.ticksnick`. Each says which.
+    // Java's forms of the op API. Java reaches everything through this object; Kotlin calls the top-level
+    // functions, the primitives in Primitives.kt and the forms derivable from them in Derivable.kt. Each says
+    // which. A default argument is Java's overload.
 
-    /** Primitive, Java's form: `enter(op)` of `com.ticksnick.core`, a fine op entered on this thread until its [exit]. */
+    /** Primitive, Java's form: the fine `enter(op, times)`, a fine op entered on this thread until its [exit]. */
     @JvmStatic
     @JvmName("enterFine")
-    fun enter(op: FineOp) = com.ticksnick.core.enter(op)
+    @JvmOverloads
+    fun enter(op: FineOp, times: Int = 1) = com.ticksnick.enter(op, times)
 
-    /** Primitive, Java's form: `enter(op, times)` of `com.ticksnick.core`, for [times] units of the op. */
-    @JvmStatic
-    @JvmName("enterFine")
-    fun enter(op: FineOp, times: Int) = com.ticksnick.core.enter(op, times)
-
-    /** Primitive, Java's form: `exit(op)` of `com.ticksnick.core`, leaving the fine op [op] on this thread. */
+    /** Primitive, Java's form: the fine `exit(op)`, leaving the fine op [op] on this thread. */
     @JvmStatic
     @JvmName("exitFine")
-    fun exit(op: FineOp) = com.ticksnick.core.exit(op)
+    fun exit(op: FineOp) = com.ticksnick.exit(op)
 
-    /** Primitive, Java's form: `enter(op)` of `com.ticksnick.core`, a coarse op entered until its [exit]. */
+    /** Primitive, Java's form: the coarse `enter(op)`, a coarse op entered until its [exit]. */
     @JvmStatic
     @JvmName("enterCoarse")
-    fun enter(op: CoarseOp) = com.ticksnick.core.enter(op)
+    fun enter(op: CoarseOp) = com.ticksnick.enter(op)
 
-    /** Derivable, Java's form of Kotlin's `exit(op)`: `exit(op, null)`. */
+    /** Primitive, Java's form: the coarse `exit(op, key)`, keeping [key] if slow; null keeps none. */
     @JvmStatic
     @JvmName("exitCoarse")
-    fun exit(op: CoarseOp) = com.ticksnick.core.exit(op)
+    @JvmOverloads
+    fun exit(op: CoarseOp, key: Any? = null) = com.ticksnick.exit(op, key)
 
-    /** Primitive, Java's form: `exit(op, key)` of `com.ticksnick.core`, keeping [key] if slow. */
+    /** Primitive, Java's form: `currentExecution()`, the execution this thread is inside. */
     @JvmStatic
-    @JvmName("exitCoarse")
-    fun exit(op: CoarseOp, key: Any?) = com.ticksnick.core.exit(op, key)
+    fun currentExecution(): Execution? = com.ticksnick.currentExecution()
 
-    /** Primitive, Java's form: `currentExecution()` of `com.ticksnick.core`, the execution this thread is inside. */
+    /** Primitive, Java's form: `currentStrand()`, the strand mounted on this thread, or null. */
     @JvmStatic
-    fun currentExecution(): Execution? = com.ticksnick.core.currentExecution()
+    fun currentStrand(): Strand? = com.ticksnick.currentStrand()
 
-    /** Primitive, Java's form: `currentStrand()` of `com.ticksnick.core`, the strand mounted on this thread, or null. */
+    /**
+     * Primitive, Java's form: `strand(parent)`, a strand made under [parent], or under nothing; by default under
+     * the execution this thread is inside now.
+     */
     @JvmStatic
-    fun currentStrand(): Strand? = com.ticksnick.core.currentStrand()
-
-    /** Derivable, Java's form of Kotlin's `strand()`: `strand(currentExecution())`. */
-    @JvmStatic
-    fun strand(): Strand = com.ticksnick.strand()
-
-    /** Primitive, Java's form: `strand(parent)` of `com.ticksnick.core`, a strand made under [parent], or under nothing. */
-    @JvmStatic
-    fun strand(parent: Execution?): Strand = com.ticksnick.core.strand(parent)
+    @JvmOverloads
+    fun strand(parent: Execution? = currentExecution()): Strand = com.ticksnick.strand(parent)
 
     /** One scope per operation, made once, so opening one allocates nothing. */
     private val fineScopes = Array(MAX_OPERATIONS) { FineScope(it) }
@@ -1185,20 +1177,13 @@ object Profiler {
 
     /**
      * Derivable, Java's form: `try (var s = Profiler.fine(PARSE)) { parse(line); }` is `enterFine(PARSE)`,
-     * then `exitFine(PARSE)` in a `finally`. Kotlin's is `op(PARSE) { }`.
+     * then `exitFine(PARSE)` in a `finally`; `Profiler.fine(PARSE, n)` is a block of [times] units of the op.
+     * Kotlin's is `op(PARSE) { }`, `op(PARSE, times = n) { }`.
      */
     @JvmStatic
     @JvmName("fine")
-    fun fine(op: FineOp): FineScope {
-        val scope = fineScopes[op.id]
-        enter(op)
-        return scope
-    }
-
-    /** Derivable, Java's form: the same, for a block of [times] units of the op. Kotlin's is `op(op, times) { }`. */
-    @JvmStatic
-    @JvmName("fine")
-    fun fine(op: FineOp, times: Int): FineScope {
+    @JvmOverloads
+    fun fine(op: FineOp, times: Int = 1): FineScope {
         val scope = fineScopes[op.id]
         enter(op, times)
         return scope

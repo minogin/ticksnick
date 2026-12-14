@@ -1,46 +1,10 @@
 package com.ticksnick
 
-import com.ticksnick.core.Strand
-import com.ticksnick.core.currentExecution
-
 /*
- * The forms derivable from the primitives in `com.ticksnick.core`. Each is defined by the spelling in primitives
- * its KDoc opens with, and records what that spelling records: the tests run each beside its spelling. The body
- * below it is written for speed, not to that spelling.
+ * The forms derivable from the primitives in Primitives.kt and Strand.kt. Each is defined by the spelling in
+ * primitives its KDoc opens with, and records what that spelling records: the tests run each beside its
+ * spelling. The body below it is written for speed, not to that spelling.
  */
-
-/**
- * Defined as `strand(currentExecution())`: a strand made under the execution this thread is inside now.
- * `op(BATCH) { val request = strand() }` puts the request under `BATCH`.
- *
- * Call it on the thread that is inside the parent. Called anywhere else - a callback, say - it reads
- * whatever that thread is inside, often nothing. Java: `Profiler.strand()`.
- */
-fun strand(): Strand = com.ticksnick.core.strand(currentExecution())
-
-/**
- * Defined as:
- * ```
- * enter(op)
- * try { body() } finally { exit(op) }
- * ```
- * with the coarse primitives `enter` and `exit`.
- * The form to reach for: its `finally` is written by the compiler and cannot leak. Written shorter here:
- * the execution it opened is held in a local and closed as itself.
- *
- * **It costs more than a fine op.** An allocation, two `nanoTime` calls and a handful of writes, which is why
- * the tier boundary exists at all: an op too short to afford them belongs in the fine tier, and the report
- * says which ops are. Java: `try (var c = Profiler.coarse(op))`.
- */
-inline fun <T> op(op: CoarseOp, body: () -> T): T {
-    val slot = Profiler.slot()
-    val ctx = slot.openCoarse(op.id)
-    try {
-        return body()
-    } finally {
-        slot.closeOp(ctx)
-    }
-}
 
 /**
  * Defined as:
@@ -48,25 +12,28 @@ inline fun <T> op(op: CoarseOp, body: () -> T): T {
  * enter(op)
  * try { body() } finally { exit(op, key()) }
  * ```
- * `op(op) { }` that keeps the 5 slowest executions on its row under their keys, so the report can say which
- * ones they were: `op(resolveRoot, key = { root }) { ... }`. A null key keeps none, and a key that throws is
- * kept as `(the key threw X)`.
+ * with the coarse primitives `enter` and `exit`.
+ * The form to reach for: its `finally` is written by the compiler and cannot leak. Written shorter here:
+ * the execution it opened is held in a local and closed as itself.
  *
- * Written shorter here: [key] is called only for an execution among the slowest so far, and after the end
- * timestamp, so it is never part of the span it names; a key that is a plain value records the same. An
- * execution that is not slow pays one compare more than the plain form. The few that are - about
- * `5 x ln(executions / 5)` in a run in random order - pay for the key's `toString` and five longs scanned.
+ * [key] names the execution if it is among the 5 slowest on its row, so the report can say which ones they
+ * were: `op(resolveRoot, key = { root }) { ... }`. By default it is null, which keeps none, as does a key
+ * that returns null; a key that throws is kept as `(the key threw X)`. It is called only for an execution
+ * among the slowest so far, and after the end timestamp, so it is never part of the span it names; a key that
+ * is a plain value records the same. The few executions that are slow - about `5 x ln(executions / 5)` in a
+ * run in random order - pay for the key's `toString` and five longs scanned. The time is the execution's
+ * wall time, pauses included, so a key can be slowest only because a collection landed in it.
  *
- * The time is the execution's wall time, pauses included, so a key can be slowest only because a
- * collection landed in it.
+ * **It costs more than a fine op.** An allocation, two `nanoTime` calls and a handful of writes, which is why
+ * the tier boundary exists at all: an op too short to afford them belongs in the fine tier, and the report
+ * says which ops are. Java: `try (var c = Profiler.coarse(op))`.
  */
-inline fun <T> op(op: CoarseOp, key: () -> Any?, body: () -> T): T {
+inline fun <T> op(op: CoarseOp, key: () -> Any? = { null }, body: () -> T): T {
     val slot = Profiler.slot()
     val ctx = slot.openCoarse(op.id)
     try {
         return body()
     } finally {
-        // As the plain form, and the one compare.
         slot.closeOp(ctx) { node, nanos ->
             if (node != null && nanos > node.slowFloor) keyOf(key)?.let { node.recordSlow(nanos, it) }
         }
@@ -76,31 +43,13 @@ inline fun <T> op(op: CoarseOp, key: () -> Any?, body: () -> T): T {
 /**
  * Defined as:
  * ```
- * enter(op)
+ * enter(op, times)
  * try { body() } finally { exit(op) }
  * ```
  * with the fine primitives `enter` and `exit`. Written shorter here: what the thread was inside is held in
  * a local, not pushed on the thread's stack. Java: `try (var f = Profiler.fine(op))`.
- */
-inline fun <T> op(op: FineOp, body: () -> T): T {
-    val slot = Profiler.slot()
-    val prev = slot.getOpaque()
-    slot.setOpaque(op.id)
-    // After the label, deliberately. Before it, the increment would be billed to the caller and
-    // would add to the attribution bias; after it, the time lands on the operation it belongs to.
-    // That inflates busy operations by calls x counterCost - the one distortion that can be
-    // subtracted exactly, since the counter measures precisely the quantity the correction needs.
-    slot.count(op.id)
-    try {
-        return body()
-    } finally {
-        slot.setOpaque(prev)
-    }
-}
-
-/**
- * Defined as `enter(op, times); try { body() } finally { exit(op) }`: the block performs [times] units of
- * the op rather than one.
+ *
+ * [times] is how many units of the op the block performs, 1 by default.
  *
  * An op too short for a label of its own - the report says which are - is read wrong: the hook is a visible
  * fraction of it, the sampler reads it low, and C2 can move work across the boundaries of adjacent short
@@ -110,11 +59,16 @@ inline fun <T> op(op: FineOp, body: () -> T): T {
  *
  * `op(probe, times = keys.size) { for (k in keys) table.find(k) }` reports the probe, not the loop.
  */
-inline fun <T> op(op: FineOp, times: Int, body: () -> T): T {
+inline fun <T> op(op: FineOp, times: Int = 1, body: () -> T): T {
     val slot = Profiler.slot()
     val prev = slot.getOpaque()
     slot.setOpaque(op.id)
-    slot.count(op.id, times)
+    // After the label, deliberately. Before it, the increment would be billed to the caller and
+    // would add to the attribution bias; after it, the time lands on the operation it belongs to.
+    // That inflates busy operations by calls x counterCost - the one distortion that can be
+    // subtracted exactly, since the counter measures precisely the quantity the correction needs.
+    // One unit takes the plain count, which writes nothing for batches.
+    if (times == 1) slot.count(op.id) else slot.count(op.id, times)
     try {
         return body()
     } finally {
@@ -148,11 +102,11 @@ inline fun <T> Strand.mount(body: () -> T): T {
  * thread.
  */
 @JvmSynthetic
-inline fun <T> Strand.op(op: CoarseOp, body: () -> T): T = mount { com.ticksnick.op(op, body) }
+inline fun <T> Strand.op(op: CoarseOp, body: () -> T): T = mount { com.ticksnick.op(op, body = body) }
 
 /**
  * Defined as `mount { op(op) { body() } }`: [body] runs in this strand, inside the fine op [op], on this
  * thread.
  */
 @JvmSynthetic
-inline fun <T> Strand.op(op: FineOp, body: () -> T): T = mount { com.ticksnick.op(op, body) }
+inline fun <T> Strand.op(op: FineOp, body: () -> T): T = mount { com.ticksnick.op(op, body = body) }

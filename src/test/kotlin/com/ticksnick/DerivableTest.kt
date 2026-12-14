@@ -1,6 +1,8 @@
 package com.ticksnick
 
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -280,6 +282,36 @@ class DerivableTest {
     fun `a strand's close with a key from another thread keeps the key`() {
         val keys = recorded { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work, "request-7") } } }
         assertTrue("keys [request-7]" in keys, "the key was not kept:\n$keys")
+    }
+
+    /** A reply that comes later, on another thread. */
+    private fun reply(): CompletableFuture<String> =
+        CompletableFuture.supplyAsync({ "reply" }, CompletableFuture.delayedExecutor(5, TimeUnit.MILLISECONDS))
+
+    @Test
+    fun `a strand's opAsync is open, and close when the reply comes`() = same(
+        { op(batch) { strand().opAsync(work) { reply() }.join() } },
+        { op(batch) { val s = strand(); s.open(work); reply().whenComplete { _, _ -> s.close(work) }.join() } },
+    )
+
+    @Test
+    fun `a strand's opAsync closes and throws on when the call throws, as its spelling does`() = same(
+        { op(batch) { runCatching { strand().opAsync<String>(work) { throw IllegalStateException() } } } },
+        { op(batch) { val s = strand(); s.open(work); runCatching { try { throw IllegalStateException() } catch (e: Throwable) { s.close(work); throw e } } } },
+    )
+
+    @Test
+    fun `a strand's opAsync returns a future that completes after the close`() {
+        Profiler.start()
+        op(batch) {
+            val s = strand()
+            val held = CompletableFuture<String>()
+            val f = s.opAsync(work) { held }
+            held.complete("reply")
+            assertEquals("reply", f.join())
+            assertNull(s.innermost?.takeIf { it.type == work.id }, "the op was still open when the future completed")
+        }
+        assertNull(Profiler.stop().failure)
     }
 
     @Test

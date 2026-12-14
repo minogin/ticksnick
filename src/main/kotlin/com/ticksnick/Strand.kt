@@ -2,6 +2,8 @@ package com.ticksnick
 
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
+import java.util.concurrent.CompletableFuture
+import java.util.function.Supplier
 
 /**
  * A line of work in the program's logic: an async request that waits for its reply, a task handed to a pool.
@@ -22,7 +24,7 @@ import java.lang.invoke.VarHandle
  *
  * [mount] and [unmount] say which line of work a thread's work goes to; [open] and [close] mark a step of the
  * strand itself, from any thread, and put it on none. Derivable from them, in Derivable.kt: `s.mount { }` and
- * `s.op(op) { }`.
+ * `s.op(op) { }`; and here, [opAsync], an async call timed in the strand.
  *
  * **A strand is on one thread at a time**: work in parallel needs a strand for each part. A thread that mounts a
  * strand another thread has takes it over, and the thread it left goes on in what it ran below it. **An op
@@ -147,6 +149,30 @@ class Strand @PublishedApi internal constructor(
         if (slot.context === this && Strand.ON.getOpaque(this) === slot) {
             if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
         } else slot.closeInStrand(this, op.id, key)
+    }
+
+    /**
+     * Defined as:
+     * ```
+     * open(op)
+     * val reply = try { async.get() } catch (e: Throwable) { close(op); throw e }
+     * return reply.whenComplete { _, _ -> close(op) }
+     * ```
+     * An async call timed in this strand: [op] is open from the request to the reply, and no thread is held
+     * meanwhile. `s.opAsync(DOWNLOAD) { client.get(url) }`. The future returned completes after the close, so the
+     * caller's next stage runs with [op] closed. The work in the caller's callbacks is not in [op]: for that, the
+     * callback mounts the strand, `s.mount { }`. A throw from [async] is thrown on after the close, and a failed
+     * reply fails the future returned, as without the op. A member, so Java finds it.
+     */
+    fun <T> opAsync(op: CoarseOp, async: Supplier<CompletableFuture<T>>): CompletableFuture<T> {
+        open(op)
+        val reply = try {
+            async.get()
+        } catch (e: Throwable) {
+            close(op)
+            throw e
+        }
+        return reply.whenComplete { _, _ -> close(op) }
     }
 
     /**

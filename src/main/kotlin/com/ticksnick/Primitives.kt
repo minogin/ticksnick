@@ -12,8 +12,8 @@ package com.ticksnick
  *   s.open(op) / close(op)  a step of strand s, from any thread, which puts s on none; close with a key too
  *
  * An optional argument is a default of its function, never a second function: `strand()` is `strand(parent)`
- * with its default. Everything else - `op { }`, `s.mount { }`, `s.op { }` - is derivable from these, each with
- * its spelling in primitives, in Derivable.kt. The session - registering ops, `start`, `stop` - is in `Profiler`, which
+ * with its default. Everything else - `op { }`, `s.mount { }`, `s.op { }`, `s.opAsync { }` - is derivable from
+ * these, each with its spelling in primitives, in Derivable.kt; `s.opAsync`, a member so Java finds it, in Strand.kt. The session - registering ops, `start`, `stop` - is in `Profiler`, which
  * also carries Java's form of everything here.
  */
 

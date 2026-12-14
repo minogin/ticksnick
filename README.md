@@ -143,7 +143,9 @@ client.send(query).whenComplete { rows, _ ->
 thread, so the calling thread goes on with its own work; a thread that has the strand mounted, and waits there
 for the reply, is in the op until the close. `s.mount { }` mounts the strand for the block, for code with
 ops inside it: without it, the ops in `toJson` would go to the callback thread's own work. `s.op(QUERY) { }`
-is `op(QUERY) { }` inside `s.mount { }`.
+is `op(QUERY) { }` inside `s.mount { }`. `s.opAsync(QUERY) { client.send(query) }` is the open, the call and
+the close when the reply comes, and returns a future that completes after the close; the work in the callbacks
+is not in the op, so a callback mounts the strand for it.
 `strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
 from `currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
 
@@ -399,6 +401,7 @@ shorter, for speed:
 | `op(X, times = 1) { body }`, `X` fine | `enter(X, times); try { body } finally { exit(X) }` |
 | `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
 | `s.op(X) { body }` | `s.mount { op(X) { body } }` |
+| `s.opAsync(X) { call }`, `X` coarse | `s.open(X); val reply = try { call } catch (e: Throwable) { s.close(X); throw e }; reply.whenComplete { _, _ -> s.close(X) }` |
 
 A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
 the definition would close `X` early.

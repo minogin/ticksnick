@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/ticksnick-logo-dark.svg">
+  <img src="docs/logo/ticksnick-logo-light.svg" alt="TickSnick logo: a rabbit biting a tree trunk marked like a ruler" width="120">
+</picture>
+
 # TickSnick
 
 A profiler for the JVM that measures ops you name, down to a few nanoseconds each, and says how

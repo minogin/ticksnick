@@ -822,6 +822,45 @@ internal fun OpSlot.exitEntered(type: Int, key: Any?) {
     else Profiler.exitClosedWrong(this, type)
 }
 
+/**
+ * Opens an execution of coarse type [type] in [c], a strand not on top of this thread, as `s.open` does: under
+ * [c]'s innermost, this thread's context left as it is. The calls and bytes so far go to what this thread is
+ * inside, as at any boundary; the execution's own bytes go to it, as an `op`'s do. Written by compare-and-set,
+ * tried again when another thread changed [c] meanwhile: what is recorded depends on the order of the steps,
+ * never on two of them landing at the same moment. [c] is then listed for the sampler, as [takeOff] does, since
+ * it may wait on no thread.
+ */
+internal fun OpSlot.openInStrand(c: Strand, type: Int) {
+    flushCounts(executionOpaque())
+    var e: Execution
+    do {
+        val parent = Strand.INNERMOST.getAcquire(c) as Execution?
+        e = Execution(type, parent, System.nanoTime(), pathFor(parent, type, c), c, byEnter = true)
+    } while (!Strand.INNERMOST.compareAndSet(c, parent, e))
+    flushCounts(e)
+    tellSampler(c)
+}
+
+/**
+ * Closes [c]'s innermost execution, of coarse type [type], [c] a strand not on top of this thread, as `s.close`
+ * does, and records its time, with [key] when it is among the slowest. Checked as [exitEntered] checks, and
+ * written by compare-and-set as [openInStrand] is, checked again when tried again. Nothing of this thread's goes
+ * to it.
+ */
+internal fun OpSlot.closeInStrand(c: Strand, type: Int, key: Any?) {
+    var e: Execution?
+    do {
+        e = Strand.INNERMOST.getAcquire(c) as Execution?
+        if (e == null || e.type != type || !e.byEnter || e.context !== c) return Profiler.exitClosedWrong(this, type, c)
+    } while (!Strand.INNERMOST.compareAndSet(c, e, e.parent))
+    // After the strand lets it go, as in [closeCoarse].
+    e.markClosed()
+    val nanos = System.nanoTime() - e.startNanos
+    val node = recordSpan(e, nanos)
+    if (key != null && node != null && nanos > node.slowFloor) keyOf { key }?.let { node.recordSlow(nanos, it) }
+    tellSampler(c)
+}
+
 /** A key as kept: null keeps none, and a key that throws is named rather than allowed to replace whatever the body threw. */
 @PublishedApi
 internal inline fun keyOf(key: () -> Any?): String? =

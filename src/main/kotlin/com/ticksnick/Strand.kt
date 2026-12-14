@@ -11,7 +11,7 @@ import java.lang.invoke.VarHandle
  * A strand is not a thread. A thread runs its own work until a strand is mounted on it: from [mount] to
  * [unmount], the ops the thread opens go to the strand, and a bare `op`, `enter` or `exit` acts on it. Many
  * strands take turns on one thread, and one strand runs on many threads over its life. Make a strand with
- * [strand] where the work starts. Its primitives are [mount] and [unmount].
+ * [strand] where the work starts. Its primitives are [mount] and [unmount], and [open] and [close].
  *
  * ```
  * val s = strand()          // under the op this thread is inside
@@ -20,8 +20,9 @@ import java.lang.invoke.VarHandle
  * s.close(QUERY)            // in the callback, on whatever thread runs it
  * ```
  *
- * Derivable from them, in Derivable.kt: `s.mount { }` and `s.op(op) { }`; and [open] and [close], members so
- * that Java finds them.
+ * [mount] and [unmount] say which line of work a thread's work goes to; [open] and [close] mark a step of the
+ * strand itself, from any thread, and put it on none. Derivable from them, in Derivable.kt: `s.mount { }` and
+ * `s.op(op) { }`.
  *
  * **A strand is on one thread at a time**: work in parallel needs a strand for each part. **An op
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
@@ -103,13 +104,14 @@ class Strand @PublishedApi internal constructor(
     fun unmount() = Profiler.slot().takeOff(this, byResume = false)
 
     /**
-     * Defined as `mount(); enter(op); unmount()`: opens an execution of [op] in this strand, from any thread,
-     * and leaves the strand off this thread, waiting with [op] open until a [close], whichever thread calls it.
-     * The calling thread's own work never goes into [op]. Coarse only: a fine op stays on one thread.
+     * Opens an execution of [op] in this strand, under its innermost open op, from any thread, and puts the
+     * strand on no thread: a step of the strand, which counts no work of its own. The calling thread's work
+     * stays where it was. The strand is in [op] until a [close], whichever thread calls it: a thread that has
+     * it mounted works in [op] meanwhile, and with none it waits in [op]. Coarse only: a fine op stays on one
+     * thread. On a thread that has this strand mounted on top, it is that thread's `enter(op)`.
      *
-     * It fails the run, and is never thrown, as [mount] does: when this strand is on another thread now, or
-     * when a fine op is open on this thread. From Java an `int` that is not a coarse op throws
-     * [IllegalArgumentException].
+     * Steps from two threads at the same moment are taken one after the other. From Java an `int` that is not a
+     * coarse op throws [IllegalArgumentException].
      */
     @JvmName("open")
     fun open(op: CoarseOp) {
@@ -117,35 +119,28 @@ class Strand @PublishedApi internal constructor(
         // sampler's arrays and stop it.
         require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
         val slot = Profiler.slot()
-        if (!slot.mount(this)) return
-        try {
-            slot.openCoarse(op.id, byEnter = true)
-        } finally {
-            slot.unmount(this)
-        }
+        if (slot.context === this) slot.openCoarse(op.id, byEnter = true) else slot.openInStrand(this, op.id)
     }
 
     /**
-     * Defined as `mount(); exit(op, key); unmount()`: closes this strand's innermost execution, the one [open]
-     * opened, from any thread, and records its time. When [key] is not null and the execution is among the 5
-     * slowest on its row so far, it is kept under `key.toString()`, for the report to name:
-     * `s.close(QUERY, request.id)`. [key] defaults to null, which keeps none. A key whose `toString` throws is
-     * kept as `(the key threw X)`.
+     * Closes this strand's innermost execution, the one [open] opened, from any thread, and records its time;
+     * like [open], it puts the strand on no thread and counts no work of its own. When [key] is not null and the
+     * execution is among the 5 slowest on its row so far, it is kept under `key.toString()`, for the report to
+     * name: `s.close(QUERY, request.id)`. [key] defaults to null, which keeps none. A key whose `toString` throws
+     * is kept as `(the key threw X)`. On a thread that has this strand mounted on top, it is that thread's
+     * `exit(op, key)`.
      *
      * Checked against [op], as `exit` is: with nothing open in the strand it is ignored and counted, and the
-     * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. It
-     * fails the run, too, as [mount] does. A failure is never thrown.
+     * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. A
+     * failure is never thrown.
      */
     @JvmName("close")
     @JvmOverloads
     fun close(op: CoarseOp, key: Any? = null) {
         val slot = Profiler.slot()
-        if (!slot.mount(this)) return
-        try {
+        if (slot.context === this) {
             if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
-        } finally {
-            slot.unmount(this)
-        }
+        } else slot.closeInStrand(this, op.id, key)
     }
 
     /**

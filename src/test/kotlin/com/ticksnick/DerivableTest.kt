@@ -211,35 +211,6 @@ class DerivableTest {
     )
 
     @Test
-    fun `a strand's open and close are enter and exit inside a mount`() = same(
-        { op(batch) { val s = strand(); s.open(work); onAnotherThread { s.close(work) } } },
-        {
-            op(batch) {
-                val s = strand()
-                s.mount(); enter(work); s.unmount()
-                onAnotherThread { s.mount(); exit(work); s.unmount() }
-            }
-        },
-    )
-
-    @Test
-    fun `a strand's open and close on the thread the strand is on are the same`() = same(
-        { op(batch) { val s = strand(); s.mount { s.open(work); body(); s.close(work) } } },
-        { op(batch) { val s = strand(); s.mount { s.mount(); enter(work); s.unmount(); body(); s.mount(); exit(work); s.unmount() } } },
-    )
-
-    @Test
-    fun `a strand's open inside a fine op fails the run, as its mount does`() {
-        // A failed run keeps no rows, so the two are compared by their failure alone.
-        val form = recorded { op(batch) { val s = strand(); op(step) { s.open(work) }; onAnotherThread { s.close(work) } } }
-        val spelling = recorded {
-            op(batch) { val s = strand(); op(step) { s.mount(); enter(work); s.unmount() }; onAnotherThread { s.close(work) } }
-        }
-        assertEquals(spelling, form, "the form failed otherwise than its spelling")
-        assertTrue("came onto its thread" in form, "an open inside a fine op passed: $form")
-    }
-
-    @Test
     fun `Java's coarse block is enterCoarse and exitCoarse around the body`() = same(
         { op(batch) { Profiler.coarse(work).use { body() } } },
         {

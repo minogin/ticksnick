@@ -254,6 +254,25 @@ internal fun OpSlot.unwindTo(bottom: Execution?) {
     setExecutionOpaque(bottom)
 }
 
+/**
+ * [unwindTo] for [c], a strand not on top of this thread, [top] its innermost: its executions down to [bottom]
+ * marked closed, none recorded, unless another thread changed it meanwhile.
+ */
+internal fun OpSlot.unwindStrand(c: Strand, top: Execution?, bottom: Execution?) {
+    markAllClosed(top, bottom)
+    if (Strand.INNERMOST.compareAndSet(c, top, bottom)) tellSampler(c)
+}
+
+/**
+ * Tells the sampler that [c], not on top of this thread, has changed: listed here with an execution open, and a
+ * line in this thread's log if it is listed anywhere, as [takeOff] does. On a thread or not, it does no harm: the
+ * sampler reads [c] itself and counts it waiting only while it is on none.
+ */
+internal fun OpSlot.tellSampler(c: Strand) {
+    if (c.hasOpen()) park(c)
+    if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
+}
+
 /** Marks the executions from [top] down to [bottom], exclusive, closed. */
 private fun markAllClosed(top: Execution?, bottom: Execution?) {
     var e = top

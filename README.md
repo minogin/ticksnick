@@ -136,8 +136,9 @@ client.send(query).whenComplete { rows, _ ->
 }
 ```
 
-`s.open` and `s.close` take coarse ops only: each is `enter` or `exit` with the strand mounted for that one
-call, so the thread goes on with its own work. `s.mount { }` mounts the strand for the block, for code with
+`s.open` and `s.close` take coarse ops only. They mark a step of the strand from any thread and put it on no
+thread, so the calling thread goes on with its own work; a thread that has the strand mounted, and waits there
+for the reply, is in the op until the close. `s.mount { }` mounts the strand for the block, for code with
 ops inside it: without it, the ops in `toJson` would go to the callback thread's own work. `s.op(QUERY) { }`
 is `op(QUERY) { }` inside `s.mount { }`.
 `strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
@@ -161,8 +162,8 @@ s.mount { parse(page) }                  // no suspend call inside
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
-A fine op stays on one thread: no other strand may come onto its thread while it is open, by `mount`,
-`s.open` or `s.close`, and the run fails if one does.
+A fine op stays on one thread: no other strand may come onto its thread while it is open, by `mount`, and
+the run fails if one does.
 
 ### A boundary that is not a block
 
@@ -307,8 +308,7 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   `nanoTime` is slow, as on some VMs.
   `Allocated` adds about 30 ns, and each registered fine label about 0.5 ns.
 - **A strand:** `strand()` makes one object, and `s.mount { }` costs about 10 ns. An op opened with
-  `s.open` and closed with `s.close` costs about 85 ns, about 40 ns more than in `op { }`: each of the two
-  mounts the strand for its one call.
+  `s.open` and closed with `s.close` costs about 65 ns, about 20 ns more than in `op { }`.
 - **In the background:** a body timed once a second, under 0.1% of a core; the CPU clock read from the
   OS once a second, on Windows by a `typeperf` process; and a few ms at `stop()`.
 - **On your program** the cost is per label entered, not per second of work: a fine label on a 50 ns
@@ -380,6 +380,7 @@ argument is a default, never a second function.
 | `currentStrand()` | the strand mounted on this thread, or null |
 | `currentExecution()` | the execution this thread is inside |
 | `s.mount()`, `s.unmount()` | mount strand `s` on this thread, and take it off: the work between goes to `s` |
+| `s.open(X)`, `s.close(X, key = null)`, `X` coarse | open and close `X` in strand `s` from any thread, putting `s` on none; `key` as in `exit` |
 | `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
 | `exit(X, key = null)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
 | `enter(X, n = 1)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted `n` times |
@@ -395,7 +396,6 @@ shorter, for speed:
 | `op(X, times = 1) { body }`, `X` fine | `enter(X, times); try { body } finally { exit(X) }` |
 | `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
 | `s.op(X) { body }` | `s.mount { op(X) { body } }` |
-| `s.open(X)`, `s.close(X, key = null)` | `s.mount { enter(X) }`, `s.mount { exit(X, key) }` |
 
 A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
 the definition would close `X` early.

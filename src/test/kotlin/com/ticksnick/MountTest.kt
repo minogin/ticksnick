@@ -106,7 +106,7 @@ class MountTest {
     }
 
     @Test
-    fun `a strand's open inside a fine op fails the run, as mount does`() {
+    fun `a strand's open inside a fine op passes, since it puts nothing on the thread`() {
         val fine = Profiler.registerFine("mount-enter-fine")
         val query = Profiler.registerCoarse("mount-enter-in-fine")
         Profiler.start()
@@ -114,7 +114,70 @@ class MountTest {
         op(fine) { s.open(query) }
         s.close(query)
         val failure = Profiler.stop().failure
-        assertTrue(failure?.contains("came onto its thread") == true, "an open inside a fine op passed: $failure")
+        assertNull(failure, "an open inside a fine op failed")
+    }
+
+    /** `opAsync` in the caller's own strand, the caller waiting in it: the reply's thread closes the op. */
+    @Test
+    fun `a strand's close passes from another thread while the thread that has it waits in the op`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val call = Profiler.registerCoarse("mount-enter-query")
+        Profiler.start()
+        op(outer) {
+            val s = strand()
+            s.mount {
+                val under = current()
+                s.open(call)
+                val opened = assertNotNull(current())
+                assertEquals(call.id, opened.type, "the thread that has the strand is not in the op")
+                onAnotherThread { s.close(call) }
+                assertTrue(opened.isClosed(), "s.close on another thread did not close it")
+                assertSame(under, current(), "the thread that has the strand is not back where it was")
+            }
+        }
+        assertNull(Profiler.stop().failure)
+    }
+
+    @Test
+    fun `a strand's open from another thread puts the thread that has it in the op`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val call = Profiler.registerCoarse("mount-enter-query")
+        Profiler.start()
+        op(outer) {
+            val s = strand()
+            s.mount {
+                onAnotherThread {
+                    val before = current()
+                    s.open(call)
+                    assertSame(before, current(), "s.open moved the calling thread")
+                }
+                assertEquals(call.id, current()?.type, "the thread that has the strand is not in the op")
+                s.close(call)
+            }
+        }
+        assertNull(Profiler.stop().failure)
+    }
+
+    @Test
+    fun `a strand's close from another thread fails while the thread that has it opened an op under it`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val call = Profiler.registerCoarse("mount-enter-query")
+        val work = Profiler.registerCoarse("mount-other")
+        Profiler.start()
+        op(outer) {
+            val s = strand()
+            s.mount {
+                s.open(call)
+                enter(work)
+                onAnotherThread { s.close(call) }
+                exit(work)
+            }
+        }
+        val failure = Profiler.stop().failure
+        assertTrue(
+            failure?.contains("`mount-enter-query` closed while `mount-other` was still open") == true,
+            "two steps at once in one strand passed: $failure",
+        )
     }
 
     @Test

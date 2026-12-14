@@ -1248,15 +1248,15 @@ object Profiler {
     }
 
     /**
-     * A coarse `exit(id)` that could not close the innermost execution of this thread's context. Either
-     * nothing of the context's own is open, which is ignored and counted, or it fails the run, by
-     * cause: `id` open lower in the context, with an `exit` missed above it or an `op` block around the
-     * `exit`; `id` only borrowed by the context; `id` not open in it at all.
+     * A coarse `exit(id)` that could not close the innermost execution of [c]: this thread's context, or a
+     * strand an `s.close` on [s]'s thread closes in. Either nothing of the context's own is open, which is
+     * ignored and counted, or it fails the run, by cause: `id` open lower in the context, with an `exit`
+     * missed above it or an `op` block around the `exit`; `id` only borrowed by the context; `id` not open in
+     * it at all.
      */
-    internal fun exitClosedWrong(s: OpSlot, id: Int) {
+    internal fun exitClosedWrong(s: OpSlot, id: Int, c: Strand = s.context) {
         if (id !in 0 until MAX_COARSE_TYPES) return
-        val c = s.context
-        val top = s.executionOpaque()
+        val top = Strand.INNERMOST.getOpaque(c) as Execution?
         val closed = coarseNameOf(id)
         if (top == null || top === c.bottom) {
             val borrowed = borrowedOf(c, id)
@@ -1285,7 +1285,7 @@ object Profiler {
         }
         fail(missedExitMessage(closed, coarseNameOf(top.type)))
         // Closed with what was left open above it, so the labels after it are not billed to them.
-        s.unwindTo(found.parent)
+        if (c === s.context) s.unwindTo(found.parent) else s.unwindStrand(c, top, found.parent)
     }
 
     /**

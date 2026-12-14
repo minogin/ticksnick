@@ -9,11 +9,11 @@ package com.ticksnick
  *   s.mount() / unmount()   this thread's work goes to strand s, from one to the other
  *   enter(op) / exit(op)    where this thread's work in an op begins and ends, coarse or fine;
  *   exit(op, key)           the coarse one keeping a key if slow
+ *   s.open(op) / close(op)  a step of strand s, from any thread, which puts s on none; close with a key too
  *
  * An optional argument is a default of its function, never a second function: `strand()` is `strand(parent)`
- * with its default. Everything else - `op { }`, `s.mount { }`, `s.op { }`, `s.open` and `s.close` - is derivable
- * from these, each with its spelling in primitives, in Derivable.kt; `s.open` and `s.close` are members of
- * [Strand], so that Java finds them. The session - registering ops, `start`, `stop` - is in `Profiler`, which
+ * with its default. Everything else - `op { }`, `s.mount { }`, `s.op { }` - is derivable from these, each with
+ * its spelling in primitives, in Derivable.kt. The session - registering ops, `start`, `stop` - is in `Profiler`, which
  * also carries Java's form of everything here.
  */
 

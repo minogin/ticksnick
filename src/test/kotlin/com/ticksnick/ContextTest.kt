@@ -415,14 +415,14 @@ class ContextTest {
     }
 
     @Test
-    fun `a context on two threads at once fails`() {
+    fun `a mount takes over a strand made by strand() from another thread`() {
         val failure = session {
             val ctx = strand(null)
             val m = worker("w-in-use-a").run { ctx.resume() }
-            worker("w-in-use-b").run { ctx.mount { } }
+            worker("w-in-use-b").run { ctx.mount { assertSame(Profiler.slot(), ctx.on, "the mount did not take it over") } }
             workers[0].run { m.close() }
         }
-        assertFails(failure, "the strand made by `strand()` was put on thread `w-in-use-b` while still on thread `w-in-use-a`")
+        assertNull(failure)
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.ticksnick
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -177,6 +179,78 @@ class MountTest {
         assertTrue(
             failure?.contains("`mount-enter-query` closed while `mount-other` was still open") == true,
             "two steps at once in one strand passed: $failure",
+        )
+    }
+
+    /** A callback that mounts the strand before the thread that registered it has left its block: legitimate. */
+    @Test
+    fun `a reply that mounts its strand before the block that sent it ends passes, every time`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val call = Profiler.registerCoarse("mount-enter-query")
+        val work = Profiler.registerCoarse("mount-other")
+        Profiler.start()
+        op(outer) {
+            repeat(100) {
+                val s = strand()
+                s.mount {
+                    op(work) { }
+                    CompletableFuture.supplyAsync { "reply" }.thenRun { s.mount { op(call) { } } }
+                }.join()
+            }
+        }
+        assertNull(Profiler.stop().failure)
+    }
+
+    @Test
+    fun `a thread whose strand was taken is counted in what it ran below it, and takes it back once free`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val work = Profiler.registerCoarse("mount-other")
+        Profiler.start()
+        op(outer) {
+            val slot = Profiler.slot()
+            val s = strand()
+            val taken = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            s.mount {
+                val t = thread(name = "w-taker") {
+                    s.mount { taken.countDown(); release.await() }
+                    Profiler.release()
+                }
+                taken.await()
+                assertSame(slot.own, slot.sampledContext(slot.context), "the sampler still counts this thread in s")
+                release.countDown()
+                t.join()
+                op(work) { assertSame(slot, s.on, "the thread did not take its strand back") }
+            }
+        }
+        assertNull(Profiler.stop().failure)
+    }
+
+    @Test
+    fun `an op on a thread whose strand another thread has now fails`() {
+        val outer = Profiler.registerCoarse("mount-enter-outer")
+        val work = Profiler.registerCoarse("mount-other")
+        Profiler.start()
+        op(outer) {
+            val s = strand()
+            val taken = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            s.mount {
+                val t = thread(name = "w-holder") {
+                    s.mount { taken.countDown(); release.await() }
+                    Profiler.release()
+                }
+                taken.await()
+                op(work) { }
+                release.countDown()
+                t.join()
+            }
+        }
+        val failure = Profiler.stop().failure
+        assertTrue(
+            failure?.contains("`mount-other` was opened in the strand made by `strand()` on thread") == true &&
+                    failure.contains("while that strand runs on thread `w-holder`"),
+            "two threads working in one strand passed: $failure",
         )
     }
 

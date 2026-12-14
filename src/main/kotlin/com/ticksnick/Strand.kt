@@ -24,7 +24,8 @@ import java.lang.invoke.VarHandle
  * strand itself, from any thread, and put it on none. Derivable from them, in Derivable.kt: `s.mount { }` and
  * `s.op(op) { }`.
  *
- * **A strand is on one thread at a time**: work in parallel needs a strand for each part. **An op
+ * **A strand is on one thread at a time**: work in parallel needs a strand for each part. A thread that mounts a
+ * strand another thread has takes it over, and the thread it left goes on in what it ran below it. **An op
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
  * went to the wrong op. An op left open at `stop()` is named there.
  *
@@ -34,7 +35,7 @@ import java.lang.invoke.VarHandle
  */
 class Strand @PublishedApi internal constructor(
     /** [OWN], [MADE] or [COROUTINE]: what made it, and how a failure names it. */
-    @JvmField @field:JvmSynthetic internal val kind: Int,
+    @JvmField @field:JvmSynthetic @PublishedApi internal val kind: Int,
     /**
      * The execution it was made under: the parent of whatever it opens first. Another line of work opened
      * it, and only that one closes it. Null for none.
@@ -88,8 +89,12 @@ class Strand @PublishedApi internal constructor(
      * `s.mount { }`. The scope it returns is for Java's try-with-resources, `try (var m = s.mount()) { }`: its
      * `close()` is [unmount]; Kotlin ignores it.
      *
-     * A strand on another thread now cannot come on this one: that fails the run, and the scope returned
-     * does nothing. A fine op stays in one strand: one open on this thread as the strand comes on, or one
+     * A strand on another thread now is taken over: a reply's callback may mount it before the block that sent
+     * the request has ended. That thread goes on in what it ran below the strand, and takes the strand back at its
+     * next op in it if the strand is free by then; an op it opens or closes in the strand while this thread has it
+     * fails the run, since the strand would run on two threads at once. A strand on this thread already, under
+     * another one, cannot come on top: that fails the run, and the scope returned does nothing. A fine op stays in
+     * one strand: one open on this thread as the strand comes on, or one
      * left open at [unmount], fails the run. A failure is never thrown.
      */
     fun mount(): StrandScope {
@@ -119,7 +124,8 @@ class Strand @PublishedApi internal constructor(
         // sampler's arrays and stop it.
         require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
         val slot = Profiler.slot()
-        if (slot.context === this) slot.openCoarse(op.id, byEnter = true) else slot.openInStrand(this, op.id)
+        if (slot.context === this && Strand.ON.getOpaque(this) === slot) slot.openCoarse(op.id, byEnter = true)
+        else slot.openInStrand(this, op.id)
     }
 
     /**
@@ -138,7 +144,7 @@ class Strand @PublishedApi internal constructor(
     @JvmOverloads
     fun close(op: CoarseOp, key: Any? = null) {
         val slot = Profiler.slot()
-        if (slot.context === this) {
+        if (slot.context === this && Strand.ON.getOpaque(this) === slot) {
             if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
         } else slot.closeInStrand(this, op.id, key)
     }

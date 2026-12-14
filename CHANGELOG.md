@@ -12,6 +12,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   strand from any thread, and put the strand on no thread: a thread that has it mounted may wait inside the op
   for the reply that closes it. Breaking: `s.proceed { }` is `s.mount { }`, `s.enter` and `s.exit` are
   `s.open` and `s.close`, and the coarse `enter` and `exit` are primitives.
+- **A mount takes a strand over from another thread.** A reply's callback that mounts the strand before the
+  block that sent the request has ended no longer fails the run, at random. The thread it left goes on in what it
+  ran below the strand, and the sampler counts it there; an op it opens or closes in the strand while the other
+  thread has it fails the run, since the strand would run on two threads at once.
 - **One package, one function for one thing.** Everything is in `com.ticksnick`; `com.ticksnick.core` is gone.
   An optional argument is a default of its function, never a second function: `strand(parent =
   currentExecution())`, `exit(op, key = null)`, `s.close(op, key = null)`, the fine `enter(op, times = 1)`,

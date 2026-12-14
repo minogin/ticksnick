@@ -754,6 +754,7 @@ internal object PathIds {
  */
 @PublishedApi
 internal inline fun OpSlot.openCoarse(type: Int, byEnter: Boolean = false): Execution {
+    if (context.kind == MADE) holdTop(type, opened = true)
     val parent = executionOpaque()
     if (parent == null && onCoroutinePool && context === own) Profiler.noteUnfollowedRoot(type)
     flushCounts(parent)
@@ -773,6 +774,7 @@ internal inline fun OpSlot.openCoarse(type: Int, byEnter: Boolean = false): Exec
 @PublishedApi
 internal inline fun OpSlot.closeOp(ctx: Execution, recorded: (CoarsePath?, Long) -> Unit = { _, _ -> }) {
     val s = if (Thread.currentThread().threadId() == threadId) this else Profiler.slot()
+    if (s.context.kind == MADE) s.holdTop(ctx.type, opened = false)
     if (s.executionOpaque() === ctx && ctx.context === s.context) s.closeCoarse(ctx, recorded)
     else Profiler.opClosedWrong(s, ctx, moved = s !== this)
 }
@@ -808,6 +810,7 @@ internal inline fun OpSlot.closeCoarse(ctx: Execution, recorded: (CoarsePath?, L
  * counted, as the fine `exit` is.
  */
 internal fun OpSlot.exitEntered(type: Int) {
+    holdTop(type, opened = false)
     val e = executionOpaque()
     if (e != null && e.type == type && e.byEnter && e.context === context) closeCoarse(e)
     else Profiler.exitClosedWrong(this, type)
@@ -815,6 +818,7 @@ internal fun OpSlot.exitEntered(type: Int) {
 
 /** [exitEntered] with a [key] kept when the execution is among the slowest of its op, as `exit(op, key)` does. */
 internal fun OpSlot.exitEntered(type: Int, key: Any?) {
+    holdTop(type, opened = false)
     val e = executionOpaque()
     if (e != null && e.type == type && e.byEnter && e.context === context) closeCoarse(e) { node, nanos ->
         if (key != null && node != null && nanos > node.slowFloor) keyOf { key }?.let { node.recordSlow(nanos, it) }

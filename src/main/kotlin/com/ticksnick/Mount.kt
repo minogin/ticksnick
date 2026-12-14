@@ -73,17 +73,26 @@ internal fun describeThread(t: Thread?): String = when {
 
 /**
  * Puts [c] on this thread: saves the thread's fine depth in a frame, and makes [c]'s innermost what the
- * thread is inside. False, and the run fails, when [c] is on another thread already: a strand is one
- * line of work, on one thread at a time - but for the hand-over a `resume()` [byResume] may make, see
- * [Strand.resume]. A thread's own work is never mounted: it is not a strand, and no `on` marks it.
+ * thread is inside. A strand made by `strand()` on another thread is taken over: a strand is where it was
+ * last put on, and the thread it left goes on in what it ran below it (see [takeBack]). A callback that runs
+ * before the thread that registered it has left its `mount { }` block is that. False, and the run fails,
+ * when [c] is on this thread already under another strand, or for a coroutine's strand on another thread -
+ * but for the hand-over a `resume()` [byResume] may make, see [Strand.resume]. A thread's own work is never
+ * mounted: it is not a strand, and no `on` marks it.
  */
 @PublishedApi
 internal fun OpSlot.mount(c: Strand, byResume: Boolean = false): Boolean {
     if (context === c && frameCount > 0) {
+        if (c.kind == MADE) takeBack(c)
         frames[frameCount - 1]!!.remounts++
         return true
     }
-    val taken = c.kind != OWN && (if (byResume) c.markOn(this) else Strand.ON.compareAndSet(c, null, this))
+    val taken = when {
+        c.kind == OWN -> false
+        byResume -> c.markOn(this)
+        c.kind == MADE -> c.takeOver(this)
+        else -> Strand.ON.compareAndSet(c, null, this)
+    }
     if (!taken) {
         Profiler.failInUse(c, this)
         return false
@@ -102,6 +111,60 @@ internal fun OpSlot.mount(c: Strand, byResume: Boolean = false): Boolean {
     // Back from waiting: the sampler counts it on no thread until it reads this, then leaves it to the walk.
     if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
     return true
+}
+
+/** Marks this strand on [slot], taking it from any other thread. False when it is on [slot] already, under another strand. */
+private fun Strand.takeOver(slot: OpSlot): Boolean {
+    while (true) {
+        val o = Strand.ON.getAcquire(this) as OpSlot?
+        if (o === slot) return false
+        if (Strand.ON.compareAndSet(this, o, slot)) return true
+    }
+}
+
+/**
+ * Marks [c], a strand made by `strand()` and on top of this thread, on this thread again when another thread took
+ * it and has let it go since: this thread goes on in it, one step after the other thread's. While another thread
+ * has it, the strand would run on two threads at once, so the run fails, and [type], the op opened ([opened]) or
+ * closed, is named.
+ */
+@PublishedApi
+internal fun OpSlot.takeBack(c: Strand, type: Int = -1, opened: Boolean = true) {
+    val o = Strand.ON.getAcquire(c) as OpSlot?
+    if (o === this) return
+    if (o == null && Strand.ON.compareAndSet(c, null, this)) {
+        // Back from waiting: the sampler counts it on no thread until it reads this.
+        if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
+        return
+    }
+    if (type >= 0) Profiler.failRunsElsewhere(c, type, this, opened) else Strand.ON.setRelease(c, this)
+}
+
+/**
+ * Checks, at a coarse boundary on this thread, that its top strand is still its own: see [takeBack]. One read and
+ * a compare for a strand made by `strand()`, nothing more for a thread's own work.
+ */
+@PublishedApi
+internal fun OpSlot.holdTop(type: Int, opened: Boolean) {
+    val c = context
+    if (c.kind == MADE && Strand.ON.getOpaque(c) !== this) takeBack(c, type, opened)
+}
+
+/**
+ * The context the sampler counts this thread in: its top one, or, when another thread has taken that strand from
+ * it, the first one below that is still this thread's. Read by the sampler, as [onTopByResume] reads the frames.
+ */
+internal fun OpSlot.sampledContext(top: Strand): Strand {
+    if (top.kind != MADE || Strand.ON.getOpaque(top) === this) return top
+    val n = OpSlot.FRAME_COUNT.getAcquire(this) as Int
+    val fs = frames
+    var i = minOf(n, fs.size) - 2
+    while (i >= 0) {
+        val c = fs[i]?.context
+        if (c != null && (c.kind != MADE || Strand.ON.getOpaque(c) === this)) return c
+        i--
+    }
+    return own
 }
 
 /**
@@ -173,7 +236,8 @@ internal fun OpSlot.takeOff(c: Strand, byResume: Boolean, suspending: Boolean = 
         setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
     }
-    flushCounts(executionOpaque())
+    // The calls so far go to what the sampler counts this thread in: another thread may have taken the strand.
+    flushCounts(Strand.INNERMOST.getOpaque(sampledContext(context)) as Execution?)
     for (i in top downTo f) {
         val fi = frames[i]!!
         val ci = fi.context!!

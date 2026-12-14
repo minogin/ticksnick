@@ -58,6 +58,8 @@ class RunTest {
         check("borrowed", borrowedMessage("a", "thread `x`", "the strand made by `strand()`"))
         check("stray", strayExitMessage("a", 3, "thread `x`", fine = false) + strayExitMessage("a", 3, "thread `x`", fine = true))
         check("in use", inUseMessage("the strand made by `strand()`", "thread `x`", "thread `y`"))
+        check("runs elsewhere", runsElsewhereMessage("a", true, "the strand made by `strand()`", "thread `x`", "thread `y`") +
+                runsElsewhereMessage("a", false, "the strand made by `strand()`", "thread `x`", "thread `y`"))
         check("block moved", blockMovedMessage("thread `x`", "thread `y`"))
         check("mount left", blockMountLeftMessage("the strand made by `strand()`") + mountLeftMessage("a", "x", "y"))
         // And a report carrying as many of the optional blocks at once as one can.

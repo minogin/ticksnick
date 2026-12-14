@@ -462,6 +462,15 @@ internal fun inUseMessage(context: String, thread: String, onThread: String): St
     "$context was put on $thread while still on $onThread, so time went to the wrong label${sym.dash}" +
             "a strand is one line of work, on one thread at a time; for work in parallel, make a strand for each part"
 
+/**
+ * The failure of an op opened or closed in a strand by a thread that had it mounted, while another thread has taken
+ * the strand since and still has it (`runs-elsewhere`): one line of work on two threads at once.
+ */
+internal fun runsElsewhereMessage(label: String, opened: Boolean, context: String, thread: String, onThread: String): String =
+    "${code(label)} was ${if (opened) "opened" else "closed"} in $context on $thread while that strand runs on $onThread, " +
+            "so time went to the wrong label${sym.dash}" +
+            "a strand is one line of work, one step after another; for work in parallel, make a strand for each part"
+
 /** A `mount { }` block that began in one thread and ended in another, or an `unmount()` on another thread. */
 internal fun blockMovedMessage(began: String, ended: String): String =
     "`mount { }` began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +

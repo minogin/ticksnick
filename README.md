@@ -119,7 +119,10 @@ op(BATCH) {
 }
 ```
 
-A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. The op
+A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. A thread that
+mounts a strand another thread has takes it over: a reply's callback may run before the block that sent the
+request has ended. The thread it left goes on in its own work, and an op it opens in the strand while the other
+thread has it fails the run. The op
 waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
 made under: it runs beside that op, not in it, so the report shows it under that op, marked `>`, with no
 share of its time. A strand that opens no coarse op of its own has no row there: its fine ops are in the

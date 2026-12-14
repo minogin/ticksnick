@@ -1354,6 +1354,16 @@ object Profiler {
     internal fun failFineSwitch(label: String, context: String, suspended: Boolean) =
         fail(if (suspended) fineSuspendedMessage(label, context) else fineCameOnMessage(label, context))
 
+    /**
+     * Fails the run for an op of [type] opened ([opened]) or closed in [c] on [slot]'s thread, which had [c] mounted,
+     * while another thread has taken [c] since and still has it: one strand working on two threads at once.
+     */
+    internal fun failRunsElsewhere(c: Strand, type: Int, slot: OpSlot, opened: Boolean) {
+        if (type !in 0 until MAX_COARSE_TYPES) return
+        val other = c.on
+        fail(runsElsewhereMessage(coarseNameOf(type), opened, c.describe(), slot.own.describe(), other?.own?.describe() ?: "another thread"))
+    }
+
     /** Fails the run for [c] put on [slot]'s thread while it is on a thread already. */
     internal fun failInUse(c: Strand, slot: OpSlot) {
         val other = c.on

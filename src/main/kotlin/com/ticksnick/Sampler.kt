@@ -1057,7 +1057,8 @@ internal class Sampler(
                 for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
                     pairedFine = s.getOpaque()
-                    pairedContext = OpSlot.CONTEXT.getOpaque(s) as Strand
+                    // Its top strand, unless another thread has taken it: then what it ran below it.
+                    pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
                     pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
                     VarHandle.loadLoadFence()
                     if (s.changesOpaque() == before) {

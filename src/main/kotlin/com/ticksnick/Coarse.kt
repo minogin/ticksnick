@@ -855,7 +855,7 @@ internal fun OpSlot.closeInStrand(c: Strand, type: Int, key: Any?) {
     var e: Execution?
     do {
         e = Strand.INNERMOST.getAcquire(c) as Execution?
-        if (e == null || e.type != type || !e.byEnter || e.context !== c) return Profiler.exitClosedWrong(this, type, c)
+        if (e == null || e.type != type || !e.byEnter || e.context !== c) return Profiler.exitClosedWrong(this, type, c, byClose = true)
     } while (!Strand.INNERMOST.compareAndSet(c, e, e.parent))
     // After the strand lets it go, as in [closeCoarse].
     e.markClosed()

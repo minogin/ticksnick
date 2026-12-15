@@ -87,6 +87,41 @@ class ContextTest {
     }
 
     @Test
+    fun `2 a crossed close in a strand not mounted fails, naming two steps at once first`() {
+        val user = Profiler.registerCoarse("ctx:2user")
+        val orders = Profiler.registerCoarse("ctx:2orders")
+        val failure = session {
+            val s = strand(null)
+            s.open(user)
+            s.open(orders)
+            worker("w2-reply").run { s.close(user) }
+            assertFalse(s.hasOpen(), "the close left `orders` open above it")
+        }
+        assertFails(
+            failure, "`ctx:2user` closed in the strand made by `strand()` while `ctx:2orders` was still open",
+            "most likely `ctx:2user` and `ctx:2orders` ran at once", "make a strand for each part",
+            "Or a `close(ctx:2orders)` was missed",
+        )
+    }
+
+    @Test
+    fun `2 a crossed close in a strand mounted on its thread fails as an exit missed`() {
+        val a = Profiler.registerCoarse("ctx:2mounted-a")
+        val b = Profiler.registerCoarse("ctx:2mounted-b")
+        val failure = session {
+            val s = strand(null)
+            worker("w2-mounted").run {
+                s.mount {
+                    s.open(a)
+                    s.open(b)
+                    s.close(a)
+                }
+            }
+        }
+        assertFails(failure, "`ctx:2mounted-a` closed while `ctx:2mounted-b` was still open", "`exit(ctx:2mounted-b)` was missed")
+    }
+
+    @Test
     fun `3 an enter left open inside an op fails at the op's close`() {
         val a = Profiler.registerCoarse("ctx:3a")
         val b = Profiler.registerCoarse("ctx:3b")

@@ -386,6 +386,16 @@ internal fun missedExitMessage(closed: String, inner: String): String =
     "${code(closed)} closed while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +
             "an ${code("exit($inner)")} was missed; put `exit` in a `finally`"
 
+/**
+ * An `s.close` on a thread without the strand mounted, while a label `open` opened after it in the strand was still
+ * open: most likely two steps of one parent at once, as two calls sent together; else a `close` was missed.
+ */
+internal fun overlapMessage(closed: String, inner: String, closedIn: String): String =
+    "${code(closed)} closed in $closedIn while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +
+            "most likely ${code(closed)} and ${code(inner)} ran at once, as two calls sent together, but a strand is one " +
+            "line of work, one step after another: for work in parallel, make a strand for each part. " +
+            "Or a ${code("close($inner)")} was missed; put it in a `finally`"
+
 /** An `op` block closed while an `op` block opened after it was still open: only a coroutine's suspension does that. */
 internal fun suspendedMessage(closed: String, inner: String): String =
     "${code(closed)} closed while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +

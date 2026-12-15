@@ -177,7 +177,8 @@ class MountTest {
         }
         val failure = Profiler.stop().failure
         assertTrue(
-            failure?.contains("`mount-enter-query` closed while `mount-other` was still open") == true,
+            failure?.contains("`mount-enter-query` closed in the strand made by `strand()` while `mount-other` was still open") == true &&
+                    failure.contains("most likely `mount-enter-query` and `mount-other` ran at once"),
             "two steps at once in one strand passed: $failure",
         )
     }

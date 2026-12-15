@@ -15,6 +15,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **`s.opAsync(op) { call }` times an async call in a strand:** the op is open from the call to the reply, no
   thread is held, and the future returned completes after the close. A throw from the call is thrown on after the
   close. Defined as `s.open`, the call, and `s.close` in `whenComplete`.
+- **An `s.close` from a callback that finds a later op still open names two steps at once first:** the failure
+  says the two ops most likely ran at once, and that work in parallel needs a strand for each part; a missed
+  close comes second. On a thread, and in a strand mounted there, it still says an `exit` was missed.
 - **A mount takes a strand over from another thread.** A reply's callback that mounts the strand before the
   block that sent the request has ended no longer fails the run, at random. The thread it left goes on in what it
   ran below the strand, and the sampler counts it there; an op it opens or closes in the strand while the other

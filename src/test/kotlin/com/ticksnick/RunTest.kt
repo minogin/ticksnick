@@ -51,6 +51,7 @@ class RunTest {
         for (kind in Kind.entries) check(kind.name, kind.text(List(6) { "x" }))
         check("leak", leftOpenMessage("op", "`expectBalanced()` on thread `worker-1`"))
         check("missed exit", missedExitMessage("a", "b"))
+        check("overlap", overlapMessage("a", "b", "the strand made by `strand()`"))
         check("suspended", suspendedMessage("a", "b"))
         check("moved", movedMessage("a", "thread `x`", "thread `y`"))
         check("crossed", crossedMessage("a", "b") + crossedMessage("a", "a"))

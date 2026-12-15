@@ -1252,9 +1252,10 @@ object Profiler {
      * strand an `s.close` on [s]'s thread closes in. Either nothing of the context's own is open, which is
      * ignored and counted, or it fails the run, by cause: `id` open lower in the context, with an `exit`
      * missed above it or an `op` block around the `exit`; `id` only borrowed by the context; `id` not open in
-     * it at all.
+     * it at all. [byClose] is true for an `s.close` on a thread that does not have [c] mounted: there an op
+     * opened above `id` and still open is more likely a step that ran at the same time as `id` than a missed close.
      */
-    internal fun exitClosedWrong(s: OpSlot, id: Int, c: Strand = s.context) {
+    internal fun exitClosedWrong(s: OpSlot, id: Int, c: Strand = s.context, byClose: Boolean = false) {
         if (id !in 0 until MAX_COARSE_TYPES) return
         val top = Strand.INNERMOST.getOpaque(c) as Execution?
         val closed = coarseNameOf(id)
@@ -1283,7 +1284,10 @@ object Profiler {
             fail(crossedMessage(closed, coarseNameOf(byOp.type)))
             return
         }
-        fail(missedExitMessage(closed, coarseNameOf(top.type)))
+        fail(
+            if (byClose) overlapMessage(closed, coarseNameOf(top.type), c.describe())
+            else missedExitMessage(closed, coarseNameOf(top.type))
+        )
         // Closed with what was left open above it, so the labels after it are not billed to them.
         if (c === s.context) s.unwindTo(found.parent) else s.unwindStrand(c, top, found.parent)
     }

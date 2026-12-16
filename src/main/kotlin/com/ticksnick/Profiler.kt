@@ -288,7 +288,7 @@ internal class OpSlot(
     val own = Strand(OWN, null, this)
 
     /**
-     * What this thread runs now: [own], or a strand mounted on it by `mount` or a coroutine's `resume`. The
+     * What this thread runs now: [own], or a strand mounted on it by `mount`. The
      * executions it opens belong to it, and only it closes them; its innermost is what the thread is
      * inside (see [executionOpaque]). Written by the owner, after raising [executionChanges]; read by
      * the sampler.
@@ -298,9 +298,9 @@ internal class OpSlot(
 
     /**
      * The contexts put on this thread over [own], innermost last, [frameCount] of them, each with what
-     * its mount saved; [context] is the last. Kept on the thread, not on the context: a coroutine's
-     * context can be on a second thread before the first has taken it off, and each thread puts back
-     * its own. Written by the owner; a thread taking a context over reads the top one.
+     * its mount saved; [context] is the last. Kept on the thread, not on the context: a strand can be
+     * taken over by a second thread before the first has taken it off, and each thread puts back
+     * its own. Written by the owner; the sampler reads them.
      */
     @JvmField
     var frames = arrayOfNulls<Frame>(MOUNT_FRAMES)
@@ -622,8 +622,8 @@ internal fun OpSlot.countOpaque(id: Int): Long = OpSlot.COUNTS.getOpaque(counts,
  * cross-tabulation, and neither tier can produce it alone.
  *
  * Kept in the context, not copied onto the thread: a context comes onto a thread and off it by one
- * field, and a coroutine's context on two threads for a moment - resumed on one before the other has
- * let it go - has one innermost, not two. Opaque reads for the reason [OpSlot.current]'s are: no fence
+ * field, and a strand taken over by a second thread before the first has let it go has one innermost,
+ * not two. Opaque reads for the reason [OpSlot.current]'s are: no fence
  * on either side, and the publication safety comes from [Execution]'s final fields.
  */
 @PublishedApi
@@ -1401,8 +1401,7 @@ object Profiler {
      * Fails the run for a fine op left open across a switch of strands on its thread: [label] still open
      * when [context] [suspended], or when [context] came onto the thread.
      */
-    internal fun failFineSwitch(label: String, context: String, suspended: Boolean) =
-        fail(if (suspended) fineSuspendedMessage(label, context) else fineCameOnMessage(label, context))
+    internal fun failFineSwitch(label: String, context: String) = fail(fineCameOnMessage(label, context))
 
     /**
      * Fails the run for an op of [type] opened ([opened]) or closed in [c] on [slot]'s thread, which had [c] mounted,

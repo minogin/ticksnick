@@ -399,7 +399,7 @@ class OffThreadTest {
         val ws = (1..8).map {
             val w = open(0)
             past.mount(w.request)
-            past.takeOff(w.request, byResume = false)
+            past.takeOff(w.request)
             w
         }
         Thread.sleep(300)

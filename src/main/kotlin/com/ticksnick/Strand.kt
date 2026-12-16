@@ -37,7 +37,7 @@ import java.util.function.Supplier
  * another coroutine can run on this one meanwhile.
  */
 class Strand @PublishedApi internal constructor(
-    /** [OWN], [MADE] or [COROUTINE]: what made it, and how a failure names it. */
+    /** [OWN] or [MADE]: what made it, and how a failure names it. */
     @JvmField @field:JvmSynthetic @PublishedApi internal val kind: Int,
     /**
      * The execution it was made under: the parent of whatever it opens first. Another line of work opened
@@ -54,10 +54,9 @@ class Strand @PublishedApi internal constructor(
     @JvmField @field:JvmSynthetic internal var innermost: Execution? = bottom
 
     /**
-     * The slot it is on, or null. [mount] takes it by compare-and-set, so a strand is never on two threads
-     * by hand. [resume] marks it with plain stores, a mark for the failure only: a coroutine's strand is for
-     * a moment on the thread it resumes on and on the one still letting it go. What a thread saved when the
-     * strand came on is in that thread's frames, not here.
+     * The slot it is on, or null. [mount] takes it by compare-and-set, from another thread too: the thread it
+     * left finds the mark gone. What a thread saved when the strand came on is in that thread's frames, not
+     * here.
      */
     @JvmField @field:JvmSynthetic internal var on: OpSlot? = null
 
@@ -72,14 +71,8 @@ class Strand @PublishedApi internal constructor(
     @JvmField @field:JvmSynthetic internal var countedTop: Execution? = null
     @JvmField @field:JvmSynthetic internal var countedBy: Any? = null
 
-    /** For a [COROUTINE] strand, what names its coroutine in a failure; read only when one is written. */
-    @JvmField @field:JvmSynthetic internal var name: StrandName? = null
-
     /** What [mount] returns, made on the first. */
     private var scope: StrandScope? = null
-
-    /** What [resume] returns, made on the first. */
-    private var resumeScope: StrandScope? = null
 
     /**
      * Mounts this strand on this thread until [unmount]: the ops the thread opens go to this strand, under its
@@ -103,14 +96,14 @@ class Strand @PublishedApi internal constructor(
      */
     fun mount(): StrandScope {
         if (!Profiler.slot().mount(this)) return StrandScope.REFUSED
-        return scope ?: StrandScope(this, byResume = false).also { scope = it }
+        return scope ?: StrandScope(this).also { scope = it }
     }
 
     /**
      * Takes this strand off this thread, keeping what it has open, and puts back what the thread ran before
      * [mount]. Called on another thread than the one it was mounted on, it fails the run.
      */
-    fun unmount() = Profiler.slot().takeOff(this, byResume = false)
+    fun unmount() = Profiler.slot().takeOff(this)
 
     /**
      * Opens an execution of [op] in this strand, under its innermost open op, from any thread, and puts the
@@ -178,20 +171,6 @@ class Strand @PublishedApi internal constructor(
         return reply.whenComplete { _, _ -> close(op) }
     }
 
-    /**
-     * Puts this strand on the calling thread until [StrandScope.close], for an adapter whose two hooks are
-     * not one block: a coroutine's resume and suspend.
-     *
-     * It takes the strand over from another thread that put it on with `resume()` and has not taken it
-     * off yet: a coroutine can resume on a second thread before the first has finished suspending. The
-     * first thread runs none of the work by then, and its own late [StrandScope.close] puts back only that
-     * thread. So a strand must stay one line of work: two at once would pass it back and forth.
-     */
-    internal fun resume(): StrandScope {
-        if (!Profiler.slot().mount(this, byResume = true)) return StrandScope.REFUSED
-        return resumeScope ?: StrandScope(this, byResume = true).also { resumeScope = it }
-    }
-
     internal companion object {
         @JvmStatic
         val ON: VarHandle = MethodHandles.lookup().findVarHandle(Strand::class.java, "on", OpSlot::class.java)
@@ -210,15 +189,15 @@ class Strand @PublishedApi internal constructor(
  * What [Strand.mount] returns, for Java's try-with-resources: `close()` is [Strand.unmount]. Close it on the
  * thread that mounted the strand. A refused `mount` returns one whose `close()` does nothing.
  */
-class StrandScope internal constructor(private val strand: Strand?, private val byResume: Boolean) : AutoCloseable {
+class StrandScope internal constructor(private val strand: Strand?) : AutoCloseable {
     /** Takes the strand off this thread, and puts back what the thread ran before it. */
     override fun close() {
         val c = strand ?: return
-        Profiler.slot().takeOff(c, byResume)
+        Profiler.slot().takeOff(c)
     }
 
     internal companion object {
         /** For a strand that could not be put on: there is nothing to take off. */
-        val REFUSED = StrandScope(null, byResume = false)
+        val REFUSED = StrandScope(null)
     }
 }

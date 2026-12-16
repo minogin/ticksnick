@@ -478,38 +478,6 @@ class ContextTest {
     }
 
     @Test
-    fun `a fine op open when a coroutine suspends fails, and is closed on its thread`() {
-        val parse = Profiler.registerFine("ctx:suspended")
-        val failure = session {
-            val ctx = Strand(COROUTINE, null).also { it.name = StrandName { "coroutine#7 launched outside any op" } }
-            worker("w-suspends").run {
-                val slot = Profiler.slot()
-                slot.mount(ctx, byResume = true)
-                // What `op(parse) { delay(1) }` leaves at the suspension.
-                slot.setOpaque(parse.id)
-                slot.takeOff(ctx, byResume = true, suspending = true)
-                assertEquals(NO_OP, slot.getOpaque(), "the fine op left shown on the thread")
-            }
-        }
-        assertFails(failure, "`ctx:suspended` was still open when coroutine#7 launched outside any op suspended", "a fine op cannot span a suspension")
-    }
-
-    @Test
-    fun `a fine label entered after a mount and open at its close fails`() {
-        val parse = Profiler.registerFine("ctx:mount-fine")
-        val failure = session {
-            val ctx = strand(null)
-            worker("w-mount-fine").run {
-                val m = ctx.resume()
-                Profiler.enterFine(parse)
-                m.close()
-                assertEquals(0, Profiler.depth(), "the fine label left entered")
-            }
-        }
-        assertFails(failure, "`ctx:mount-fine` was still open at `close()` of `resume()`")
-    }
-
-    @Test
     fun `an unnamed virtual thread is named by its id`() {
         val a = Profiler.registerCoarse("ctx:vt-a")
         val b = Profiler.registerCoarse("ctx:vt-b")
@@ -534,7 +502,7 @@ class ContextTest {
     fun `a mount takes over a strand made by strand() from another thread`() {
         val failure = session {
             val ctx = strand(null)
-            val m = worker("w-in-use-a").run { ctx.resume() }
+            val m = worker("w-in-use-a").run { ctx.mount() }
             worker("w-in-use-b").run { ctx.mount { assertSame(Profiler.slot(), ctx.on, "the mount did not take it over") } }
             workers[0].run { m.close() }
         }
@@ -542,17 +510,17 @@ class ContextTest {
     }
 
     @Test
-    fun `a mount taken over before its first thread takes it off passes - a coroutine resumed early`() {
+    fun `a mount taken over before its first thread takes it off passes`() {
         val fetch = Profiler.registerCoarse("ctx:early-fetch")
         val a = worker("w-early-a")
         val b = worker("w-early-b")
         val failure = session {
             val ctx = strand(null)
-            // Suspended inside `fetch` on the first thread, resumed on the second before the first let go.
-            val (m, opened) = a.run { ctx.resume() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
+            // `fetch` open on the first thread; the second mounts the strand before the first unmounts it.
+            val (m, opened) = a.run { ctx.mount() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
             val (aSlot, e) = opened
             b.run {
-                ctx.resume()
+                ctx.mount()
                 assertSame(e, Profiler.currentExecution(), "the second thread did not get the label open")
                 a.run {
                     m.close()
@@ -576,11 +544,11 @@ class ContextTest {
         val b = worker("w-late-b")
         val failure = session {
             val ctx = strand(null)
-            val (m, opened) = a.run { ctx.resume() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
+            val (m, opened) = a.run { ctx.mount() to Profiler.slot().let { it to it.openCoarse(fetch.id) } }
             val (aSlot, e) = opened
-            // The second thread closes `fetch`, suspends inside `parse`, and lets go: all before the first.
+            // The second thread closes `fetch`, opens `parse`, and unmounts: all before the first.
             val (bSlot, p) = b.run {
-                ctx.resume()
+                ctx.mount()
                 aSlot.closeOp(e)
                 val p = Profiler.slot().let { it to it.openCoarse(parse.id) }
                 m.close()
@@ -589,23 +557,12 @@ class ContextTest {
             a.run { m.close() }
             assertSame(p, ctx.innermost, "the first thread's late take-off wrote its stale innermost")
             worker("w-late-c").run {
-                ctx.resume()
+                ctx.mount()
                 bSlot.closeOp(p)
                 m.close()
             }
         }
         assertNull(failure)
-    }
-
-    @Test
-    fun `a mount does not take over a context a using block has on another thread`() {
-        val failure = session {
-            val ctx = strand(null)
-            val slot = worker("w-using-held").run { Profiler.slot().also { it.mount(ctx) } }
-            worker("w-using-taker").run { ctx.resume().close() }
-            workers[0].run { slot.unmount(ctx) }
-        }
-        assertFails(failure, "was put on thread `w-using-taker` while still on thread `w-using-held`")
     }
 
     @Test

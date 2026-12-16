@@ -455,16 +455,8 @@ internal fun leftOpenMessage(label: String, place: String, exit: String = "exit"
             "put `$exit` in a `finally`"
 
 /**
- * The failure of a fine op open when its coroutine suspended (`fine-switch`): a fine op stays in one
- * strand, and a suspension takes the coroutine off its thread, so what the thread ran next went to it.
- */
-internal fun fineSuspendedMessage(label: String, context: String): String =
-    "${code(label)} was still open when $context suspended, so time went to the wrong label${sym.dash}" +
-            "a fine op cannot span a suspension; close it first, or make ${code(label)} coarse"
-
-/**
- * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `mount`, a
- * coroutine resumed or started there. That strand's time would have gone to it.
+ * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `mount`. That
+ * strand's time would have gone to it.
  */
 internal fun fineCameOnMessage(label: String, context: String): String =
     "${code(label)} was still open when $context came onto its thread, so time went to the wrong label${sym.dash}" +

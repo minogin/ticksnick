@@ -441,7 +441,7 @@ class RunTest {
         )
         assertTrue(run(emptyList()).ok)
         val counted = run(emptyList()).render()
-        assertTrue(counted.contains("  2 labels: entered and not exited before `stop()` - an exception probably skipped the `exit`"), counted)
+        assertTrue(counted.contains("  2 labels: entered and not exited before `stop()` - an exception probably skipped the `exitFine`"), counted)
         val named = run(listOf("merge", "parse")).render()
         assertTrue(named.contains("  `merge`, `parse`: entered and not exited before `stop()` - "), named)
     }

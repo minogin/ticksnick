@@ -139,13 +139,13 @@ class RegistryTest {
         onOwnThread {
             val s = Profiler.slot()
             assertEquals(NO_OP, s.getOpaque())
-            Profiler.enter(outer)
+            Profiler.enterFine(outer)
             assertEquals(outer.id, s.getOpaque())
-            Profiler.enter(inner)
+            Profiler.enterFine(inner)
             assertEquals(inner.id, s.getOpaque())
-            Profiler.exit(inner)
+            Profiler.exitFine(inner)
             assertEquals(outer.id, s.getOpaque(), "unwinding lost the enclosing label")
-            Profiler.exit(outer)
+            Profiler.exitFine(outer)
             assertEquals(NO_OP, s.getOpaque())
             assertEquals(0, Profiler.depth())
         }
@@ -160,9 +160,9 @@ class RegistryTest {
             val s = Profiler.slot()
             op(a) {
                 assertEquals(a.id, s.getOpaque())
-                Profiler.enter(b)
+                Profiler.enterFine(b)
                 assertEquals(b.id, s.getOpaque())
-                Profiler.exit(b)
+                Profiler.exitFine(b)
                 assertEquals(a.id, s.getOpaque())
             }
             assertEquals(NO_OP, s.getOpaque())
@@ -201,7 +201,7 @@ class RegistryTest {
     fun `a leak is reported once and then the slot is clean`() {
         val id = Profiler.registerFine("test:leaky")
         onOwnThread {
-            Profiler.enter(id)
+            Profiler.enterFine(id)
             assertFalse(Profiler.expectBalanced(), "a leaked label reported itself balanced")
             assertEquals(NO_OP, Profiler.slot().getOpaque(), "the leak was not reset")
             assertTrue(Profiler.expectBalanced(), "the same leak was reported twice")
@@ -217,7 +217,7 @@ class RegistryTest {
         val id = Profiler.registerFine("test:fatal")
 
         Profiler.start(tickMillis = 1.0)
-        onOwnThread { Profiler.enter(id); Profiler.expectBalanced() }
+        onOwnThread { Profiler.enterFine(id); Profiler.expectBalanced() }
         val run = Profiler.stop()
         val failure = assertNotNull(run.failure, "a leak did not stop the session")
         assertTrue("test:fatal" in failure, "the failure did not name the operation that leaked: $failure")
@@ -240,7 +240,7 @@ class RegistryTest {
         val id = Profiler.registerFine("test:inherited")
 
         Profiler.start(tickMillis = 1.0)
-        onOwnThread { Profiler.enter(id); Profiler.expectBalanced() }
+        onOwnThread { Profiler.enterFine(id); Profiler.expectBalanced() }
         assertEquals(1, Profiler.stop().imbalances, "the leak was not counted at all")
 
         Profiler.start(tickMillis = 1.0)
@@ -263,8 +263,8 @@ class RegistryTest {
         val b = Profiler.registerFine("test:crossed-b")
         Profiler.start(tickMillis = 1.0)
         onOwnThread {
-            Profiler.enter(a)
-            Profiler.exit(b)
+            Profiler.enterFine(a)
+            Profiler.exitFine(b)
             // Unwound anyway: one bad label, not every label after it.
             assertEquals(NO_OP, Profiler.slot().getOpaque(), "the thread was not unwound")
             Profiler.release()
@@ -279,8 +279,8 @@ class RegistryTest {
         val b = Profiler.registerFine("test:mismatch-closed")
         Profiler.start(tickMillis = 1.0)
         onOwnThread {
-            Profiler.enter(a)
-            Profiler.exit(b)
+            Profiler.enterFine(a)
+            Profiler.exitFine(b)
             Profiler.release()
         }
         val report = Profiler.stop()
@@ -316,7 +316,7 @@ class RegistryTest {
         Profiler.start(tickMillis = 1.0)
         onOwnThread {
             // The slot is empty before and after: no time goes to a wrong label.
-            Profiler.exit(ghost)
+            Profiler.exitFine(ghost)
             Profiler.exit(ghostCoarse)
             assertTrue(Profiler.expectBalanced())
             Profiler.release()
@@ -336,11 +336,11 @@ class RegistryTest {
         val inner = Profiler.registerFine("test:deep-inner")
         Profiler.start(tickMillis = 1.0)
         onOwnThread {
-            Profiler.enter(outer)
-            repeat(200) { Profiler.enter(inner) }
-            repeat(200) { Profiler.exit(inner) }
+            Profiler.enterFine(outer)
+            repeat(200) { Profiler.enterFine(inner) }
+            repeat(200) { Profiler.exitFine(inner) }
             assertEquals(outer.id, Profiler.slot().getOpaque(), "the recursion did not unwind to its start")
-            Profiler.exit(outer)
+            Profiler.exitFine(outer)
             assertTrue(Profiler.expectBalanced())
             Profiler.release()
         }
@@ -378,7 +378,7 @@ class RegistryTest {
         val coarse = Profiler.registerCoarse("test:registry-coarse")
         Profiler.start(tickMillis = 1.0)
         onOwnThread {
-            Profiler.enter(leaked)
+            Profiler.enterFine(leaked)
             op(around) { assertFalse(Profiler.expectBalanced()) }
             Profiler.release()
         }

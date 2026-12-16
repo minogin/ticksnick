@@ -7,8 +7,9 @@ package com.ticksnick
  *   currentStrand()         the strand mounted on this thread now, or null
  *   currentExecution()      the execution this thread is inside
  *   s.mount() / unmount()   this thread's work goes to strand s, from one to the other
- *   enter(op) / exit(op)    where this thread's work in an op begins and ends, coarse or fine;
- *   exit(op, key)           the coarse one keeping a key if slow
+ *   enter(op) / exit(op)    where this thread's work in a coarse op begins and ends;
+ *   exit(op, key)           keeping a key if slow
+ *   enterFine / exitFine    a fine op's start and end in two places, not one block
  *   s.open(op) / close(op)  a step of strand s, from any thread, which puts s on none; close with a key too
  *
  * An optional argument is a default of its function, never a second function: `strand()` is `strand(parent)`
@@ -81,31 +82,35 @@ fun exit(op: CoarseOp, key: Any? = null) {
 }
 
 /**
- * Enters the fine op [op] on this thread until a matching [exit]: a boundary of two callbacks, one before and
- * one after, as third-party code often offers. `op(op) { }` is the block form, defined by it. [times] is how
- * many units of the op the boundary holds, 1 by default; see `op(op, times) { }`.
+ * Enters the fine op [op] on this thread until a matching [exitFine]: for a fine op whose start and end are in
+ * two places of the code, not one block - a host's "before" and "after" callbacks, or two methods of your own.
+ * **Not for normal use: where the op is one block, use `op(op) { }`**, which records the same for much less. The
+ * pair is the expensive fine form: it keeps a stack per thread, looks the thread up twice and checks the close.
+ * Beside a host's callback, which costs more itself, that does not matter; around a short op of your own it does.
+ * [times] is how many units of the op the boundary holds, 1 by default; see `op(op, times) { }`.
  *
  * **There is no `finally` here, so a body that throws leaves the op set**, and every later sample on this
  * thread is billed to it, a plausible wrong number. `Profiler.expectBalanced()` finds it and fails the run,
  * and an op still open at `stop()` is a warning. A library's "after" callback is often not inside a
  * `finally`, so this is not hypothetical. Java: `Profiler.enterFine(op)`, `Profiler.enterFine(op, times)`.
  */
-fun enter(op: FineOp, times: Int = 1) {
+fun enterFine(op: FineOp, times: Int = 1) {
     val s = Profiler.slot()
-    s.pushEntered(op.id)
+    s.pushEntered(op.id, s.getOpaque())
     s.setOpaque(op.id)
     // One unit takes the plain count, which writes nothing for batches.
     if (times == 1) s.count(op.id) else s.count(op.id, times)
 }
 
 /**
- * Leaves the fine op [op], restoring what the thread was inside before it.
+ * Leaves the fine op [op] that [enterFine] entered on this thread, restoring what the thread was inside before
+ * it. Not for normal use, as [enterFine] says.
  *
  * **It takes what you are closing, and that is not symmetry for its own sake.** A no-argument form could not
- * tell a correct unwind from a crossed one: `enter(a); enter(b); exit(); exit()` closes `b` then `a` whether
- * or not that is what the code meant. Naming the op lets the library check, and a mismatch is the same
- * fault as a leak: an op ends up covering work that was never inside it, and the number that comes out is
- * plausible rather than obviously wrong.
+ * tell a correct unwind from a crossed one: `enterFine(a); enterFine(b); exitFine(); exitFine()` closes `b`
+ * then `a` whether or not that is what the code meant. Naming the op lets the library check, and a mismatch is
+ * the same fault as a leak: an op ends up covering work that was never inside it, and the number that comes
+ * out is plausible rather than obviously wrong.
  *
  * A mismatch fails the run, and is never thrown - throwing would turn a measurement problem into a crash in
  * somebody else's process - and it still unwinds, so one mistake does not cascade into every op after it.
@@ -114,13 +119,19 @@ fun enter(op: FineOp, times: Int = 1) {
  * is counted, though, and if [op] is still open somewhere when the session stops, it was entered in one
  * thread and exited in another, and the run fails then. Java: `Profiler.exitFine(op)`.
  */
-fun exit(op: FineOp) {
+fun exitFine(op: FineOp) {
     val s = Profiler.slot()
+    val id = op.id
     val current = s.getOpaque()
-    if (current < 0) {
-        Profiler.stray(Profiler.strayFine, op.id)
+    val top = s.depth - 1
+    val st = s.fineStack
+    // The common case in one pass: the op is what the thread is in, and the last `enterFine` opened it. One
+    // read of the stack's top serves both halves: the op entered, low, and what came before it, high.
+    val e = if (top >= 0) st[top] else -1L
+    if (current != id || e.toInt() != id) {
+        Profiler.fineExitRare(s, id, current)
         return
     }
-    if (current != op.id) Profiler.fineClosedWrong(s, op.id, current)
-    s.setOpaque(if (s.depth > 0) s.stack[--s.depth] else NO_OP)
+    s.depth = top
+    s.setOpaque((e ushr 32).toInt())
 }

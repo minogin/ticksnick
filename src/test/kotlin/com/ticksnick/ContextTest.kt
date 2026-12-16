@@ -141,7 +141,7 @@ class ContextTest {
         val failure = session {
             worker("w4").run {
                 Profiler.exit(a)
-                Profiler.exit(f)
+                Profiler.exitFine(f)
             }
         }
         assertNull(failure)
@@ -312,9 +312,9 @@ class ContextTest {
         val handler = Profiler.registerFine("ctx:12f-handler")
         val a = worker("w12fa")
         val failure = session {
-            a.run { Profiler.enter(request) }
-            worker("w12fb").run { op(handler) { Profiler.exit(request) } }
-            a.run { Profiler.exit(request) }
+            a.run { Profiler.enterFine(request) }
+            worker("w12fb").run { op(handler) { Profiler.exitFine(request) } }
+            a.run { Profiler.exitFine(request) }
         }
         assertFails(failure, "`ctx:12f-request` closed in thread `w12fb`, where it was not open and `ctx:12f-handler` was")
     }
@@ -324,15 +324,96 @@ class ContextTest {
         val request = Profiler.registerFine("ctx:13f-request")
         val a = worker("w13fa")
         val failure = session {
-            a.run { Profiler.enter(request) }
-            worker("w13fb").run { Profiler.exit(request) }
+            a.run { Profiler.enterFine(request) }
+            worker("w13fb").run { Profiler.exitFine(request) }
         }
-        a.run { Profiler.exit(request) }
+        a.run { Profiler.exitFine(request) }
         assertFails(
             failure,
             "`ctx:13f-request` was exited 1 time in a thread or coroutine where it was not open, and is still open in thread `w13fa`",
             "a fine op stays on one thread, so make `ctx:13f-request` coarse",
         )
+    }
+
+    @Test
+    fun `a fine scope closed on another thread is ignored there and fails at stop`() {
+        val request = Profiler.registerFine("ctx:scope-elsewhere")
+        val a = worker("w-scope-a")
+        lateinit var scope: FineScope
+        val failure = session {
+            scope = a.run { Profiler.fine(request) }
+            worker("w-scope-b").run { scope.close() }
+        }
+        a.run { scope.close() }
+        assertFails(
+            failure,
+            "`ctx:scope-elsewhere` was exited 1 time in a thread or coroutine where it was not open, and is still open in thread `w-scope-a`",
+        )
+    }
+
+    @Test
+    fun `a fine scope puts back what the thread was inside, and a second close does nothing`() {
+        val outer = Profiler.registerFine("ctx:scope-outer")
+        val inner = Profiler.registerFine("ctx:scope-inner")
+        val failure = session {
+            worker("w-scope-back").run {
+                op(outer) {
+                    val scope = Profiler.fine(inner)
+                    assertEquals(inner.id, Profiler.slot().getOpaque())
+                    scope.close()
+                    assertEquals(outer.id, Profiler.slot().getOpaque())
+                    scope.close()
+                    assertEquals(outer.id, Profiler.slot().getOpaque())
+                }
+                assertEquals(NO_OP, Profiler.slot().getOpaque())
+            }
+        }
+        assertNull(failure)
+    }
+
+    @Test
+    fun `a fine scope closed before one opened inside it fails`() {
+        val a = Profiler.registerFine("ctx:scope-crossed-a")
+        val b = Profiler.registerFine("ctx:scope-crossed-b")
+        val failure = session {
+            worker("w-scope-crossed").run {
+                val fa = Profiler.fine(a)
+                val fb = Profiler.fine(b)
+                fa.close()
+                fb.close()
+            }
+        }
+        assertFails(
+            failure,
+            "`ctx:scope-crossed-a` closed while `ctx:scope-crossed-b` was still open",
+            "a scope was closed before one opened inside it; open every scope in a `try`",
+        )
+    }
+
+    @Test
+    fun `a fine scope closed with an exitFine missed inside it fails`() {
+        val a = Profiler.registerFine("ctx:scope-missed-a")
+        val b = Profiler.registerFine("ctx:scope-missed-b")
+        val failure = session {
+            worker("w-scope-missed").run {
+                Profiler.fine(a).use { Profiler.enterFine(b) }
+            }
+        }
+        assertFails(failure, "`ctx:scope-missed-a` closed while `ctx:scope-missed-b` was still open", "an `exitFine(ctx:scope-missed-b)` was missed")
+    }
+
+    @Test
+    fun `an exitFine inside the op block of the op it closes fails`() {
+        val f = Profiler.registerFine("ctx:fine-own-block")
+        val failure = session { worker("w-fine-own").run { op(f) { Profiler.exitFine(f) } } }
+        assertFails(failure, "`exitFine(ctx:fine-own-block)` found `ctx:fine-own-block` opened by an `op` block or a scope")
+    }
+
+    @Test
+    fun `an exitFine inside a fine scope of the same op fails`() {
+        val f = Profiler.registerFine("ctx:fine-in-scope")
+        val failure = session { worker("w-fine-scope").run { Profiler.fine(f).use { Profiler.exitFine(f) } } }
+        assertFails(failure, "`exitFine(ctx:fine-in-scope)` found `ctx:fine-in-scope` opened by an `op` block or a scope")
     }
 
     @Test
@@ -374,7 +455,7 @@ class ContextTest {
         val parse = Profiler.registerFine("ctx:using-fine")
         val failure = session {
             val ctx = strand(null)
-            worker("w-uf").run { ctx.mount { Profiler.enter(parse) } }
+            worker("w-uf").run { ctx.mount { Profiler.enterFine(parse) } }
         }
         assertFails(failure, "`ctx:using-fine` was still open at `unmount()`")
     }
@@ -420,7 +501,7 @@ class ContextTest {
             val ctx = strand(null)
             worker("w-mount-fine").run {
                 val m = ctx.resume()
-                Profiler.enter(parse)
+                Profiler.enterFine(parse)
                 m.close()
                 assertEquals(0, Profiler.depth(), "the fine label left entered")
             }

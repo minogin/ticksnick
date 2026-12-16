@@ -106,22 +106,43 @@ class CoarseEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val
 }
 
 /**
- * An open label, closed by Java's try-with-resources: `try (var s = Profiler.fine(PARSE)) { ... }`.
+ * An open fine op, closed by Java's try-with-resources: `try (var f = Profiler.fine(PARSE)) { ... }`.
  *
  * Java's block form. Java cannot inline Kotlin's `op(PARSE) { }`, so a lambda would be a real call
- * and possibly an allocation on every call. `close()` is the matching exit, so a body that throws
- * cannot leave the label set. A scope holds no state of its own: [Profiler.fine] hands out the same
- * one for an operation every time, on every thread.
- *
- * Two final classes rather than one with a flag, so `close()` is a direct call with no branch on
- * the kind.
+ * and possibly an allocation on every call. `close()` is the matching close, so a body that throws
+ * cannot leave the op set. A scope holds what Kotlin's block keeps in locals - the thread's slot and
+ * what the thread was inside before - so its close needs no stack and no look-up; [Profiler.fine] makes
+ * one for each call, and the JIT removes it where the `try` is compiled.
  */
-class FineScope internal constructor(private val id: Int) : AutoCloseable {
-    /** Leaves the op, as `Profiler.exitFine` does. */
-    override fun close() = Profiler.exit(FineOp(id))
+class FineScope internal constructor(private val slot: OpSlot, private val id: Int, private val prev: Int) : AutoCloseable {
+    private var closed = false
+
+    /**
+     * Leaves the op, putting back what the thread was inside before it. A second call does nothing. On a thread
+     * other than the one that opened the scope it is ignored and counted, as `Profiler.exitFine` there is, and the
+     * scope stays open; with another op open on top, it fails the run and still leaves the op.
+     */
+    override fun close() {
+        val s = slot
+        if (s.threadId != Thread.currentThread().threadId()) {
+            Profiler.stray(Profiler.strayFine, id)
+            return
+        }
+        if (closed) return
+        closed = true
+        val current = s.getOpaque()
+        if (current != id) {
+            Profiler.fineScopeClosedWrong(s, id, current)
+            if (current < 0) return
+        }
+        s.setOpaque(prev)
+    }
 }
 
-/** An open coarse execution, closed by try-with-resources. The coarse twin of [FineScope]. */
+/**
+ * An open coarse execution, closed by try-with-resources: `try (var c = Profiler.coarse(QUERY)) { ... }`. It holds no
+ * state of its own: [Profiler.coarse] hands out the same one for an op every time, on every thread.
+ */
 class CoarseScope internal constructor(private val id: Int) : AutoCloseable {
     /** Closes the execution, as `Profiler.exitCoarse` does. */
     override fun close() = Profiler.exit(CoarseOp(id))

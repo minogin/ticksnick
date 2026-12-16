@@ -247,37 +247,37 @@ internal class OpSlot(
     val batchExcess = LongArray(MAX_OPERATIONS)
 
     /**
-     * The stack of operations this thread has entered without leaving, for the non-lexical form.
+     * The fine ops this thread has entered by `enterFine` and not left, [depth] of them, innermost last.
      *
-     * Only `enter`/`exit` touch it — `op(id) { }` keeps its predecessor in a local and restores it
-     * in a `finally`, which the compiler writes and nothing can leak past. So depth here is exactly
-     * the number of labels placed by hand and not yet closed, which is what makes it a balance
-     * check rather than a general call-depth counter.
+     * Only `enterFine`/`exitFine` touch it: `op(id) { }` and Java's `fine(id)` keep their predecessor in a
+     * local and restore it at the close, which nothing can leak past in a block. So depth here is exactly
+     * the number of fine ops placed by hand and not yet closed, which is what makes it a balance check
+     * rather than a general call-depth counter.
      *
-     * A plain array with a single writer. It grows when full, so a balanced recursion of any depth
+     * One long a level: the op entered in the low half ([enteredAt]), what the thread was inside before it in
+     * the high half ([prevAt]) - under a lexical `op` inside, not the op left open: one array, and one store
+     * a level. A plain array with a single writer. It grows when full, so a balanced recursion of any depth
      * unwinds exactly: the copy is on the 65th level and never again on the common path.
      */
     @JvmField
-    var stack = IntArray(MAX_SPAN_DEPTH)
-
-    /**
-     * Beside [stack], the label each `enter` opened: what a leak is named by. [stack] holds what came
-     * before each one, which under a lexical `op` inside is not the label left open.
-     */
-    @JvmField
-    var entered = IntArray(MAX_SPAN_DEPTH)
+    var fineStack = LongArray(MAX_SPAN_DEPTH)
 
     @JvmField
     var depth: Int = 0
 
-    /** Pushes the label [id] opens by `enter`, with what the thread was inside before it. */
-    fun pushEntered(id: Int) {
-        if (depth == stack.size) {
-            stack = stack.copyOf(depth * 2)
-            entered = entered.copyOf(depth * 2)
-        }
-        stack[depth] = getOpaque()
-        entered[depth++] = id
+    /** The fine op `enterFine` opened at level [i] of [fineStack]. */
+    fun enteredAt(i: Int): Int = fineStack[i].toInt()
+
+    /** What the thread was inside before the `enterFine` at level [i] of [fineStack]. */
+    fun prevAt(i: Int): Int = (fineStack[i] ushr 32).toInt()
+
+    /** Pushes the fine op [id] opened by `enterFine`, with [prev], what the thread was inside before it. */
+    fun pushEntered(id: Int, prev: Int) {
+        val d = depth
+        var st = fineStack
+        if (d == st.size) st = st.copyOf(d * 2).also { fineStack = it }
+        st[d] = (prev.toLong() shl 32) or (id.toLong() and 0xffffffffL)
+        depth = d + 1
     }
 
     /**
@@ -1133,16 +1133,20 @@ object Profiler {
     // functions, the primitives in Primitives.kt and the forms derivable from them in Derivable.kt. Each says
     // which. A default argument is Java's overload.
 
-    /** Primitive, Java's form: the fine `enter(op, times)`, a fine op entered on this thread until its [exit]. */
+    /**
+     * Primitive, Java's form: `enterFine(op, times)`, a fine op entered on this thread until its [exitFine], for a
+     * start and an end in two places of the code, such as a host's callbacks. Not for normal use: where the op
+     * is one block, use `try (var f = Profiler.fine(op))`, which costs less.
+     */
     @JvmStatic
     @JvmName("enterFine")
     @JvmOverloads
-    fun enter(op: FineOp, times: Int = 1) = com.ticksnick.enter(op, times)
+    fun enterFine(op: FineOp, times: Int = 1) = com.ticksnick.enterFine(op, times)
 
-    /** Primitive, Java's form: the fine `exit(op)`, leaving the fine op [op] on this thread. */
+    /** Primitive, Java's form: `exitFine(op)`, leaving the fine op [op] that [enterFine] entered on this thread. */
     @JvmStatic
     @JvmName("exitFine")
-    fun exit(op: FineOp) = com.ticksnick.exit(op)
+    fun exitFine(op: FineOp) = com.ticksnick.exitFine(op)
 
     /** Primitive, Java's form: the coarse `enter(op)`, a coarse op entered until its [exit]. */
     @JvmStatic
@@ -1171,22 +1175,31 @@ object Profiler {
     @JvmOverloads
     fun strand(parent: Execution? = currentExecution()): Strand = com.ticksnick.strand(parent)
 
-    /** One scope per operation, made once, so opening one allocates nothing. */
-    private val fineScopes = Array(MAX_OPERATIONS) { FineScope(it) }
+    /** One coarse scope per operation, made once, so opening one allocates nothing. */
     private val coarseScopes = Array(MAX_COARSE_TYPES) { CoarseScope(it) }
 
     /**
-     * Derivable, Java's form: `try (var s = Profiler.fine(PARSE)) { parse(line); }` is `enterFine(PARSE)`,
-     * then `exitFine(PARSE)` in a `finally`; `Profiler.fine(PARSE, n)` is a block of [times] units of the op.
+     * Derivable, Java's form: `try (var f = Profiler.fine(PARSE)) { parse(line); }` records what `enterFine(PARSE)`,
+     * then `exitFine(PARSE)` in a `finally`, record; `Profiler.fine(PARSE, n)` is a block of [times] units of the op.
      * Kotlin's is `op(PARSE) { }`, `op(PARSE, times = n) { }`.
+     *
+     * Open it in a `try`. Like Kotlin's block, the scope keeps what the thread was inside before, and its `close()`
+     * puts that back: no stack, and no second look-up of the thread. A scope is made for each call, and the JIT
+     * removes it where the `try` is compiled, so a hot block allocates nothing. `close()` checks the op is the one
+     * open and fails the run if not; closed on another thread it is ignored and counted, as `exitFine` there is,
+     * and the run fails at `stop()` if the op is still open then. A scope never closed is not found.
      */
     @JvmStatic
     @JvmName("fine")
     @JvmOverloads
     fun fine(op: FineOp, times: Int = 1): FineScope {
-        val scope = fineScopes[op.id]
-        enter(op, times)
-        return scope
+        val s = slot()
+        val id = op.id
+        val prev = s.getOpaque()
+        s.setOpaque(id)
+        // After the label, as in `op(op) { }`: the increment is billed to the op, not to the caller.
+        if (times == 1) s.count(id) else s.count(id, times)
+        return FineScope(s, id, prev)
     }
 
     /**
@@ -1230,18 +1243,51 @@ object Profiler {
     private fun thisThread(): String = describeThread(Thread.currentThread())
 
     /**
-     * A fine `exit(id)` that found [current] open, not `id`: `id` entered below it and an `exit` of
+     * `exitFine(id)` off its common path: nothing open, which is ignored and counted; [current] not `id`; or
+     * `id` open but not by the last `enterFine` - by an `op` block or Java's scope. The last two fail the run,
+     * and still unwind what the last `enterFine` opened, so one mistake does not cascade.
+     */
+    internal fun fineExitRare(s: OpSlot, id: Int, current: Int) {
+        if (current < 0) {
+            stray(strayFine, id)
+            return
+        }
+        if (current != id) fineClosedWrong(s, id, current)
+        else fail(crossedMessage(nameOf(id), nameOf(id), fine = true))
+        s.setOpaque(if (s.depth > 0) s.prevAt(--s.depth) else NO_OP)
+    }
+
+    /**
+     * A fine scope closed on its own thread with [current] open, not its op [id]: a fine op opened after it still
+     * open, by `enterFine` with its `exitFine` missed, or by another scope or an `op` block closed out of order.
+     * Nothing open is ignored and counted, as by `exitFine`: something closed the op already.
+     */
+    internal fun fineScopeClosedWrong(s: OpSlot, id: Int, current: Int) {
+        if (current < 0) {
+            stray(strayFine, id)
+            return
+        }
+        val closed = nameOf(id)
+        val inner = nameOf(current)
+        fail(
+            if (s.depth > 0 && s.enteredAt(s.depth - 1) == current) missedExitMessage(closed, inner, "exitFine")
+            else scopeCrossedMessage(closed, inner)
+        )
+    }
+
+    /**
+     * A fine `exitFine(id)` that found [current] open, not `id`: `id` entered below it and an `exitFine` of
      * [current] missed, `id` closed inside [current]'s block, or `id` not open on this thread at all.
      */
     internal fun fineClosedWrong(s: OpSlot, id: Int, current: Int) {
         var i = s.depth - 1
-        while (i >= 0 && s.entered[i] != id) i--
+        while (i >= 0 && s.enteredAt(i) != id) i--
         val closed = nameOf(id)
         val inner = nameOf(current)
         fail(
             when {
                 i < 0 -> notOpenMessage(closed, thisThread(), inner)
-                s.entered[s.depth - 1] == current -> missedExitMessage(closed, inner)
+                s.enteredAt(s.depth - 1) == current -> missedExitMessage(closed, inner, "exitFine")
                 else -> crossedMessage(closed, inner)
             }
         )
@@ -1349,7 +1395,7 @@ object Profiler {
     }
 
     /** Fails the run for [label] still open at [place], where its context ended. */
-    internal fun failLeftOpen(label: String, place: String) = fail(leftOpenMessage(label, place))
+    internal fun failLeftOpen(label: String, place: String, exit: String = "exit") = fail(leftOpenMessage(label, place, exit))
 
     /**
      * Fails the run for a fine op left open across a switch of strands on its thread: [label] still open
@@ -1410,9 +1456,10 @@ object Profiler {
             // The coarse half is named first when both leaked, because a coarse execution left open
             // collects a whole request's worth of samples rather than one label's.
             entered != null -> coarseNameOf(entered.type)
-            s.depth > base -> nameOf(s.entered[s.depth - 1])
+            s.depth > base -> nameOf(s.enteredAt(s.depth - 1))
             else -> return true
         }
+        val exit = if (entered != null) "exit" else "exitFine"
         // What `enter` opened on top, down to the first an `op` block opened, which its block closes.
         var e = top
         while (e != null && e !== c.bottom && e.byEnter) {
@@ -1424,13 +1471,13 @@ object Profiler {
             s.setExecutionOpaque(e)
         }
         if (s.depth > base) {
-            s.setOpaque(s.stack[base])
+            s.setOpaque(s.prevAt(base))
             s.depth = base
         }
         // Fatal. Resetting the slot stops the leak spreading, but it cannot give back the samples
         // already billed to the wrong operation - so continuing means reporting a share that was
         // manufactured by a bug.
-        failLeftOpen(leaked, "`expectBalanced()` on ${thisThread()}")
+        failLeftOpen(leaked, "`expectBalanced()` on ${thisThread()}", exit)
         return false
     }
 
@@ -1459,7 +1506,7 @@ object Profiler {
     private fun fineOpenIn(id: Int): String? {
         var found: String? = null
         forEachSlot { s ->
-            if (found == null && (s.getOpaque() == id || (0 until minOf(s.depth, s.entered.size)).any { s.entered[it] == id })) {
+            if (found == null && (s.getOpaque() == id || (0 until minOf(s.depth, s.fineStack.size)).any { s.enteredAt(it) == id })) {
                 found = s.own.describe()
             }
         }
@@ -1536,7 +1583,7 @@ object Profiler {
     /** The labels [openSpans] counts, by name. */
     internal fun openSpanNames(): List<String> {
         val names = java.util.TreeSet<String>()
-        forEachSlot { s -> for (i in 0 until s.depth) names += nameOf(s.entered[i]) }
+        forEachSlot { s -> for (i in 0 until minOf(s.depth, s.fineStack.size)) names += nameOf(s.enteredAt(i)) }
         return names.toList()
     }
 

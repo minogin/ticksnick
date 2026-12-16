@@ -227,11 +227,11 @@ internal fun OpSlot.takeOff(c: Strand, byResume: Boolean, suspending: Boolean = 
     if (f < top) Profiler.failMountLeftOn(c, context)
     if (depth > frame.savedDepth || getOpaque() != frame.savedCurrent) {
         // Closed here, on the thread that opened it; its `exit` elsewhere finds nothing open, and is ignored.
-        val left = Profiler.nameOf(if (depth > frame.savedDepth) entered[depth - 1] else getOpaque())
+        val left = Profiler.nameOf(if (depth > frame.savedDepth) enteredAt(depth - 1) else getOpaque())
         when {
             suspending -> Profiler.failFineSwitch(left, c.describe(), suspended = true)
-            byResume -> Profiler.failLeftOpen(left, "`close()` of `resume()`")
-            else -> Profiler.failLeftOpen(left, "`unmount()`")
+            byResume -> Profiler.failLeftOpen(left, "`close()` of `resume()`", "exitFine")
+            else -> Profiler.failLeftOpen(left, "`unmount()`", "exitFine")
         }
         setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
@@ -293,7 +293,7 @@ private fun OpSlot.fineLeftOnTop(): Int? {
     val f = fs[n - 1] ?: return null
     val shown = getOpaque()
     return when {
-        depth > f.savedDepth -> entered.getOrNull(depth - 1) ?: shown
+        depth > f.savedDepth -> fineStack.let { st -> if (depth - 1 < st.size) st[depth - 1].toInt() else shown }
         shown != f.savedCurrent -> shown
         else -> null
     }

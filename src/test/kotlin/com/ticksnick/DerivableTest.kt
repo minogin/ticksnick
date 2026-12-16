@@ -128,10 +128,10 @@ class DerivableTest {
         {
             op(batch) {
                 repeat(5) {
-                    enter(step)
+                    enterFine(step)
                     try {
                     } finally {
-                        exit(step)
+                        exitFine(step)
                     }
                 }
             }
@@ -143,10 +143,10 @@ class DerivableTest {
         { op(batch) { op(step, times = 7) { } } },
         {
             op(batch) {
-                enter(step, 7)
+                enterFine(step, 7)
                 try {
                 } finally {
-                    exit(step)
+                    exitFine(step)
                 }
             }
         },
@@ -233,10 +233,10 @@ class DerivableTest {
         {
             op(batch) {
                 repeat(4) {
-                    enter(step)
+                    enterFine(step)
                     try {
                     } finally {
-                        exit(step)
+                        exitFine(step)
                     }
                 }
             }

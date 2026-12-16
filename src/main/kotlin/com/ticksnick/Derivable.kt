@@ -43,11 +43,12 @@ inline fun <T> op(op: CoarseOp, key: () -> Any? = { null }, body: () -> T): T {
 /**
  * Defined as:
  * ```
- * enter(op, times)
- * try { body() } finally { exit(op) }
+ * enterFine(op, times)
+ * try { body() } finally { exitFine(op) }
  * ```
- * with the fine primitives `enter` and `exit`. Written shorter here: what the thread was inside is held in
- * a local, not pushed on the thread's stack. Java: `try (var f = Profiler.fine(op))`.
+ * with the fine primitives `enterFine` and `exitFine`. Written shorter here, and cheaper: what the thread was
+ * inside is held in a local, not pushed on the thread's stack. The usual form of a fine op; the pair is for a
+ * start and an end in two places. Java: `try (var f = Profiler.fine(op))`.
  *
  * [times] is how many units of the op the block performs, 1 by default.
  *

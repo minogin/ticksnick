@@ -2,6 +2,19 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
+## Unreleased
+
+- **A fine op's start and end in two places take `enterFine` and `exitFine`**, in Kotlin as in Java: the fine
+  `enter` and `exit` are renamed, and their KDoc says they are not for normal use. They keep a stack per thread
+  and look the thread up twice; a fine op that is one block takes `op { }`, or `try (var f = Profiler.fine(op))`
+  in Java. The stack is one array, a long a level, and `exitFine` checks that the last `enterFine` opened its op:
+  an `exitFine(X)` inside `op(X) { }`, or inside a scope of `X`, fails the run.
+- **Java's `fine(op)` costs what Kotlin's block costs.** It closed through `exitFine`, with its stack and a second
+  look-up of the thread. Now its scope keeps what the thread was inside, as Kotlin's block keeps it in a local,
+  and `close()` puts it back. A scope is made for each call, and the JIT removes it where the `try` is compiled.
+  `close()` fails the run with another op open on top, is ignored and counted on another thread, as `exitFine`
+  there is, and does nothing a second time. A scope never closed is not found.
+
 ## 0.9.0 - 2026-12-16
 
 - **A thread is not a strand.** A thread's work goes to a strand only while the strand is mounted on it, from

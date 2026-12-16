@@ -50,7 +50,7 @@ internal fun codeList(names: List<String>): String = names.joinToString(", ") { 
 internal enum class Kind(val text: (List<String>) -> String) {
     // Numbers missing or false.
     LABELS_LEFT_OPEN({ g ->
-        "${g[0]}: entered and not exited before `stop()`${sym.dash}an exception probably skipped the `exit`, so the time after it went to the open label; put `exit` in a `finally`"
+        "${g[0]}: entered and not exited before `stop()`${sym.dash}an exception probably skipped the `exitFine`, so the time after it went to the open label; put `exitFine` in a `finally`"
     }),
     ALLOCATIONS_UNAVAILABLE({ _ -> "Allocated: not shown${sym.dash}this JVM cannot count allocated bytes per thread; HotSpot can" }),
     ALLOCATIONS_VIRTUAL_THREADS({ _ ->

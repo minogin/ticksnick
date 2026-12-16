@@ -174,17 +174,24 @@ the run fails if one does.
 
 ### A boundary that is not a block
 
+Where an op starts in one place and ends in another - a library's "before" and "after" callbacks, or two
+methods of your own - `enter` and `exit` mark a coarse op, and `enterFine` and `exitFine` a fine one:
+
 ```kotlin
-enter(RULE)
-// ... a callback later ...
-exit(RULE)
+override fun ruleAttempted(event: RuleAttemptedEvent) {
+    if (event.isBefore) enterFine(RULE) else exitFine(RULE)
+}
 
 Profiler.expectBalanced()   // where no label should be open
 ```
 
-`enter` and `exit` have no `finally`, so an exception between them leaves the label set. TickSnick
-finds such a leak when a label around it closes, at an `exit` that names another label, at the end of a
-`unmount()` for a fine label, and at `expectBalanced()`. It stops
+**`enterFine` and `exitFine` are not for normal use.** They keep a stack per thread, look the thread up twice
+and check the close, so they cost about three times `op(RULE) { }`: nothing beside a library's callback, which
+costs more itself, but a fine op that is one block takes `op { }`.
+
+`enter` and `exit` have no `finally`, nor have `enterFine` and `exitFine`, so an exception between them leaves
+the label set. TickSnick finds such a leak when a label around it closes, at an `exit` that names another label,
+at the end of a `unmount()` for a fine label, and at `expectBalanced()`. It stops
 the session there: every sample after it would be charged to the wrong op. An `exit` with nothing open
 is ignored, as a library's "after" callback without its "before" is harmless; but when its label is
 still open in another thread at `stop()`, it was entered in one thread and exited in another, and the run
@@ -240,8 +247,9 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
   kind instead: `fine` and `coarse`, `enterFine`/`exitFine` and `enterCoarse`/`exitCoarse`. Passing
   one kind to the other's call compiles and reports the wrong op, or throws, for a fine handle
   past the coarse ones.
-- A scope is not allocated: each op has one, made at startup. A coarse execution is still an object
-  of its own.
+- A fine scope is made for each call, and the JIT removes it where the `try` is compiled, so a hot block
+  allocates nothing. Open every scope in a `try`: a scope never closed leaves its op set, and TickSnick does not
+  find it. A coarse scope is one per op, made at startup; a coarse execution is an object of its own.
 - Strands: `Strand s = Profiler.strand();` (`com.ticksnick.Strand`), then `s.open(QUERY)` and
   `s.close(QUERY)` from any thread, and `try (var m = s.mount()) { parse(); }` to mount it on a thread:
   closing `m` is `s.unmount()`. `Profiler.currentStrand()` is the strand mounted on this thread, or null,
@@ -251,7 +259,8 @@ System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LA
 - Families: `LEVEL.get(depth)`, and `Profiler.registerCoarse("resolve", Kind.class)` for an enum.
 - Settings by position, from the left: `Profiler.start(1.0, WaitStrategy.PARK)`.
 - Tags with `Profiler.tag("warmups", 2)` after `start`.
-- `enterFine` and `exitFine` around a block need a `finally`, as a lock does.
+- `enterFine` and `exitFine` are for a start and an end in two places, as in Kotlin, and not for normal use;
+  a block takes `fine`.
 
 ## Runs and profiles
 
@@ -308,8 +317,10 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   the work ends runs when it ends, and counts the time it stood for. At the ceiling of 1,024 threads that is about 0.64 ms. Strands waiting off
   thread add to it: 21 million of them (10^6 requests with 20 statements each) took 240-290 us a tick.
   Past the tick the tick slips: the `Sampling` line names the tick achieved, and nothing warns yet.
-- **A fine label:** about 1 ns a call on its own, at most 2.5 ns by design. In real code it depends on
-  the code around it: beside other work it is often hidden altogether, behind a wrapper a few ns. A batch label, `op(X, times = n)`, costs one call for its n.
+- **A fine label:** about 1 ns a call on its own, about 1.5 ns from Java's `try`, at most 2.5 ns by design. In
+  real code it depends on the code around it: beside other work it is often hidden altogether, behind a wrapper a
+  few ns. A batch label, `op(X, times = n)`, costs one call for its n. `enterFine` and `exitFine`, for a start and
+  an end in two places, cost about 3 ns, and are held to no budget.
 - **A coarse label:** about 45-55 ns an execution, at most 100 ns, and 64 bytes for the execution, which
   `Allocated` leaves out. Most of it is two `System.nanoTime()` calls, so it costs more where
   `nanoTime` is slow, as on some VMs.
@@ -390,7 +401,7 @@ argument is a default, never a second function.
 | `s.open(X)`, `s.close(X, key = null)`, `X` coarse | open and close `X` in strand `s` from any thread, putting `s` on none; `key` as in `exit` |
 | `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
 | `exit(X, key = null)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
-| `enter(X, times = 1)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted `times` times |
+| `enterFine(X, times = 1)`, `exitFine(X)` | open and close the fine op `X` on this thread, counted `times` times: for a start and an end in two places, not for normal use |
 
 ### Convenient forms
 
@@ -400,13 +411,13 @@ shorter, for speed:
 | form | defined as |
 |---|---|
 | `op(X, key = { null }) { body }`, `X` coarse | `enter(X); try { body } finally { exit(X, key()) }`; `key` is read only for the slowest |
-| `op(X, times = 1) { body }`, `X` fine | `enter(X, times); try { body } finally { exit(X) }` |
+| `op(X, times = 1) { body }`, `X` fine | `enterFine(X, times); try { body } finally { exitFine(X) }` |
 | `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
 | `s.op(X) { body }` | `s.mount { op(X) { body } }` |
 | `s.opAsync(X) { call }`, `X` coarse | `s.open(X); val reply = try { call } catch (e: Throwable) { s.close(X); throw e }; reply.whenComplete { _, _ -> s.close(X) }` |
 
-A block is stricter than its definition in two cases: an `exit(X)` inside `op(X) { }`, `X` coarse, fails the
-run, where the definition would close `X` early; and a mount that is refused leaves `s.mount { }` with nothing
+A block is stricter than its definition in two cases: an `exit(X)` inside `op(X) { }`, or an `exitFine(X)` for a
+fine `X`, fails the run, where the definition would close `X` early; and a mount that is refused leaves `s.mount { }` with nothing
 to unmount, where the definition would unmount.
 
 Registering ops, `start` and `stop` are in `Profiler`, which also carries the Java form of every top-level call

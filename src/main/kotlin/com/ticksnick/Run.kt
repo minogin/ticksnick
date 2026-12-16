@@ -381,10 +381,18 @@ internal const val SUSPEND_REMEDY = "keep suspend calls out of `op { }` and `mou
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names
 // the label closed and what makes the close wrong.
 
-/** Closed while a label `enter` opened after it was still open: an `exit` of that one was missed. */
-internal fun missedExitMessage(closed: String, inner: String): String =
+/**
+ * Closed while a label `enter` opened after it was still open: an [exit] of that one was missed - `exit`, or
+ * `exitFine` for a fine op.
+ */
+internal fun missedExitMessage(closed: String, inner: String, exit: String = "exit"): String =
     "${code(closed)} closed while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +
-            "an ${code("exit($inner)")} was missed; put `exit` in a `finally`"
+            "an ${code("$exit($inner)")} was missed; put `$exit` in a `finally`"
+
+/** Java's fine scope closed while a fine op opened after it by a scope or an `op` block was still open. */
+internal fun scopeCrossedMessage(closed: String, inner: String): String =
+    "${code(closed)} closed while ${code(inner)} was still open, so time went to the wrong label${sym.dash}" +
+            "a scope was closed before one opened inside it; open every scope in a `try`"
 
 /**
  * An `s.close` on a thread without the strand mounted, while a label `open` opened after it in the strand was still
@@ -411,9 +419,15 @@ internal fun mountLeftMessage(closed: String, opened: String, closedIn: String):
     "${code(closed)} opened in $opened and closed in $closedIn, so time went to the wrong label${sym.dash}" +
             "a `mount()` inside it was not unmounted; use `mount { }`, or try-with-resources in Java"
 
-/** An `exit` that closes past a label an `op` block opened, or closes one an `op` block opened. */
-internal fun crossedMessage(closed: String, inner: String): String =
-    if (closed == inner) {
+/**
+ * An `exit` that closes past a label an `op` block opened, or closes one an `op` block opened. [fine]: an
+ * `exitFine`, whose op may also have been opened by Java's scope.
+ */
+internal fun crossedMessage(closed: String, inner: String, fine: Boolean = false): String =
+    if (fine) {
+        "${code("exitFine($closed)")} found ${code(closed)} opened by an `op` block or a scope, so time went to the wrong label${sym.dash}" +
+                "`exitFine` closes only what `enterFine` opened; close the innermost first"
+    } else if (closed == inner) {
         "${code("exit($closed)")} found ${code(closed)} opened by an `op` block, so time went to the wrong label${sym.dash}" +
                 "`exit` closes only what `enter` opened, or a coroutine suspended in between; close the innermost first"
     } else {
@@ -436,9 +450,9 @@ internal fun borrowedMessage(closed: String, opened: String, closedIn: String): 
  * label at `unmount()`, which it must not cross. Names it, because its share is the one now wrong
  * and the reader has no other way to know which.
  */
-internal fun leftOpenMessage(label: String, place: String): String =
-    "${code(label)} was still open at $place, so the time after its missed `exit` went to ${code(label)}${sym.dash}" +
-            "put `exit` in a `finally`"
+internal fun leftOpenMessage(label: String, place: String, exit: String = "exit"): String =
+    "${code(label)} was still open at $place, so the time after its missed `$exit` went to ${code(label)}${sym.dash}" +
+            "put `$exit` in a `finally`"
 
 /**
  * The failure of a fine op open when its coroutine suspended (`fine-switch`): a fine op stays in one

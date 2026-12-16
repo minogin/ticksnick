@@ -50,6 +50,13 @@ internal val SHARED_HEADING: String get() = "Under multiple parents${sym.dash}ea
 /** The head of a table's name column. */
 internal const val OP_HEAD = "Op"
 
+/**
+ * The tables' names: in the line above each table, and again in its top-left corner, over [OP_HEAD], so a reader looking
+ * at the columns sees which table they are in. A report and a diff alike.
+ */
+internal const val WALL_TITLE = "NESTED WALL TIME"
+internal const val OWN_TITLE = "OWN THREAD-TIME"
+
 /** What the wall table times, right after its title, in a report and in a diff. */
 internal const val WALL_TIMED = "Each execution is timed from its start to its end, with the child ops that ran in it"
 
@@ -686,15 +693,15 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
      * The full view's tables, made for each use and never kept: a column is as wide as its widest cell, and a cell's
      * width depends on the symbols of the render it is in - `+-` is two characters, `±` one.
      */
-    internal val wallText: TableText get() = TableText(wallTable, OP_HEAD, WALL_NAME_WIDTH)
-    internal val ownText: TableText get() = TableText(ownTable, OP_HEAD, OWN_NAME_WIDTH)
+    internal val wallText: TableText get() = TableText(wallTable, WALL_TITLE, OP_HEAD, WALL_NAME_WIDTH)
+    internal val ownText: TableText get() = TableText(ownTable, OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH)
 
     /** The wall table as [view] writes it, with [lenses]. */
     private fun wallTextOf(view: View, lenses: Set<Lens>, f: Filtered<Row>): TableText =
-        TableText(wallTable.with(f), OP_HEAD, WALL_NAME_WIDTH, view, lenses, f.notShown, f.sharedNotShown)
+        TableText(wallTable.with(f), WALL_TITLE, OP_HEAD, WALL_NAME_WIDTH, view, lenses, f.notShown, f.sharedNotShown)
 
     private fun ownTextOf(view: View, lenses: Set<Lens>, f: Filtered<Row>): TableText =
-        TableText(ownTable.with(f), OP_HEAD, OWN_NAME_WIDTH, view, lenses, f.notShown, f.sharedNotShown)
+        TableText(ownTable.with(f), OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, view, lenses, f.notShown, f.sharedNotShown)
 
     /** This table with the rows [f] leaves it. */
     private fun Table.with(f: Filtered<Row>): Table = Table(columns, f.rows, runs, sortedBy, f.shared, splitLeaves, contained, folded)
@@ -725,7 +732,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             // Wall time, so each row says what part of its parent it took: `branch` 88% of the request,
             // and the rest the request's own merge. Summed durations would read 988% of the parent
             // once a fork runs ten at a time. See Run.wallsOf.
-            "NESTED WALL TIME${sym.dash}$WALL_TIMED. An op is placed under its parent op" +
+            "$WALL_TITLE${sym.dash}$WALL_TIMED. An op is placed under its parent op" +
                     (if (paused) ". A pause counts in every op it interrupted" else "") + overRuns
         )
         fewRunsLines(runs.size).forEach { appendLine(it) }
@@ -830,7 +837,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         val fine = ownTable
         // The active time is the header's `Active`, a figure with an interval: written by its rule, as everywhere.
         appendLine(
-            "OWN THREAD-TIME${sym.dash}$OWN_TIMED, out of ${durationWithInterval(over { it.allHits * it.sampleNanos }, view)} of thread-time," +
+            "$OWN_TITLE${sym.dash}$OWN_TIMED, out of ${durationWithInterval(over { it.allHits * it.sampleNanos }, view)} of thread-time," +
                 " summed over all threads in ${durationWithInterval(over { it.activeNanos.toDouble() }, view)} of active time$overRuns"
         )
         if (fine.rows.isNotEmpty()) {

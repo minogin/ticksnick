@@ -42,7 +42,7 @@ The brief view of a report over three runs:
 ```
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op. A pause counts in every op it interrupted. Each figure is the mean of the runs, with its 95% interval
 Lenses not shown: Concurrency, Parallelism, Memory, Latency - open one with --lens; --view full shows every lens and every interval
-                                   |   Time   |     Share     |           Work           |  Cost
+NESTED WALL TIME                   |   Time   |     Share     |           Work           |  Cost
 Op                                 |   Wall v |      % parent |  Executions   Per parent |   Mean
 -----------------------------------+----------+---------------+--------------------------+-------
 runBatch                           |    53.9s |               |           3              |  18.0s
@@ -66,7 +66,9 @@ runBatch                           |    53.9s |               |           3     
   out and what the full view is: `Lenses not shown: ... - open one with --lens; the full view, every lens
   and every interval, is --view full`; with every lens open, `All lenses shown; ...`; in the full view,
   `This is the full view, ...`, with the way back. In both views each group is named over its columns,
-  and the groups come in this order, the basis first.
+  and the groups come in this order, the basis first. The table's own name, `NESTED WALL TIME` or
+  `OWN THREAD-TIME`, stands in the corner over `Op`: the two tables share their groups, and the corner says which
+  one the columns belong to.
 - **A certain figure is written without its interval:** `53.9s`, where the full view writes `53.9s
   +-7.5%`, in the tables and on the header lines alike: `Wall time 77.0s = ...`. It is usable as
   one value. A loose figure keeps its range, as `resolveRoot`'s `- unlabelled`, `13..22ms`, and an unknown one is
@@ -83,7 +85,7 @@ code:
 ```
 OWN THREAD-TIME - Each op's own time, in thread-time. An op is matched between the sides by its name, and the rows are sorted by the change. Each side is the mean of its runs, and each change has its 95% interval
 Lenses not shown: Concurrency, Parallelism, Latency - open one with --lens; --view full shows every lens and every interval
-                           |              Time               |                   Share                    | Work  |         Cost
+OWN THREAD-TIME            |              Time               |                   Share                    | Work  |         Cost
 Op                         |                   Thread-time v |                               Thread-time% | Calls | Thread-time per call
 ---------------------------+---------------------------------+--------------------------------------------+-------+---------------------
 onCentral (3 -> 0 runs)    |    73.5s                        |         28.0%                              |       |
@@ -225,7 +227,7 @@ the runs.
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op. A pause counts in every op it interrupted
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-                                   |  Time  |  Share   |           Work           |  Cost  |                 Concurrency                 |          Parallelism          | Memory |             Latency
+NESTED WALL TIME                   |  Time  |  Share   |           Work           |  Cost  |                 Concurrency                 |          Parallelism          | Memory |             Latency
 Op                                 | Wall v | % parent |  Executions   Per parent |   Mean | Concurrent   Working   Waiting   Sequential | Threads   [Running   Blocked] | Paused |    p50      p90      p99     Max
 -----------------------------------+--------+----------+--------------------------+--------+---------------------------------------------+-------------------------------+--------+---------------------------------
 runBatch                           |  52.0s |          |           3              |  17.3s |        1.0      100%        0%              |     5.0        4.0        1.0 |  6.00s |  17.8s        ?        ?   17.8s
@@ -297,7 +299,7 @@ each statement runs in a strand of its own. Here is its brief view, with the Con
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 Lenses not shown: Memory, Latency - open one with --lens; --view full shows every lens and every interval
-                               |  Time  |  Share   |          Work           |  Cost  |                 Concurrency                 |          Parallelism
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |                 Concurrency                 |          Parallelism
 Op                             | Wall v | % parent | Executions   Per parent |   Mean | Concurrent   Working   Waiting   Sequential | Threads   [Running   Blocked]
 -------------------------------+--------+----------+-------------------------+--------+---------------------------------------------+------------------------------
 batch                          |  1.24s |          |         20              | 62.2ms |        1.0       59%       41%          15% |     2.1        1.1        1.0
@@ -346,7 +348,7 @@ blocked.
 where they read best:
 
 ```
-                               |  Time  |  Share   |          Work           |  Cost
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost
 Op                             | Wall v | % parent | Executions   Per parent |   Mean
 -------------------------------+--------+----------+-------------------------+-------
 batch                          |  1.14s |          |          1              |  1.14s
@@ -426,7 +428,7 @@ longest executions at that place, with their keys.
 OWN THREAD-TIME - Each op's own time, in thread-time, out of 254s of thread-time, summed over all threads in 62.5s of active time
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-                           |     Time      |    Share     |    Work     |         Cost         | Concurrency |                           Parallelism                           |             Latency
+OWN THREAD-TIME            |     Time      |    Share     |    Work     |         Cost         | Concurrency |                           Parallelism                           |             Latency
 Op                         | Thread-time v | Thread-time% |       Calls | Thread-time per call |  Off thread | Wall-time   Threads   [Running   Blocked]   Peak threads   Pool | Long calls   Long time   Longest
 ---------------------------+---------------+--------------+-------------+----------------------+-------------+-----------------------------------------------------------------+---------------------------------
 onCentral                  |         69.2s |        27.3% | 569,400,873 |                121ns |             |     39.5s      1.75       1.75       0.00              4     12 |          ?           ?         ?
@@ -517,7 +519,7 @@ Cores         Of 6 processors, on average 2.71 ran the profiled threads and 2.28
 
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op. A pause counts in every op it interrupted. Each figure is the mean of the runs, with its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-                                   |     Time     |     Share     |           Work            |     Cost      |                 Concurrency                  |              Parallelism               |    Memory    |                           Latency
+NESTED WALL TIME                   |     Time     |     Share     |           Work            |     Cost      |                 Concurrency                  |              Parallelism               |    Memory    |                           Latency
 Op                                 |       Wall v |      % parent |  Executions    Per parent |          Mean |  Concurrent   Working   Waiting   Sequential |     Threads      [Running     Blocked] |       Paused |           p50             p90            p99            Max
 -----------------------------------+--------------+---------------+---------------------------+---------------+----------------------------------------------+----------------------------------------+--------------+------------------------------------------------------------
 runBatch                           | 53.9s +-7.5% |               |           3               |  18.0s +-7.5% |         1.0      100%        0%              | 5.0 +-<0.1%   4.0 +-<0.1%   1.0 +-0.1% |    2.6..7.2s |  17.9s +-3.6%               ?              ?   18.6s +-9.1%
@@ -584,7 +586,7 @@ Wall time     77.0s +-6.8% -> 62.1s +-6.5%  -10..-20s              -13..-26%
 
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is matched between the sides by its place in the tree: its parent op, that op's parent op, up to the root op. Each side is the mean of its runs, and each change has its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-                                             |     Time     |     Share     |           Work            |     Cost      |                     Concurrency                     |               Parallelism                |    Memory    |                           Latency
+NESTED WALL TIME                             |     Time     |     Share     |           Work            |     Cost      |                     Concurrency                     |               Parallelism                |    Memory    |                           Latency
 Op                                           |       Wall v |      % parent |  Executions    Per parent |          Mean |   Concurrent         Working   Waiting   Sequential |      Threads       [Running     Blocked] |       Paused |           p50             p90             p99            Max
 ---------------------------------------------+--------------+---------------+---------------------------+---------------+-----------------------------------------------------+------------------------------------------+--------------+-------------------------------------------------------------
       select                                 | 28.5s +-7.1% |   53% +-0.4pp |     278,379             1 |  408us +-7.1% |          1.0            100%        0%              |          1.0            1.0          0.0 | 4.10s +-6.5% | 39.5us +-4.9%     818us +-10%    7.29ms +-11%   330ms +-6.4%
@@ -593,7 +595,7 @@ Op                                           |       Wall v |      % parent |  E
 
 OWN THREAD-TIME - Each op's own time, in thread-time. An op is matched between the sides by its name, and the rows are sorted by the change. Each side is the mean of its runs, and each change has its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-                           |     Time      |      Share      |    Work     |         Cost         | Concurrency |                                  Parallelism                                   |                 Latency
+OWN THREAD-TIME            |     Time      |      Share      |    Work     |         Cost         | Concurrency |                                  Parallelism                                   |                 Latency
 Op                         | Thread-time v |    Thread-time% |       Calls | Thread-time per call |  Off thread |    Wall-time        Threads       [Running      Blocked]   Peak threads   Pool | Long calls   Long time          Longest
 ---------------------------+---------------+-----------------+-------------+----------------------+-------------+--------------------------------------------------------------------------------+----------------------------------------
 onCentral (3 -> 0 runs)    |   73.5s +-13% |   28.0% +-1.6pp | 569,400,873 |          129ns +-13% |             |  41.5s +-11%    1.77 +-2.8%    1.77 +-2.8%          0.00              4     12 |          ?           ?   5.00ms +-<0.1%

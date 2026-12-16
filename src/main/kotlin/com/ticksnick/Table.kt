@@ -394,14 +394,14 @@ private fun cellText(c: Column, r: Row?): String = figureText(c, r?.figures?.get
  * column whose figures have no interval takes no room for one.
  */
 private class Layout(
-    private val columns: List<Column>, private val heading: String, minName: Int, names: List<String>,
+    private val columns: List<Column>, private val title: String, private val heading: String, minName: Int, names: List<String>,
     private val sortedBy: Column?, fit: Map<Column, Int> = emptyMap(),
 ) {
     /**
      * The name column, then each column as wide as its widest cell or heading. A group narrower than its name in the band
      * widens its first column to fit it: `Memory` over the one `Paused`.
      */
-    private val widths: IntArray = (intArrayOf(maxOf(heading.length, minName, names.maxOfOrNull { it.length } ?: 0)) +
+    private val widths: IntArray = (intArrayOf(maxOf(title.length, heading.length, minName, names.maxOfOrNull { it.length } ?: 0)) +
             columns.map { fit[it] ?: it.head.length }.toIntArray()).also { w ->
         for (at in groups().values) {
             val span = at.sumOf { w[it + 1] } + (at.size - 1) * GAP.length
@@ -464,9 +464,12 @@ private class Layout(
     /**
      * The band of group names over a table's column heads, centred and unruled because the bars below
      * them already say where each group starts and stops: the measure groups, Time to Latency, the reading order.
+     * The table's [title] in the corner over the name column: the two tables share their groups, and a reader looking at
+     * the columns sees which table they are in.
      */
     private fun band(): String {
         val out = CharArray(width) { ' ' }
+        for (i in title.indices) out[i] = title[i]
         for ((group, at) in groups()) {
             val title = group.title
             val from = starts[at.first() + 1]
@@ -498,12 +501,13 @@ private class Layout(
 /**
  * **A table as text**, for a report.
  *
+ * @param title the table's name, in the corner over the name column's [heading].
  * @param minName the name column's narrowest width.
  * @param view the full view, every column with every interval; or the brief one, the basis columns and the [lenses]
  * opened, a certain figure without its interval, and the `slowest:` list only with Latency open.
  */
 internal class TableText(
-    private val table: Table, heading: String, minName: Int, private val view: View = View.FULL, private val lenses: Set<Lens> = emptySet(),
+    private val table: Table, title: String, heading: String, minName: Int, private val view: View = View.FULL, private val lenses: Set<Lens> = emptySet(),
     private val notShown: List<String> = emptyList(), private val sharedNotShown: List<String> = emptyList(),
 ) {
     private val brief = view == View.BRIEF
@@ -554,7 +558,7 @@ internal class TableText(
         }
     }
 
-    private val layout = Layout(columns, heading, minName, names, table.sortedBy, fit)
+    private val layout = Layout(columns, title, heading, minName, names, table.sortedBy, fit)
 
     /** The full width of the table. */
     val width: Int get() = layout.width
@@ -623,7 +627,7 @@ internal fun paired(before: List<Row>, after: List<Row>): List<DiffRow> {
  */
 internal class DiffText(
     private val before: Table, private val after: Table, private val rows: List<DiffRow>, private val shared: List<DiffRow>,
-    heading: String, minName: Int, private val sortedBy: Column?, private val view: View = View.FULL,
+    title: String, heading: String, minName: Int, private val sortedBy: Column?, private val view: View = View.FULL,
     private val lenses: Set<Lens> = emptySet(),
     private val notShown: List<String> = emptyList(), private val sharedNotShown: List<String> = emptyList(),
 ) {
@@ -699,7 +703,7 @@ internal class DiffText(
     }
 
     private val layout = Layout(
-        columns, heading, minName,
+        columns, title, heading, minName,
         buildList {
             fun walk(r: DiffRow, depth: Int) {
                 add(nameOf(r, depth))

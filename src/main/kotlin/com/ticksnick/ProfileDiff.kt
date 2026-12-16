@@ -79,11 +79,11 @@ internal class ProfileDiff(
     )
 
     private val wallText = DiffText(
-        before.wallTable, after.wallTable, wallFiltered.rows, wallFiltered.shared, OP_HEAD, WALL_NAME_WIDTH, WALL, view, lenses,
+        before.wallTable, after.wallTable, wallFiltered.rows, wallFiltered.shared, WALL_TITLE, OP_HEAD, WALL_NAME_WIDTH, WALL, view, lenses,
         wallFiltered.notShown, wallFiltered.sharedNotShown,
     )
     private val ownText = DiffText(
-        before.ownTable, after.ownTable, ownFiltered.rows, emptyList(), OP_HEAD, OWN_NAME_WIDTH, THREAD_TIME, view, lenses, ownFiltered.notShown,
+        before.ownTable, after.ownTable, ownFiltered.rows, emptyList(), OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, THREAD_TIME, view, lenses, ownFiltered.notShown,
     )
     private val width = maxOf(wallText.width, ownText.width)
 
@@ -166,7 +166,7 @@ internal class ProfileDiff(
         if (before.runs.any { it.coarseTree.isNotEmpty() } || after.runs.any { it.coarseTree.isNotEmpty() }) {
             appendLine()
             appendLine(
-                "NESTED WALL TIME${sym.dash}$WALL_TIMED. An op is matched between the sides by its place in the tree: its parent op," +
+                "$WALL_TITLE${sym.dash}$WALL_TIMED. An op is matched between the sides by its place in the tree: its parent op," +
                         " that op's parent op, up to the root op$overRuns"
             )
             fewRuns.forEach { appendLine(it) }
@@ -182,7 +182,7 @@ internal class ProfileDiff(
             perSide(before.coarseKeys(view, lenses), after.coarseKeys(view, lenses))
         }
         appendLine()
-        appendLine("OWN THREAD-TIME${sym.dash}$OWN_TIMED. An op is matched between the sides by its name, and the rows are sorted by the change$overRuns")
+        appendLine("$OWN_TITLE${sym.dash}$OWN_TIMED. An op is matched between the sides by its name, and the rows are sorted by the change$overRuns")
         fewRuns.forEach { appendLine(it) }
         appendLine(lensesLine(view, ownText.allColumns, lenses))
         filterLine(ownFiltered, diff = true)?.let { appendLine(it) }

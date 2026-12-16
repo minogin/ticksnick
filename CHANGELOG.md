@@ -14,6 +14,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   and `close()` puts it back. A scope is made for each call, and the JIT removes it where the `try` is compiled.
   `close()` fails the run with another op open on top, is ignored and counted on another thread, as `exitFine`
   there is, and does nothing a second time. A scope never closed is not found.
+- **Each table's name stands in its top-left corner**, over `Op`: `NESTED WALL TIME` or `OWN THREAD-TIME`, in a
+  report and in a diff. The two tables share their groups of columns, and the name only stood in the line above.
 
 ## 0.9.0 - 2026-12-16
 

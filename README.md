@@ -119,14 +119,15 @@ op(BATCH) {
 }
 ```
 
-A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. A thread that
-mounts a strand another thread has takes it over: a reply's callback may run before the block that sent the
-request has ended. The thread it left goes on in its own work, and an op it opens in the strand while the other
-thread has it fails the run. The op
-waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
+The op waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
 made under: it runs beside that op, not in it, so the report shows it under that op, marked `>`, with no
 share of its time. A strand that opens no coarse op of its own has no row there: its fine ops are in the
 own table only.
+
+A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. A thread that
+mounts a strand made by `strand()` that another thread has takes it over: a reply's callback may run before the
+block that sent the request has ended. The thread it left goes on in what it ran below the strand, and an op it
+opens or closes in the strand while the other thread has it fails the run.
 
 A request that waits for its reply marks its ops from any thread:
 
@@ -168,7 +169,7 @@ s.mount { parse(page) }                  // no suspend call inside
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
-A fine op stays on one thread: no other strand may come onto its thread while it is open, by `mount`, and
+A fine op stays in one strand: no other strand may come onto its thread while it is open, by `mount`, and
 the run fails if one does.
 
 ### A boundary that is not a block
@@ -389,7 +390,7 @@ argument is a default, never a second function.
 | `s.open(X)`, `s.close(X, key = null)`, `X` coarse | open and close `X` in strand `s` from any thread, putting `s` on none; `key` as in `exit` |
 | `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
 | `exit(X, key = null)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
-| `enter(X, n = 1)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted `n` times |
+| `enter(X, times = 1)`, `exit(X)`, `X` fine | open and close the fine op `X` on this thread, counted `times` times |
 
 ### Convenient forms
 
@@ -404,10 +405,12 @@ shorter, for speed:
 | `s.op(X) { body }` | `s.mount { op(X) { body } }` |
 | `s.opAsync(X) { call }`, `X` coarse | `s.open(X); val reply = try { call } catch (e: Throwable) { s.close(X); throw e }; reply.whenComplete { _, _ -> s.close(X) }` |
 
-A block is stricter than its definition in one case: an `exit(X)` inside `op(X) { }` fails the run, where
-the definition would close `X` early.
+A block is stricter than its definition in two cases: an `exit(X)` inside `op(X) { }`, `X` coarse, fails the
+run, where the definition would close `X` early; and a mount that is refused leaves `s.mount { }` with nothing
+to unmount, where the definition would unmount.
 
-Registering ops, `start` and `stop` are in `Profiler`, which also carries the Java form of everything above.
+Registering ops, `start` and `stop` are in `Profiler`, which also carries the Java form of every top-level call
+above; a strand's own calls are members of `Strand`.
 
 ## Words
 
@@ -430,7 +433,7 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **call** - one time a fine op runs. It is counted and has no time of its own.
 - **parent op** - of an op, the op it ran in directly.
 - **child op** - of an op, an op that ran in it directly.
-- **root op** - an op with no parent op.
+- **root op** - an op with no parent op and no origin.
 - **fork** - the first op of a strand made under another op: it runs beside that op, its **origin**, not
   in it. The wall table shows it under its origin, marked `>`, with no
   `% parent`.

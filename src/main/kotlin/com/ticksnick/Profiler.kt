@@ -660,8 +660,8 @@ internal fun OpSlot.changesOpaque(): Int = OpSlot.CHANGES.getOpaque(this) as Int
 
 /**
  * TickSnick's session, and Java's single entry: registering ops ([registerFine], [registerCoarse]), [start],
- * [tag], [stop], [expectBalanced], [release], and Java's form of every op call, each marked as a primitive or
- * derivable. In Kotlin they are top-level functions: the primitives in Primitives.kt, the derivable forms in
+ * [tag], [stop], [expectBalanced], [release], and Java's form of every top-level op call, each marked as a
+ * primitive or derivable; a strand's own calls are members of [Strand]. In Kotlin they are top-level functions: the primitives in Primitives.kt, the derivable forms in
  * Derivable.kt.
  */
 object Profiler {
@@ -916,7 +916,7 @@ object Profiler {
      * after. Up to 64 coarse ops, families' members included; past that it throws [IllegalStateException].
      *
      * Separate from [registerFine] rather than sharing one space, because the same name can legitimately
-     * carry both labels: the fine one measures the operation's *self* time, the coarse one its
+     * carry both labels: the fine one measures the operation's own time, the coarse one its
      * duration and everything nested under it, and comparing the two is a cross-check worth having.
      */
     @JvmStatic
@@ -1393,7 +1393,8 @@ object Profiler {
      * Call it wherever the thread should be quiescent - between requests, between iterations, at the end of
      * a task - and a leak surfaces there instead of quietly contaminating everything that follows. A leak
      * fails the run, and is never thrown; it is closed here, so one leak is one failure rather than every
-     * later check failing too. With no session running it only returns false.
+     * later check failing too. With no session running a leak fails no run; it is still closed, and the call
+     * returns false.
      */
     @JvmStatic
     fun expectBalanced(): Boolean {

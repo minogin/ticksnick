@@ -27,7 +27,8 @@ import java.util.function.Supplier
  * `s.op(op) { }`; and here, [opAsync], an async call timed in the strand.
  *
  * **A strand is on one thread at a time**: work in parallel needs a strand for each part. A thread that mounts a
- * strand another thread has takes it over, and the thread it left goes on in what it ran below it. **An op
+ * strand made by `strand()` that another thread has takes it over, and the thread it left goes on in what it ran
+ * below it. **An op
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
  * went to the wrong op. An op left open at `stop()` is named there.
  *
@@ -91,7 +92,8 @@ class Strand @PublishedApi internal constructor(
      * `s.mount { }`. The scope it returns is for Java's try-with-resources, `try (var m = s.mount()) { }`: its
      * `close()` is [unmount]; Kotlin ignores it.
      *
-     * A strand on another thread now is taken over: a reply's callback may mount it before the block that sent
+     * A strand made by `strand()` that is on another thread now is taken over: a reply's callback may mount it
+     * before the block that sent
      * the request has ended. That thread goes on in what it ran below the strand, and takes the strand back at its
      * next op in it if the strand is free by then; an op it opens or closes in the strand while this thread has it
      * fails the run, since the strand would run on two threads at once. A strand on this thread already, under
@@ -139,8 +141,8 @@ class Strand @PublishedApi internal constructor(
      * `exit(op, key)`.
      *
      * Checked against [op], as `exit` is: with nothing open in the strand it is ignored and counted, and the
-     * run fails at `stop()` if [op] is still open somewhere then; any other mismatch fails the run at once. A
-     * failure is never thrown.
+     * run fails at `stop()` if [op] is still open somewhere then - except the op the strand was made under,
+     * which fails the run at once; any other mismatch fails the run at once. A failure is never thrown.
      */
     @JvmName("close")
     @JvmOverloads
@@ -164,6 +166,7 @@ class Strand @PublishedApi internal constructor(
      * callback mounts the strand, `s.mount { }`. A throw from [async] is thrown on after the close, and a failed
      * reply fails the future returned, as without the op. A member, so Java finds it.
      */
+    @JvmName("opAsync")
     fun <T> opAsync(op: CoarseOp, async: Supplier<CompletableFuture<T>>): CompletableFuture<T> {
         open(op)
         val reply = try {

@@ -75,8 +75,8 @@ public final class JavaCaller {
     }
 
     /**
-     * Work handed to other threads by hand: a strand made under the plan for a task on a pool, and one
-     * for a label entered on one thread and exited on another.
+     * Work handed to other threads by hand: a strand made under the plan for a task on a pool, one for a
+     * label entered on one thread and exited on another, and one for an async call timed by {@code opAsync}.
      */
     static Run handOff() throws Exception {
         Profiler.start(1.0, WaitStrategy.PARK);
@@ -95,6 +95,8 @@ public final class JavaCaller {
                 try (var p = request.mount()) {
                     sink++;
                 }
+                Strand call = Profiler.strand(Profiler.currentExecution());
+                call.opAsync(PHASE.get(Kind.CHECK), () -> java.util.concurrent.CompletableFuture.supplyAsync(() -> 1, pool)).join();
             }
         } finally {
             pool.shutdown();

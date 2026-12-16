@@ -55,6 +55,7 @@ class JavaCallerTest {
         val level = profile.coarseTree.single { it.name == "java:plan" }.children.single { it.name == "java:level[0]" }
         assertEquals(1, level.count, "the task's op was not placed under the plan")
         assertEquals(1, profile.coarse.single { it.name == "java:phase[PARSE]" }.count, "the request entered and exited across threads was not recorded")
+        assertEquals(1, profile.coarse.single { it.name == "java:phase[CHECK]" }.count, "the call timed by opAsync was not recorded")
     }
 
     @Test

@@ -19,7 +19,7 @@ package com.ticksnick
 
 /**
  * A strand made under [parent], for work that runs apart from the thread making it: the first op it opens
- * is a fork of [parent]. A null [parent] places it under nothing: the first op it opens is a top row.
+ * is a fork of [parent]. A null [parent] places it under nothing: the first op it opens is a root op.
  *
  * [parent] defaults to `currentExecution()`, the execution this thread is inside now: `op(BATCH) { val request =
  * strand() }` puts the request under `BATCH`. Call it so on the thread that is inside the parent; called
@@ -70,8 +70,9 @@ fun enter(op: CoarseOp) {
  * Closes the innermost execution of what this thread runs now - the strand mounted on it, or its own work -
  * the one [enter] opened, and records its time; keeps [key] when it is not null and the execution is among
  * the 5 slowest on its row so far. [key] defaults to null, which keeps none. Checked against [op]: with
- * nothing open it is ignored and counted, and the run fails at `stop()` if [op] is still open somewhere then;
- * any other mismatch fails the run at once. A failure is never thrown. Java: `Profiler.exitCoarse(op)`,
+ * nothing open it is ignored and counted, and the run fails at `stop()` if [op] is still open somewhere then -
+ * except, in a strand, the op the strand was made under, which fails the run at once; any other mismatch fails
+ * the run at once. A failure is never thrown. Java: `Profiler.exitCoarse(op)`,
  * `Profiler.exitCoarse(op, key)`.
  */
 fun exit(op: CoarseOp, key: Any? = null) {

@@ -785,11 +785,21 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             "  Rows marked $SPLIT_MARK split their parent op's time by the innermost fine op. Each sample counts once, so they add up" +
                     " to 100%. A fine op with child ops shows only its own time"
         )
-        if (!wallTable.splitLeaves && anyOwn) add(
-            "  A row marked $SPLIT_MARK shows a fine op in its parent op's own time, outside the parent op's coarse child ops. " +
-                    (if (parallelism) "Its Threads counts the threads that ran it at once in one execution of the parent op. " else "") +
-                    "A fine op with child ops shows only its own time"
-        )
+        if (!wallTable.splitLeaves && anyOwn) {
+            // Each kind of - row this table has, and only those: a run with no fine op is told of none.
+            val fine = all.any { it.own && it.name != UNLABELLED_ROW && it.name != OFF_THREAD_ROW }
+            val kinds = listOfNotNull(
+                "a fine op".takeIf { fine },
+                "$SPLIT_MARK $UNLABELLED_ROW (on a thread, in no fine op)".takeIf { all.any { it.own && it.name == UNLABELLED_ROW } },
+                "$SPLIT_MARK $OFF_THREAD_ROW (on no thread)".takeIf { all.any { it.own && it.name == OFF_THREAD_ROW } },
+            )
+            add(
+                "  A row marked $SPLIT_MARK is part of its parent op's own time, outside the parent op's coarse child ops: " +
+                        (if (kinds.size == 1) kinds[0] else kinds.dropLast(1).joinToString() + " or " + kinds.last()) +
+                        (if (parallelism) ". Its Threads counts the threads that ran it at once in one execution of the parent op" else "") +
+                        (if (fine) ". A fine op with child ops shows only its own time" else "")
+            )
+        }
         if (all.any { it.forked }) add(
             "  A row marked $FORK_MARK is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first" +
                     " op of a strand made under the origin. No part of its time is the origin's, so it has no ${PARENT_SHARE.name}"

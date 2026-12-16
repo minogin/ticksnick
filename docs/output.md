@@ -315,7 +315,7 @@ batch                          |  1.24s |          |         20              | 6
 -------------------------------+--------+----------+-------------------------+--------+---------------------------------------------+------------------------------
   Working is the share of an op's time when something under it ran on a thread; Waiting is the rest, when nothing did. Sequential is how much shorter its forks' waiting on no thread could be, at most, had they all waited together
   Concurrent, Executions and Per parent count the row's own executions; every other column includes its child ops and forks, and the rows marked - under it show its own part
-  A row marked - shows a fine op in its parent op's own time, outside the parent op's coarse child ops. Its Threads counts the threads that ran it at once in one execution of the parent op. A fine op with child ops shows only its own time
+  A row marked - is part of its parent op's own time, outside the parent op's coarse child ops: - unlabelled (on a thread, in no fine op) or - off thread (on no thread). Its Threads counts the threads that ran it at once in one execution of the parent op
   A row marked > is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first op of a strand made under the origin. No part of its time is the origin's, so it has no % parent
   - off thread is the parent op's own time on no thread: an execution waiting for a reply or for a free thread. Its forks do not change it, since they run beside it
 ```
@@ -691,7 +691,7 @@ Every report ends with a short legend:
 HOW TO READ THIS
   thread-time is sampled and summed over all threads, in ACTIVE time; it is NOT CPU time
   concurrent counts executions, NOT threads: an execution waiting off thread holds none
-  threads counts the threads INSIDE an op at once, running or blocked; it is NOT a speedup
+  threads counts the threads INSIDE an op at once, its forks' too in the wall table, running or blocked; it is NOT a speedup
   a share is where time went, NOT what removing the op would save
   every column explained: docs/output.md
 ```

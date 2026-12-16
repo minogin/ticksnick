@@ -19,6 +19,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **The line under the wall table says where an op's own part is**: every column but `Concurrent`, `Executions`
   and `Per parent` includes its child ops and forks, and the rows marked `-` under it show its own part. A parent that
   waited on no thread for its forks reads their threads and their working; its own wait is its `- off thread` row.
+- **The line on rows marked `-` names the kinds the table has**: a fine op, `- unlabelled` (on a thread, in no fine
+  op) or `- off thread` (on no thread). It spoke of a fine op only, in a table that might have none. HOW TO READ
+  THIS says a thread count in the wall table includes the forks' threads.
 
 ## 0.9.0 - 2026-12-16
 

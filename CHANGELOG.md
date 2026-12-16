@@ -2,7 +2,7 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
-## Unreleased
+## 0.9.0 - 2026-12-16
 
 - **A thread is not a strand.** A thread's work goes to a strand only while the strand is mounted on it, from
   `s.mount()` to `s.unmount()`; outside any strand the work is the thread's own, and no other thread can mount

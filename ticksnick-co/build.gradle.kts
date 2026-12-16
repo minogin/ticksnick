@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 plugins {
     kotlin("jvm")
 }
@@ -23,4 +25,10 @@ kotlin {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// The tests read what core recorded, its internals, as core's own tests do; the main code keeps to the public API.
+val core: File = rootProject.layout.buildDirectory.get().asFile
+tasks.named<KotlinCompile>("compileTestKotlin") {
+    friendPaths.from(libraries.filter { it.toPath().startsWith(core.toPath()) })
 }

@@ -150,8 +150,9 @@ is not in the op, so a callback mounts the strand for it.
 from `currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
 
 A bare `op`, `enter` or `exit` acts on the line of work on the thread now: the strand mounted there, or the
-thread's own work. `currentStrand()` is the strand mounted, or null; `currentStrand() ?: strand()` gives a
-helper the caller's strand, or a new one. Every op follows one rule: **an op closes as the last one open in
+thread's own work. `currentStrand()` is the strand mounted, or null. It reads this thread only, so it does not
+follow a strand to another thread: code that hands work over reads it before the hand-over and carries the strand
+into the callback. Every op follows one rule: **an op closes as the last one open in
 its own line of work**. An op closed anywhere else fails the run, and one left open at `stop()` is named there.
 
 **Coroutines:** `op { }` and `mount { }` run on one thread, so keep suspend calls out of them. Put

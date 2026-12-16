@@ -30,8 +30,10 @@ fun strand(parent: Execution? = currentExecution()): Strand = Strand(MADE, paren
 
 /**
  * The strand mounted on this thread now, or null when none is: then the thread runs its own work, which is
- * not a strand. Code that hands work over reads it to carry the line of work it is in into a callback;
- * `currentStrand() ?: strand()` carries it, or starts a new one. Java: `Profiler.currentStrand()`.
+ * not a strand. It reads this thread only, so it does not follow a strand to another thread: a callback or a
+ * pool task starts on a thread with none mounted. It is for code that hands work over: read it there, before
+ * the hand-over, carry the strand into the callback, and mount it where the work runs, `s.mount { }`. Java:
+ * `Profiler.currentStrand()`.
  */
 fun currentStrand(): Strand? {
     val slot = Profiler.slot()

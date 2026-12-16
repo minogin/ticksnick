@@ -16,9 +16,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   there is, and does nothing a second time. A scope never closed is not found.
 - **Each table's name stands in its top-left corner**, over `Op`: `NESTED WALL TIME` or `OWN THREAD-TIME`, in a
   report and in a diff. The two tables share their groups of columns, and the name only stood in the line above.
-- **The wall table's Parallelism is `Parallelism, with forks`** over its columns: Threads, Running and Blocked count
-  a fork's threads in the op that made it. A parent that waited on no thread for its forks reads their threads, and
-  the own table's Parallelism, which is the op's own, keeps its name. The lens is still `--lens parallelism`.
+- **The line under the wall table says where an op's own part is**: every column but `Concurrent`, `Executions`
+  and `Per parent` includes its child ops and forks, and the rows marked `-` under it show its own part. A parent that
+  waited on no thread for its forks reads their threads and their working; its own wait is its `- off thread` row.
 
 ## 0.9.0 - 2026-12-16
 

@@ -227,7 +227,7 @@ the runs.
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op. A pause counts in every op it interrupted
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-NESTED WALL TIME                   |  Time  |  Share   |           Work           |  Cost  |                 Concurrency                 |    Parallelism, with forks    | Memory |             Latency
+NESTED WALL TIME                   |  Time  |  Share   |           Work           |  Cost  |                 Concurrency                 |          Parallelism          | Memory |             Latency
 Op                                 | Wall v | % parent |  Executions   Per parent |   Mean | Concurrent   Working   Waiting   Sequential | Threads   [Running   Blocked] | Paused |    p50      p90      p99     Max
 -----------------------------------+--------+----------+--------------------------+--------+---------------------------------------------+-------------------------------+--------+---------------------------------
 runBatch                           |  52.0s |          |           3              |  17.3s |        1.0      100%        0%              |     5.0        4.0        1.0 |  6.00s |  17.8s        ?        ?   17.8s
@@ -279,9 +279,7 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   cannot. A hint, then: the fork rows give the time it is a share of. Blank on a row with no fork waiting.
 - **Threads** (Parallelism) - how many threads were inside its executions at once, its child ops' and forks'
   threads included, and a caller waiting on them, which holds its own thread. `runBatch` reads 5.0: four workers, and the main thread
-  waiting for them. The band says so, `Parallelism, with forks`: a parent that waited on no thread for its forks
-  reads their threads, so its own are in its `- unlabelled` row, and a parent that started work and went on
-  reads the threads of all it started, which is what that work cost.
+  waiting for them.
 - **Running** and **Blocked**, in brackets after Threads - Threads split by the thread's state: runnable, or
   parked, blocked or waiting. The two add up to Threads. `runBatch`'s 1.0 blocked is its main thread. A
   runnable thread may still wait for a core, or inside a native call, so Running is an upper bound on work.
@@ -292,7 +290,9 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
   once included, it shows `?`.
 
 **`Concurrent` counts the op's own executions; every other column includes its child ops and forks**, as `Wall`
-does, so a parent op shows its child ops' threads without going deeper, and a line under the table says so. A
+does, so a parent op shows its child ops' threads without going deeper, and a line under the table says so. What
+the op did itself is in its rows marked `-`: a parent that waited on no thread while its forks worked reads their
+threads and their working, and its own wait is its `- off thread` row. A
 non-blocking program shows the difference. A `batch` starts ten `request`s on an event loop of two threads and waits
 for them, blocked. Each request sends three `statement`s and waits for their replies on no thread. Each request and
 each statement runs in a strand of its own. Here is its brief view, with the Concurrency and Parallelism lenses open:
@@ -301,7 +301,7 @@ each statement runs in a strand of its own. Here is its brief view, with the Con
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 Lenses not shown: Memory, Latency - open one with --lens; --view full shows every lens and every interval
-NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |                 Concurrency                 |    Parallelism, with forks
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |                 Concurrency                 |          Parallelism
 Op                             | Wall v | % parent | Executions   Per parent |   Mean | Concurrent   Working   Waiting   Sequential | Threads   [Running   Blocked]
 -------------------------------+--------+----------+-------------------------+--------+---------------------------------------------+------------------------------
 batch                          |  1.24s |          |         20              | 62.2ms |        1.0       59%       41%          15% |     2.1        1.1        1.0
@@ -314,7 +314,7 @@ batch                          |  1.24s |          |         20              | 6
     - unlabelled               |  109ms |       9% |                         |        |                                             |     1.0        1.0        0.0
 -------------------------------+--------+----------+-------------------------+--------+---------------------------------------------+------------------------------
   Working is the share of an op's time when something under it ran on a thread; Waiting is the rest, when nothing did. Sequential is how much shorter its forks' waiting on no thread could be, at most, had they all waited together
-  Concurrent, Executions and Per parent count the row's own executions; every other column includes its child ops and forks
+  Concurrent, Executions and Per parent count the row's own executions; every other column includes its child ops and forks, and the rows marked - under it show its own part
   A row marked - shows a fine op in its parent op's own time, outside the parent op's coarse child ops. Its Threads counts the threads that ran it at once in one execution of the parent op. A fine op with child ops shows only its own time
   A row marked > is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first op of a strand made under the origin. No part of its time is the origin's, so it has no % parent
   - off thread is the parent op's own time on no thread: an execution waiting for a reply or for a free thread. Its forks do not change it, since they run beside it
@@ -521,7 +521,7 @@ Cores         Of 6 processors, on average 2.71 ran the profiled threads and 2.28
 
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is placed under its parent op. A pause counts in every op it interrupted. Each figure is the mean of the runs, with its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-NESTED WALL TIME                   |     Time     |     Share     |           Work            |     Cost      |                 Concurrency                  |        Parallelism, with forks         |    Memory    |                           Latency
+NESTED WALL TIME                   |     Time     |     Share     |           Work            |     Cost      |                 Concurrency                  |              Parallelism               |    Memory    |                           Latency
 Op                                 |       Wall v |      % parent |  Executions    Per parent |          Mean |  Concurrent   Working   Waiting   Sequential |     Threads      [Running     Blocked] |       Paused |           p50             p90            p99            Max
 -----------------------------------+--------------+---------------+---------------------------+---------------+----------------------------------------------+----------------------------------------+--------------+------------------------------------------------------------
 runBatch                           | 53.9s +-7.5% |               |           3               |  18.0s +-7.5% |         1.0      100%        0%              | 5.0 +-<0.1%   4.0 +-<0.1%   1.0 +-0.1% |    2.6..7.2s |  17.9s +-3.6%               ?              ?   18.6s +-9.1%
@@ -588,7 +588,7 @@ Wall time     77.0s +-6.8% -> 62.1s +-6.5%  -10..-20s              -13..-26%
 
 NESTED WALL TIME - Each execution is timed from its start to its end, with the child ops that ran in it. An op is matched between the sides by its place in the tree: its parent op, that op's parent op, up to the root op. Each side is the mean of its runs, and each change has its 95% interval
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
-NESTED WALL TIME                             |     Time     |     Share     |           Work            |     Cost      |                     Concurrency                     |         Parallelism, with forks          |    Memory    |                           Latency
+NESTED WALL TIME                             |     Time     |     Share     |           Work            |     Cost      |                     Concurrency                     |               Parallelism                |    Memory    |                           Latency
 Op                                           |       Wall v |      % parent |  Executions    Per parent |          Mean |   Concurrent         Working   Waiting   Sequential |      Threads       [Running     Blocked] |       Paused |           p50             p90             p99            Max
 ---------------------------------------------+--------------+---------------+---------------------------+---------------+-----------------------------------------------------+------------------------------------------+--------------+-------------------------------------------------------------
       select                                 | 28.5s +-7.1% |   53% +-0.4pp |     278,379             1 |  408us +-7.1% |          1.0            100%        0%              |          1.0            1.0          0.0 | 4.10s +-6.5% | 39.5us +-4.9%     818us +-10%    7.29ms +-11%   330ms +-6.4%

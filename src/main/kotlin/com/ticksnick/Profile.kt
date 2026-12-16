@@ -776,7 +776,10 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         // A sum across the two kinds holds only on a row with no child ops, so the line comes with the first parent.
         if (all.any { r -> !r.own && r.children.any { !it.own } }) add(
             "  ${if (concurrency) "Concurrent, Executions" else "Executions"} and Per parent count the row's own executions;" +
-                    " every other column includes its child ops" + if (all.any { it.forked }) " and forks" else ""
+                    " every other column includes its child ops" + (if (all.any { it.forked }) " and forks" else "") +
+                    // A row's figures are its whole work; what the op did itself is in its rows marked -, the place a
+                    // reader puzzled by a parent's figures looks for, so the line says where it is.
+                    if (anyOwn) ", and the rows marked $SPLIT_MARK under it show its own part" else ""
         )
         if (wallTable.splitLeaves && anyOwn) add(
             "  Rows marked $SPLIT_MARK split their parent op's time by the innermost fine op. Each sample counts once, so they add up" +

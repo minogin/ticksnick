@@ -79,22 +79,13 @@ internal enum class Form(val percentage: Boolean = false) {
  * group's columns together, and the brief view shows the basis and the lenses opened.
  * @param head the column's head, its [name] unless it carries a bracket: `[Running` and `Blocked]` around the one
  * sum that always holds, `Threads = Running + Blocked`.
- * @param band the name over its group in the band, the group's [MeasureGroup.title] unless the table counts the
- * group differently: [PARALLELISM_WITH_FORKS].
  */
 internal class Column(
     val name: String,
     val form: Form,
     val measures: MeasureGroup,
     val head: String = name,
-    val band: String = measures.title,
 )
-
-/**
- * The band over the wall table's Threads, Running and Blocked: they count the threads inside an execution, its forks'
- * too, so a parent that only waited for its forks reads their threads. The own table's Parallelism is the op's own.
- */
-internal const val PARALLELISM_WITH_FORKS = "Parallelism, with forks"
 
 internal val EXECUTIONS = Column("Executions", Form.COUNT, measures = MeasureGroup.WORK)
 internal val PER_PARENT = Column("Per parent", Form.PER_PARENT, measures = MeasureGroup.WORK)
@@ -102,9 +93,9 @@ internal val WORKING = Column("Working", Form.PARENT_SHARE, measures = MeasureGr
 internal val WAITING = Column("Waiting", Form.PARENT_SHARE, measures = MeasureGroup.CONCURRENCY)
 internal val SEQUENTIAL = Column("Sequential", Form.PARENT_SHARE, measures = MeasureGroup.CONCURRENCY)
 internal val IN_FLIGHT = Column("Concurrent", Form.ONE_DECIMAL, measures = MeasureGroup.CONCURRENCY)
-internal val THREADS = Column("Threads", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, band = PARALLELISM_WITH_FORKS)
-internal val RUNNING = Column("Running", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "[Running", band = PARALLELISM_WITH_FORKS)
-internal val BLOCKED = Column("Blocked", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "Blocked]", band = PARALLELISM_WITH_FORKS)
+internal val THREADS = Column("Threads", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM)
+internal val RUNNING = Column("Running", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "[Running")
+internal val BLOCKED = Column("Blocked", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "Blocked]")
 internal val WALL = Column("Wall", Form.TIME, measures = MeasureGroup.TIME)
 internal val PARENT_SHARE = Column("% parent", Form.PARENT_SHARE, measures = MeasureGroup.SHARE)
 internal val PAUSED = Column("Paused", Form.TIME, measures = MeasureGroup.MEMORY)
@@ -414,7 +405,7 @@ private class Layout(
             columns.map { fit[it] ?: it.head.length }.toIntArray()).also { w ->
         for (at in groups().values) {
             val span = at.sumOf { w[it + 1] } + (at.size - 1) * GAP.length
-            val title = columns[at.first()].band
+            val title = columns[at.first()].measures.title
             if (span < title.length) w[at.first() + 1] += title.length - span
         }
     }
@@ -479,8 +470,8 @@ private class Layout(
     private fun band(): String {
         val out = CharArray(width) { ' ' }
         for (i in title.indices) out[i] = title[i]
-        for (at in groups().values) {
-            val title = columns[at.first()].band
+        for ((group, at) in groups()) {
+            val title = group.title
             val from = starts[at.first() + 1]
             val span = starts[at.last() + 1] + widths[at.last() + 1] - from
             val pad = (span - title.length) / 2

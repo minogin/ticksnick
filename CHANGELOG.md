@@ -26,6 +26,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **A row marked `-` read up to 2% over its parent op's Wall shows that Wall, 100%.** The row is sampled and the
   Wall timed; executions that begin and end together keep their ends' error in the sum, and a hundred waits of
   200 ms read 101%. Further over, the row shows what was read.
+- **The own table's heading says "summed over all known threads"**, and HOW TO READ THIS the same: a thread
+  counts from its first call to TickSnick for as long as it lives, and a thread that never calls it does not count.
+  It said "all threads".
 
 ## 0.9.0 - 2026-12-16
 

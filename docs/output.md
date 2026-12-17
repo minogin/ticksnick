@@ -435,7 +435,7 @@ longest executions at that place, with their keys.
 ### Own thread-time
 
 ```
-OWN THREAD-TIME - Each op's own time, in thread-time, out of 254s of thread-time, summed over all threads in 62.5s of active time
+OWN THREAD-TIME - Each op's own time, in thread-time, out of 254s of thread-time, summed over all known threads in 62.5s of active time
 1 run: the figures below have no interval, so any of them may be loose or unknown - run at least 3 times to find out
 The full view shows every lens and every interval; --view brief shows the basis, and --lens adds a lens to it
 ---------------------------+---------------+--------------+-------------+----------------------+-------------+-----------------------------------------------------------------+---------------------------------
@@ -452,7 +452,9 @@ passedOn                   |         15.5s |        6.13% | 222,261,777 |       
 
 One row per op, across the whole run, in its **own** time: time inside it and outside its child ops.
 A row marked `*` is a coarse op's own time; its whole time is in the wall table
-above. `(no op)` is time on profiled threads under no label.
+above. `(no op)` is time on known threads under no label. A thread is known from its first call to TickSnick,
+in the session or before it, for as long as it lives, idle or not; a thread that never calls it is in no row, however
+long it runs or waits. So to miss nothing, make sure TickSnick knows every thread.
 
 The groups are the wall table's, in the same order. **Time, Share, Work, Cost** - what the time went to.
 
@@ -701,7 +703,7 @@ Every report ends with a short legend:
 
 ```
 HOW TO READ THIS
-  thread-time is sampled and summed over all threads, in ACTIVE time; it is NOT CPU time
+  thread-time is sampled and summed over all known threads, in ACTIVE time; it is NOT CPU time
   concurrent counts executions, NOT threads: an execution waiting off thread holds none
   threads counts the threads INSIDE an op at once, its forks' too in the wall table, running or blocked; it is NOT a speedup
   a share is where time went, NOT what removing the op would save

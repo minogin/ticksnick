@@ -851,7 +851,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         // The active time is the header's `Active`, a figure with an interval: written by its rule, as everywhere.
         appendLine(
             "$OWN_TITLE${sym.dash}$OWN_TIMED, out of ${durationWithInterval(over { it.allHits * it.sampleNanos }, view)} of thread-time," +
-                " summed over all threads in ${durationWithInterval(over { it.activeNanos.toDouble() }, view)} of active time$overRuns"
+                " summed over all known threads in ${durationWithInterval(over { it.activeNanos.toDouble() }, view)} of active time$overRuns"
         )
         if (fine.rows.isNotEmpty()) {
             fewRunsLines(runs.size).forEach { appendLine(it) }

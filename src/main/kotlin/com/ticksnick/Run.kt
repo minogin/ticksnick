@@ -1591,7 +1591,7 @@ class Run internal constructor(
     internal fun StringBuilder.renderLegend() {
         appendLine()
         appendLine("HOW TO READ THIS")
-        appendLine("  thread-time is sampled and summed over all threads, in ACTIVE time; it is NOT CPU time")
+        appendLine("  thread-time is sampled and summed over all known threads, in ACTIVE time; it is NOT CPU time")
         appendLine("  concurrent counts executions, NOT threads: an execution waiting off thread holds none")
         appendLine("  threads counts the threads INSIDE an op at once, its forks' too in the wall table, running or blocked; it is NOT a speedup")
         appendLine("  a share is where time went, NOT what removing the op would save")

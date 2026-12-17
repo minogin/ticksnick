@@ -481,8 +481,12 @@ private class Layout(
         return String(out).trimEnd()
     }
 
-    /** The band, the column heads and the rule under them. */
+    /**
+     * A rule, the band, the column heads and the rule under them: the rule above sets the table off from the lines
+     * over it, its notice, so the header reads as the table's.
+     */
     fun StringBuilder.heading() {
+        appendLine(rule())
         appendLine(band())
         appendLine(line(headings))
         appendLine(rule())

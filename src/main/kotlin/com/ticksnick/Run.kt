@@ -22,6 +22,14 @@ internal const val UNLABELLED_ROW = "unlabelled"
 /** The row of a coarse op's own time on no thread: waiting, with nothing under it. See [Run.ownRowsOf]. */
 internal const val OFF_THREAD_ROW = "off thread"
 
+/**
+ * How far a row marked `-` may read over its parent op's Wall and still be shown at that Wall, as a share: 2%. The
+ * row is sampled and the Wall timed, and each execution's sampled time is up to a step off at each end; executions
+ * that begin and end together keep that error in their sum - a hundred waits of 200 ms read 101%. Further over, the
+ * row stays as read, since something is wrong. See [cappedToWall].
+ */
+internal const val SAMPLED_OVER_WALL = 0.02
+
 /** How far the achieved step may be from the one asked before the `Sampling` line names both. */
 internal const val ASKED_STEP_TOLERANCE = 0.05
 
@@ -1437,7 +1445,7 @@ class Run internal constructor(
             val calls = callsOf(f)
             if (n.ownFineCovered[f] == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, calls)
             else {
-                val w = n.ownFineCovered[f] * sampleNanos / d
+                val w = cappedToWall(n.ownFineCovered[f] * sampleNanos / d, wall)
                 OwnRow(
                     name, w, n.ownFine[f].toDouble() / n.ownFineCovered[f], if (wall > 0) w / wall else Double.NaN,
                     calls, if (calls > 0) n.ownFine[f] * sampleNanos / calls else Double.NaN,
@@ -1445,7 +1453,7 @@ class Run internal constructor(
                 )
             }
         }
-        val off = if (n.offOwnTicks > 0) (n.offOwnTicks * sampleNanos / d).let { w ->
+        val off = if (n.offOwnTicks > 0) cappedToWall(n.offOwnTicks * sampleNanos / d, wall).let { w ->
             listOf(OwnRow(OFF_THREAD_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
         } else emptyList()
         return (labels + off).sortedByDescending { it.wallNanos }
@@ -1927,3 +1935,9 @@ class Run internal constructor(
     }
 }
 
+/**
+ * A row marked `-`'s sampled time [w] against its parent op's timed [wall]: over it by [SAMPLED_OVER_WALL] or less, the
+ * [wall], since a part never takes more time than its whole and the excess is the samples' resolution; further over,
+ * [w] as read, so that a real fault shows.
+ */
+internal fun cappedToWall(w: Double, wall: Double): Double = if (w > wall && w <= wall * (1 + SAMPLED_OVER_WALL)) wall else w

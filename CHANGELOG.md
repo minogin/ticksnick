@@ -23,6 +23,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **The line on rows marked `-` names the kinds the table has**: a fine op, `- unlabelled` (on a thread, in no fine
   op) or `- off thread` (on no thread). It spoke of a fine op only, in a table that might have none. HOW TO READ
   THIS says a thread count in the wall table includes the forks' threads.
+- **A row marked `-` read up to 2% over its parent op's Wall shows that Wall, 100%.** The row is sampled and the
+  Wall timed; executions that begin and end together keep their ends' error in the sum, and a hundred waits of
+  200 ms read 101%. Further over, the row shows what was read.
 
 ## 0.9.0 - 2026-12-16
 

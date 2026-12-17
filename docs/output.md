@@ -381,6 +381,9 @@ Op                             | Wall v |   % root | Executions              |  
   its parent op: 340 `rule` per `plan`. It does not depend on how many plans the run made, so it
   can be compared between runs of different sizes.
 - **Wall, % parent** - its time, sampled, and its share of its parent op's Wall, as a coarse child op's is.
+  The parent's Wall is timed, and a sampled time is up to a step off at each end of an execution, so a row read
+  up to 2% over its parent's Wall shows that Wall, 100%: a hundred waits that begin and end together would read
+  101%. Further over, it shows what was read, since something is wrong.
 - **Mean** - its own time per call: `visit` is 206 us under `plan` and 1.00 ms under `cleanup`.
 - A label called at a place and never sampled there still has its row, with `?` for its time:
   `rare` ran once per `cleanup`, too briefly to be caught.

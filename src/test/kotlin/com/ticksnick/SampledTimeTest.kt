@@ -211,6 +211,20 @@ class SampledTimeTest {
     }
 
     /**
+     * A row marked `-` over its parent op's Wall by 2% or less reads the Wall: a hundred waits that begin and end
+     * together keep their ends' error in their sum, 101% of the parent. Further over it reads as sampled, so a fault
+     * shows; under it, as sampled.
+     */
+    @Test
+    fun `a part read a little over its whole is the whole, and far over it stays as read`() {
+        assertEquals(200.0, cappedToWall(202.0, 200.0))
+        assertEquals(200.0, cappedToWall(204.0, 200.0))
+        assertEquals(204.5, cappedToWall(204.5, 200.0))
+        assertEquals(206.0, cappedToWall(206.0, 200.0))
+        assertEquals(198.0, cappedToWall(198.0, 200.0))
+    }
+
+    /**
      * Four hundred waits of 40 to 60 ms, each sent at its own moment within a second. Each reads within a step
      * or two of its time; together the errors average out, and what is left is a bias.
      */

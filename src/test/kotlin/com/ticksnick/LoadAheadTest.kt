@@ -6,6 +6,7 @@ import jdk.jfr.Recording
 import jdk.jfr.consumer.RecordingFile
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -81,6 +82,9 @@ class LoadAheadTest {
             exit(query)
 
             val waiting = List(8) { strand().also { s -> s.open(query); s.mount { op(work) { spin(1) } } } }
+            // The scope form, as Java and a coroutine element mount a strand; an op around a future's reply.
+            waiting[0].mount().use { op(work) { spin(1) } }
+            strand().opAsync(query) { CompletableFuture.supplyAsync { spin(1) } }.join()
             spin(PART_MS)
             for (s in waiting) s.close(query)
 

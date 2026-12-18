@@ -3,6 +3,7 @@ package com.ticksnick
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.VarHandle
 import java.util.concurrent.CompletableFuture
+import java.util.function.BiConsumer
 import java.util.function.Supplier
 
 /**
@@ -168,7 +169,15 @@ class Strand @PublishedApi internal constructor(
             close(op)
             throw e
         }
-        return reply.whenComplete { _, _ -> close(op) }
+        return reply.whenComplete(CloseWhenDone(this, op))
+    }
+
+    /**
+     * Closes [op] in [strand] when a future completes, either way. A class and not a lambda: a lambda's class is
+     * made at its first call, which may come in the middle of a session (see loadAhead).
+     */
+    private class CloseWhenDone(private val strand: Strand, private val op: CoarseOp) : BiConsumer<Any?, Throwable?> {
+        override fun accept(result: Any?, failure: Throwable?) = strand.close(op)
     }
 
     internal companion object {

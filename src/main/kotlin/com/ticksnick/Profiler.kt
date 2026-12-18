@@ -65,7 +65,7 @@ internal const val MAX_SPAN_DEPTH = 64
  */
 private val LOAD_AHEAD = listOf(
     "Execution", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
-    "DutyCycle\$FirstSight",
+    "DutyCycle\$FirstSight", "StrandScope", "Strand\$CloseWhenDone",
 )
 
 /**

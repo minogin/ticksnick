@@ -4,6 +4,11 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
+  middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
+  that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a
+  hundred coroutines on a pool read up to 1.7% over their time in the first session of a fresh JVM. Now none
+  of ten runs stalls, and they read within 0.05%.
 - **A fine op's start and end in two places take `enterFine` and `exitFine`**, in Kotlin as in Java: the fine
   `enter` and `exit` are renamed, and their KDoc says they are not for normal use. They keep a stack per thread
   and look the thread up twice; a fine op that is one block takes `op { }`, or `try (var f = Profiler.fine(op))`

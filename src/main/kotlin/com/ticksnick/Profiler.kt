@@ -55,6 +55,36 @@ internal const val MAX_SLOTS = 1024
 internal const val MAX_SPAN_DEPTH = 64
 
 /**
+ * The classes of this package a session needs that the JVM would otherwise load at their first use, in the
+ * middle of a session: `start()` loads them first. See [loadAhead]. A name gone is skipped; a class missing
+ * from the list fails `LoadAheadTest`, which names it.
+ */
+private val LOAD_AHEAD = listOf(
+    "Execution", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
+    "DutyCycle\$FirstSight",
+)
+
+/**
+ * Loads what a session needs before its first tick. A JVM can take tens of milliseconds to load one class
+ * while the program's threads are busy (seen: 32 to 74 ms, the first time the sampler counted a parent with a
+ * child waiting on no thread), and a sampler stuck that long in its walk reads what opened since its tick
+ * began as open for the whole tick. The JDK's thread states are loaded too, through this package's loader: the
+ * sampler compares against one, and the JVM asks the loader of the code that names a class.
+ */
+private fun loadAhead() {
+    val loader = Profiler::class.java.classLoader
+    val pkg = Profiler::class.java.packageName
+    for (name in LOAD_AHEAD) {
+        try {
+            Class.forName("$pkg.$name", true, loader)
+        } catch (_: ClassNotFoundException) {
+            // Renamed or gone: LoadAheadTest finds the class it became.
+        }
+    }
+    Class.forName(Thread.State::class.java.name, true, loader)
+}
+
+/**
  * One thread's slot: the id of the operation that thread is currently inside.
  *
  * The padding is not decoration. A slot is a 12-byte header plus a 4-byte field, so four of them
@@ -724,8 +754,12 @@ object Profiler {
         if (idx >= 0) {
             slotByIndex.set(idx, s)
             // Raised after the slot is published, never before, so the sampler cannot read a null
-            // inside the range it has been told to walk.
-            ceiling.getAndUpdate { if (idx < it) it else idx + 1 }
+            // inside the range it has been told to walk. A loop and not getAndUpdate: a lambda's class
+            // is made at its first call, which may come in the middle of a session (see loadAhead).
+            while (true) {
+                val c = ceiling.get()
+                if (idx < c || ceiling.compareAndSet(c, idx + 1)) break
+            }
         }
         s
     }
@@ -1732,6 +1766,7 @@ object Profiler {
         require(jitter >= 0 && jitter < 1) { "jitter must be at least 0 and under 1: $jitter" }
         Logo.once()
         check(sampler == null) { "already sampling" }
+        loadAhead()
         setup = Setup.read()
         synchronized(sessionTags) {
             sessionTags.clear()

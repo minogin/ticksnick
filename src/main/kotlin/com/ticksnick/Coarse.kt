@@ -694,10 +694,18 @@ internal class CoarsePath(
         return true
     }
 
-    /** Every node under this one, children, forks and overflow nodes, for a walk that wants them all. */
-    fun below(): List<CoarsePath> =
-        (children?.filterNotNull() ?: emptyList()) + (forks?.filterNotNull() ?: emptyList()) +
-            (overflow?.filterNotNull() ?: emptyList())
+    /**
+     * Every node under this one, children, forks and overflow nodes, for a walk that wants them all. One list
+     * filled by hand: the sampler calls this, and the collection functions would load classes of their own in
+     * the middle of a session (see loadAhead).
+     */
+    fun below(): List<CoarsePath> {
+        val out = ArrayList<CoarsePath>()
+        children?.forEach { if (it != null) out.add(it) }
+        forks?.forEach { if (it != null) out.add(it) }
+        overflow?.forEach { if (it != null) out.add(it) }
+        return out
+    }
 
     companion object {
         const val ROOT = -1
@@ -736,13 +744,17 @@ internal object PathIds {
     private val ids = java.util.concurrent.ConcurrentHashMap<Long, Int>()
     private val next = java.util.concurrent.atomic.AtomicInteger(ROOT + 1)
 
-    /** The id of the path [type] under [parent], an overflow node apart when [past], a fork apart when [forked]. */
-    fun of(parent: Int, type: Int, past: Boolean, forked: Boolean = false): Int =
-        ids.computeIfAbsent(
-            (parent.toLong() shl 32) or ((type + 1).toLong() shl 2) or (if (forked) 2L else 0L) or (if (past) 1L else 0L)
-        ) {
-            next.getAndIncrement()
-        }
+    /**
+     * The id of the path [type] under [parent], an overflow node apart when [past], a fork apart when [forked].
+     * No computeIfAbsent: its lambda's class is made at the first new path, in the middle of a session (see
+     * loadAhead). Two threads seeing a new path at once each take an id, and the one put first stays.
+     */
+    fun of(parent: Int, type: Int, past: Boolean, forked: Boolean = false): Int {
+        val key = (parent.toLong() shl 32) or ((type + 1).toLong() shl 2) or (if (forked) 2L else 0L) or (if (past) 1L else 0L)
+        ids[key]?.let { return it }
+        val id = next.getAndIncrement()
+        return ids.putIfAbsent(key, id) ?: id
+    }
 }
 
 /**

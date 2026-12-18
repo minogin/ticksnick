@@ -18,6 +18,9 @@ private const val SEED = 20260820L
  */
 internal class TickSchedule(private val stepNanos: Long, private val jitterFraction: Double, seed: Long = SEED) {
     private val rnd = java.util.Random(seed)
+
+    /** What [skipped] returns when it skips nothing. A field, not a top-level value: that would load a class of its own at the first late tick. */
+    private val none = LongArray(0)
     private var origin = 0L
     private var k = 0L
 
@@ -43,6 +46,17 @@ internal class TickSchedule(private val stepNanos: Long, private val jitterFract
             behind++
         }
         return origin + k * stepNanos + offset()
+    }
+
+    /**
+     * The points of the grid [next] skips after a tick at [now], in order and unmoved: none unless the sampler
+     * is a whole step behind. Asked before [next], with the same [now].
+     */
+    fun skipped(now: Long): LongArray {
+        val k1 = k + 1
+        if (now - (origin + k1 * stepNanos) < stepNanos) return none
+        val last = (now - origin) / stepNanos
+        return LongArray((last - k1 + 1).toInt()) { origin + (k1 + it) * stepNanos }
     }
 
     private fun offset(): Long =

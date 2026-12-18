@@ -14,6 +14,13 @@ import kotlin.math.min
 internal const val PAIR_READ_TRIES = 3
 
 /**
+ * For tests: how long to hold tick k back past its time, in nanoseconds, given k; null in every real session.
+ * Called on the sampler's thread once tick k - 1 is taken, so a test can act between the two ticks. A tick held
+ * back is late as one the scheduler kept off a core: no pause, its time the tick's.
+ */
+internal var holdTick: ((Long) -> Long)? = null
+
+/**
  * How the sampler waits for its next tick.
  *
  * PARK and SLEEP depend on the scheduler: on a busy machine they overshoot the step and fall behind,
@@ -41,7 +48,7 @@ enum class WaitStrategy {
 internal const val STUCK_BUCKETS = 24
 
 /**
- * Slots in the table of (execution, key) pairs counted in one tick - see `Sampler.bump`. A power of
+ * Slots in the table of (execution, key) pairs counted in one tick - see `Sampler.widen`. A power of
  * two, and far more than a tick holds: an entry per open coarse execution, per (execution, fine
  * label) running, and per execution with a thread under it.
  */
@@ -290,18 +297,23 @@ internal class Sampler(
 
     /**
      * The (execution, key) pairs counted this tick, open-addressed and stamped with the tick, so
-     * nothing is cleared between ticks. See [bump].
+     * nothing is cleared between ticks. See [widen].
      */
     private val pairParent = arrayOfNulls<Any>(PAIR_TABLE)
     private val pairType = IntArray(PAIR_TABLE)
     private val pairStamp = LongArray(PAIR_TABLE) { -1L }
     private val pairCount = IntArray(PAIR_TABLE)
+    private val pairMax = LongArray(PAIR_TABLE)
+
+    private fun slotOf(parent: Any, key: Int): Int =
+        (((System.identityHashCode(parent) * 31 + key) * -0x61c88647) ushr 16) and (PAIR_TABLE - 1)
 
     /**
-     * Counts one more (execution, key) this tick and returns the count, 1 the first time. Keys are a
-     * coarse child's type or [FINE_KEY] plus a fine label.
+     * Counts one more (execution, key) this tick, a count that weighs: the most any of them stood for, [q] for each. Returns
+     * what [q] adds to it, all of it the first time; a full table answers [q]. On a tick on time every [q] is the
+     * tick's time, so the first one counts and the rest add nothing, as a count of firsts would.
      */
-    private fun bump(parent: Any, key: Int): Int {
+    private fun widen(parent: Any, key: Int, q: Long): Long {
         var i = slotOf(parent, key)
         repeat(PAIR_PROBES) {
             if (pairStamp[i] != ticks) {
@@ -309,16 +321,292 @@ internal class Sampler(
                 pairParent[i] = parent
                 pairType[i] = key
                 pairCount[i] = 1
-                return 1
+                pairMax[i] = q
+                return q
             }
-            if (pairParent[i] === parent && pairType[i] == key) return ++pairCount[i]
+            if (pairParent[i] === parent && pairType[i] == key) {
+                pairCount[i]++
+                val m = pairMax[i]
+                if (q <= m) return 0
+                pairMax[i] = q
+                return q - m
+            }
             i = (i + 1) and (PAIR_TABLE - 1)
         }
-        return 1
+        return q
     }
 
-    private fun slotOf(parent: Any, key: Int): Int =
-        (((System.identityHashCode(parent) * 31 + key) * -0x61c88647) ushr 16) and (PAIR_TABLE - 1)
+    // A late tick: the moments it stands for.
+    //
+    // A tick's samples stand for the time since the tick before, and are credited to whatever is open when the walk
+    // reads it. On time, that is a step, and an execution opened or closed in it gains or loses part of one, at
+    // random, so it evens out. A late tick is a long gap, and the work that opens executions is often what made it
+    // late: a burst opens a hundred at once, and each would read the whole gap as its own. So a late tick stands for
+    // the moments that were due in its gap, and for the walk: each execution is credited the moments it was open
+    // at, from its start, which it keeps; one that closed in the gap is noted at its close ([OpSlot.closedLate]),
+    // with its end, and credited the moments before it. A tick on time is not touched.
+
+    /** How many moments this tick stands for, 0 for a tick on time; [mom] the moments, the walk last; [cum] their time summed. */
+    private var momN = 0
+    private var mom = LongArray(64)
+    private var cum = LongArray(65)
+
+    /** The time this tick's samples stand for: `w` in [loop]. */
+    private var tickW = 0L
+
+    /**
+     * Makes a late tick stand for [due], the moment it waited for, the grid points the schedule skips after it, and
+     * [now], the walk. Each moment weighs the time since the one before, the first since [prev]; a pause comes off
+     * the last ones, since it ended as the walk began.
+     */
+    private fun moments(due: Long, skipped: LongArray, prev: Long, now: Long, paused: Long) {
+        val most = skipped.size + 2
+        if (mom.size < most) {
+            mom = LongArray(most)
+            cum = LongArray(most + 1)
+        }
+        var n = 0
+        if (due > prev && due < now) mom[n++] = due
+        for (g in skipped) if (g > prev && g < now && (n == 0 || g > mom[n - 1])) mom[n++] = g
+        mom[n++] = now
+        var last = prev
+        for (j in 0 until n) {
+            cum[j + 1] = mom[j] - last
+            last = mom[j]
+        }
+        var p = paused
+        var j = n
+        while (p > 0 && j > 0) {
+            val cut = min(p, cum[j])
+            cum[j] -= cut
+            p -= cut
+            j--
+        }
+        cum[0] = 0
+        for (k in 1..n) cum[k] += cum[k - 1]
+        momN = n
+    }
+
+    /** The first of the moments before the walk at or after [x]; the walk's index if none is. */
+    private fun firstAt(x: Long): Int {
+        var lo = 0
+        var hi = momN - 1
+        while (lo < hi) {
+            val m = (lo + hi) ushr 1
+            if (mom[m] < x) lo = m + 1 else hi = m
+        }
+        return lo
+    }
+
+    /** The part of [w] an execution opened at [start] and open at the walk stands for: the moments from its start on. */
+    private fun covOpen(start: Long, w: Long): Long = if (momN == 0 || start <= mom[0]) w else cum[momN] - cum[firstAt(start)]
+
+    /** The part of a late tick an execution open from [start] to [end] stands for: the moments before the walk it was open at. */
+    private fun covClosed(start: Long, end: Long): Long =
+        if (momN == 0) 0L else (cum[firstAt(end)] - cum[firstAt(start)]).coerceAtLeast(0L)
+
+    /**
+     * Counts [q] of [p]'s time as its own, [p] the innermost execution on this thread then: by type, and on its
+     * path by fine label [fine] if its work is its own, on [strand]. Returns [q] if it was its own work under no
+     * fine label, the time it takes out of no op; else 0.
+     */
+    private fun ownTime(p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
+        val t = p.type
+        coarseHits[t] += q
+        if (!waiting) coarseRunningHits[t] += q
+        val mine = p.ownsWorkOn(strand)
+        val node = p.path
+        if (node != null && mine) countOwn(p, node, fine, !waiting, q)
+        if (!noFine || !mine) return 0
+        coarseSelfHits[t] += q
+        if (!waiting) coarseSelfRunningHits[t] += q
+        if (coarseSelfSeenAt[t] != ticks) {
+            coarseSelfSeenAt[t] = ticks
+            coarseSelfMax[t] = q
+            coarseSelfActiveTicks[t] += q
+            coarseSelfInsideThisTick[t] = 1
+        } else {
+            if (q > coarseSelfMax[t]) {
+                coarseSelfActiveTicks[t] += q - coarseSelfMax[t]
+                coarseSelfMax[t] = q
+            }
+            coarseSelfInsideThisTick[t]++
+        }
+        if (coarseSelfInsideThisTick[t] > coarseSelfPeak[t]) coarseSelfPeak[t] = coarseSelfInsideThisTick[t]
+        return q
+    }
+
+    /**
+     * Counts [add] of type [pt]'s time, [p] the outermost execution of it in a chain, open [wp] of this tick: the
+     * per-type counts, once per type per sample, with the most one execution of it stood for this tick.
+     */
+    private fun typeInclusive(p: Execution, pt: Int, fine: Int, waiting: Boolean, add: Long, wp: Long, first: Boolean) {
+        coarseInclusiveHits[pt] += add
+        if (!waiting) coarseRunningInclusiveHits[pt] += add
+        pairHits[pt * (MAX_OPERATIONS + 1) + fine] += add
+        if (coarseSeenAt[pt] != ticks) {
+            coarseSeenAt[pt] = ticks
+            coarseActiveMax[pt] = wp
+            coarseActiveTicks[pt] += wp
+        } else if (wp > coarseActiveMax[pt]) {
+            coarseActiveTicks[pt] += wp - coarseActiveMax[pt]
+            coarseActiveMax[pt] = wp
+        }
+        if (first && p.tickStamp != ticks) {
+            p.tickStamp = ticks
+            coarseInstanceTicks[pt] += wp
+        }
+    }
+
+    /** [q] of a thread's time in no op this tick: once per tick, the most any thread was. */
+    private fun noOpFor(q: Long) {
+        if (noOpSeenAt != ticks) {
+            noOpSeenAt = ticks
+            noOpMax = q
+            noOpActiveTicks += q
+        } else if (q > noOpMax) {
+            noOpActiveTicks += q - noOpMax
+            noOpMax = q
+        }
+    }
+
+    /** The most a type, its own work, and no op stood for this tick, for the counts once per tick. */
+    private val coarseActiveMax = LongArray(MAX_COARSE_TYPES)
+    private val coarseSelfMax = LongArray(MAX_COARSE_TYPES)
+    private var noOpMax = 0L
+
+    /** Closes this visit keeps from a thread's late list: the execution, the part of the tick it stands for, on a thread or not. */
+    private var clX = arrayOfNulls<Execution>(64)
+    private var clW = LongArray(64)
+    private var clOn = BooleanArray(64)
+
+    /**
+     * Reads the executions [s]'s thread closed while this sampler was behind ([OpSlot.closedLate]) and keeps those
+     * this tick credits: open at one of its moments before the walk, and closed before the walk read the slot, at
+     * the count of changes [before], so the chain it read does not show them. One closed after it is in that chain.
+     * [offOnly] keeps only those in strands on no thread. Returns how many it kept: none on a tick on time.
+     */
+    private fun drainLate(s: OpSlot, before: Int, offOnly: Boolean): Int {
+        val wr = OpSlot.LATE_WRITTEN.getAcquire(s) as Long
+        var r = s.lateRead
+        if (r >= wr) return 0
+        val a = OpSlot.LATE.getAcquire(s) as Array<Execution?>
+        val info = OpSlot.LATE_INFO.getAcquire(s) as LongArray
+        val m = (a.size - 1).toLong()
+        var k = 0
+        while (r < wr) {
+            val i = (r and m).toInt()
+            val x = a[i]
+            // Before the read count moves past it: until then the thread writes nothing here.
+            a[i] = null
+            r++
+            if (x == null || momN == 0) continue
+            val how = info[2 * i + 1]
+            val on = how and 1L == 1L
+            if (on && (offOnly || (how shr 1).toInt() - before > 0)) continue
+            val cx = covClosed(x.startNanos, info[2 * i])
+            if (cx <= 0) continue
+            if (k == clX.size) {
+                clX = clX.copyOf(k * 2)
+                clW = clW.copyOf(k * 2)
+                clOn = clOn.copyOf(k * 2)
+            }
+            clX[k] = x
+            clW[k] = cx
+            clOn[k] = on
+            k++
+        }
+        OpSlot.LATE_READ.setRelease(s, r)
+        return k
+    }
+
+    /** The time the [k] closes kept held [p]'s place as the innermost: its children among them, on a thread if [on], else on none. */
+    private fun closedUnder(p: Execution, k: Int, on: Boolean): Long {
+        var t = 0L
+        for (i in 0 until k) if (clOn[i] == on && clX[i]!!.parent === p) t += clW[i]
+        return t
+    }
+
+    /** Whether [e] is among the [k] closes kept, or in the chain from [ctx] up. */
+    private fun knownOpen(e: Execution, ctx: Execution?, k: Int): Boolean {
+        for (i in 0 until k) if (clX[i] === e) return true
+        var p = ctx
+        var d = 0
+        while (p != null && d++ < MAX_COARSE_DEPTH) {
+            if (p === e) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    /** Whether an execution above [x] is of its type: then the per-type counts have its time already. */
+    private fun typeAbove(x: Execution): Boolean {
+        var p = x.parent
+        var d = 0
+        while (p != null && d++ < MAX_COARSE_DEPTH) {
+            if (p.type == x.type) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    /** What [creditClosed] adds to the thread's time in a coarse execution, and to its own work under no fine label. */
+    private var closedInCoarse = 0L
+    private var closedMine = 0L
+
+    /**
+     * Credits the [k] closes kept this visit the part of the tick each stands for: one on this thread as the walk
+     * credits an execution of the chain, its own time less its children's among them; one in a strand on no
+     * thread as the tables credit one, its parent, if they count it the strand's innermost now, the less by it.
+     * [ctx] is the chain the walk read, [waiting] what it read with it. The fine label the walk read is not one a
+     * closed execution ran: its time goes under no fine label, so that no label is charged to an execution it
+     * did not run under.
+     */
+    private fun creditClosed(k: Int, ctx: Execution?, waiting: Boolean) {
+        val fine = NO_OP_INDEX
+        closedInCoarse = 0
+        closedMine = 0
+        for (i in 0 until k) {
+            val x = clX[i]!!
+            val cx = clW[i]
+            val node = x.path
+            if (clOn[i]) {
+                val own = cx - closedUnder(x, k, true)
+                if (own > 0) closedMine += ownTime(x, x.context, fine, true, waiting, own)
+                if (node != null) {
+                    node.inclusiveHits += cx
+                    if (!waiting) node.runningInclusiveHits += cx
+                    if (!waiting && x.runStamp != ticks) {
+                        x.runStamp = ticks
+                        node.workingTicks += cx
+                    }
+                    if (x.nodeStamp != ticks) {
+                        x.nodeStamp = ticks
+                        node.instanceTicks += cx
+                        val more = widen(x.parent ?: ROOT, x.type, cx)
+                        if (more > 0 && !kidsHeld(x.parent, x.type)) node.coveredTicks += more
+                    }
+                    val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
+                    f[fine] += cx
+                }
+                if (!typeAbove(x)) typeInclusive(x, x.type, fine, waiting, cx, cx, first = true)
+                val p = x.parent
+                if (p == null || !knownOpen(p, ctx, k)) closedInCoarse += cx
+            } else if (node != null) {
+                if (x.nodeStamp != ticks) {
+                    x.nodeStamp = ticks
+                    node.instanceTicks += cx
+                    val more = widen(x.parent ?: ROOT, x.type, cx)
+                    if (more > 0 && !kidsHeld(x.parent, x.type)) node.coveredTicks += more
+                }
+                node.offOwnTicks += cx - closedUnder(x, k, false)
+                val p = x.parent
+                val st = x.context
+                if (p != null && st != null && counted(st) === p) p.path?.let { it.offOwnTicks -= cx }
+            }
+        }
+        for (i in 0 until k) clX[i] = null
+    }
 
     /**
      * One sample of fine label [f] in [ctx]'s own time, on its path [node], its thread [running] or not. See
@@ -328,21 +616,13 @@ internal class Sampler(
         val own = node.ownFine ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFine = it }
         own[f] += w
         if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f] += w
-        if (bump(ctx, FINE_KEY + f) == 1) {
+        val more = widen(ctx, FINE_KEY + f, w)
+        if (more > 0) {
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
-            covered[f] += w
+            covered[f] += more
         }
     }
 
-    /**
-     * Whether this tick has not yet seen an execution of [type] under [parent]: true the first time,
-     * false after. Keyed by the type and not by the path node, because each thread keeps a tree of
-     * its own until the end: the four branches of one request on four pool threads are four nodes,
-     * but under one parent execution a type is one path. One probe in the usual case; a full table
-     * - more open executions in one tick than it has slots - answers true, which overcounts the
-     * parents and reads the parallelism low.
-     */
-    private fun firstUnder(parent: Any, type: Int): Boolean = bump(parent, type) == 1
 
     /**
      * Whether the visited thread is still mounted on its innermost execution: -1 not asked yet this
@@ -568,6 +848,35 @@ internal class Sampler(
         }
         // The strand's first execution is a fork of the one it borrowed: one more, or one fewer, of its forks waiting.
         if (bottom != null && e === bottom && first != null) forkWaits(first, bottom, delta)
+        if (momN > 0) lateOffChain(top, bottom, delta)
+    }
+
+    /**
+     * On a late tick, takes off what [offChain] counts for executions from [top] down that opened in the tick's gap:
+     * each tick adds the whole tick for each, and each stands for only the moments from its start. The strand's
+     * innermost then was the one above, which gets those moments as its own time waiting. Added and taken off alike,
+     * so a context counted and let go in one tick leaves nothing.
+     */
+    private fun lateOffChain(top: Execution, bottom: Execution?, delta: Int) {
+        var e: Execution? = top
+        var below = 0L
+        var d = 0
+        while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
+            val we = covOpen(e.startNanos, tickW)
+            val node = e.path
+            if (node != null) {
+                if (we < tickW) node.instanceTicks += (we - tickW) * delta
+                if (e === top) {
+                    if (we < tickW) node.offOwnTicks += (we - tickW) * delta
+                } else if (we > below) {
+                    node.offOwnTicks += (we - below) * delta
+                }
+            }
+            if (we >= tickW) break
+            below = we
+            e = e.parent
+            d++
+        }
     }
 
     /**
@@ -740,6 +1049,10 @@ internal class Sampler(
 
     /** Types already credited while walking one parent chain. Reused; never escapes the tick loop. */
     private val chain = IntArray(MAX_COARSE_DEPTH)
+
+    /** For each type in [chain], the most an execution of it there stood for this tick, and whether it was stale. */
+    private val chainW = LongArray(MAX_COARSE_DEPTH)
+    private val chainStale = BooleanArray(MAX_COARSE_DEPTH)
 
     /**
      * Samples that caught a thread inside a fine label and inside **no** coarse execution.
@@ -1010,7 +1323,7 @@ internal class Sampler(
         while (running) {
             if (ticks > 0) {
                 ready = System.nanoTime()
-                waitUntil(next)
+                waitUntil(next + (holdTick?.invoke(ticks) ?: 0L))
             }
             if (!running) break
             val now = System.nanoTime()
@@ -1026,6 +1339,10 @@ internal class Sampler(
             // which is no thread's time. Tick 0 stands for none: no tick came before it.
             val w = if (ticks == 0L) 0L else (now - prev - pausedNanos).coerceAtLeast(0L)
             duty.everyTick(now, lateNanos)
+            // Half a step past due is late: the tick stands for the moments due in its gap. See [moments].
+            momN = 0
+            tickW = w
+            if (ticks > 0 && next > prev && now - next > stepNanos / 2) moments(next, schedule.skipped(now), prev, now, pausedNanos)
 
             val walkStart = System.nanoTime()
             // Before the walk, so that it knows what the tables count already.
@@ -1054,8 +1371,11 @@ internal class Sampler(
                 // The strand the thread is in: its innermost execution is this context's own, or the one it borrowed.
                 var pairedContext: Strand? = null
                 var paired = false
+                // The count of changes the chain was read at: an execution closed after it is in the chain.
+                var pairedBefore = 0
                 for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
+                    pairedBefore = before
                     pairedFine = s.getOpaque()
                     // Its top strand, unless another thread has taken it: then what it ran below it.
                     pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
@@ -1103,11 +1423,14 @@ internal class Sampler(
                 // nothing at all when nobody has placed a coarse label: the field is null and the
                 // branch is perfectly predicted.
                 val ctx = if (paired) pairedExecution else null
-                // In no op until a coarse execution takes the sample as its own.
-                var noOp = c < 0
+                val fine = if (c < 0) NO_OP_INDEX else c
+                // On a late tick, what this thread closed in its gap, which the chain no longer shows: see [moments].
+                val closes = drainLate(s, pairedBefore, offOnly = false)
+                // How much of the tick this thread had a coarse execution open, and was in one of its own strand's,
+                // the innermost, under no fine label: the rest is in no op. On a tick on time, all of it or none.
+                var inCoarse = 0L
+                var mineSelf = 0L
                 if (ctx != null) {
-                    coarseSampleHits += w
-                    val t = ctx.type
                     // Is the thread *still* in this execution, now that we have seen it closed?
                     //
                     // The two reads are not atomic: the slot is read at the top of the visit and the
@@ -1123,123 +1446,107 @@ internal class Sampler(
                     // was taken while the execution was open and is credited normally. If it is
                     // still mounted on an execution that has ended, that is the real thing. One
                     // extra opaque read, and only on the rare visit that sees a closed execution.
-                    // [stale] asks it, once a visit.
+                    // [stale] asks it, once a visit. An execution confirmed stale is excluded from its own
+                    // counters as well as from the inclusive ones: everything about it is over; the only honest
+                    // thing left to record is that somebody is still working under it.
                     stillMounted = -1
-                    // An execution confirmed stale is excluded from its own self counters as well as
-                    // from the inclusive walk below. Everything about this execution is over; the
-                    // only honest thing left to record is that somebody is still working under it.
-                    if (!stale(ctx, s, ctx)) {
-                        coarseHits[t] += w
-                        if (!waiting) coarseRunningHits[t] += w
-                        // This execution's own time, by fine label: its own strand on this thread, running or
-                        // waiting - a caller parked on a join waits there, and that is its own time. A fork with
-                        // no execution of its own open is beside it, not in it, and none of its time.
-                        val own = ctx.path
-                        val mine = ctx.ownsWorkOn(pairedContext)
-                        if (own != null && mine) countOwn(ctx, own, if (c < 0) NO_OP_INDEX else c, !waiting, w)
-                        // No fine label open, so this sample is the span's own work rather than
-                        // something nested in it. Counted here, where the innermost execution and the
-                        // fine label are both already in hand. Not on a fork with no execution of its own
-                        // open: that work is beside the execution, in no op, `(no op)` in the own table.
-                        if (c < 0 && mine) {
-                            noOp = false
-                            coarseSelfHits[t] += w
-                            if (!waiting) coarseSelfRunningHits[t] += w
-                            if (coarseSelfSeenAt[t] != ticks) {
-                                coarseSelfSeenAt[t] = ticks
-                                coarseSelfActiveTicks[t] += w
-                                coarseSelfInsideThisTick[t] = 1
-                            } else {
-                                coarseSelfInsideThisTick[t]++
-                            }
-                            if (coarseSelfInsideThisTick[t] > coarseSelfPeak[t]) {
-                                coarseSelfPeak[t] = coarseSelfInsideThisTick[t]
-                            }
-                        }
-                    }
-                    val fine = if (c < 0) NO_OP_INDEX else c
-                    // Everything else is credited up the chain, each type at most once per sample.
-                    // Inclusive and not self, because the question a coarse label is asked is *what
-                    // was this request made of* — and an answer scoped to the operation's own frame
-                    // would leave out everything it delegated, which is most of it.
+                    // Everything is credited up the chain, each type at most once per sample. Inclusive and not
+                    // self, because the question a coarse label is asked is *what was this request made of* — and
+                    // an answer scoped to the operation's own frame would leave out everything it delegated, which
+                    // is most of it. Each execution stands for the part of the tick it was open: on a tick on time,
+                    // all of it. Its own time is what of that its child in the chain, or a close kept, did not hold:
+                    // on a tick on time, all of it for the innermost and none for the rest.
                     var p: Execution? = ctx
                     var d = 0
                     var n = 0
                     var anyStale = false
+                    var below = 0L
                     while (p != null && d < MAX_COARSE_DEPTH) {
                         val pt = p.type
                         val stale = stale(p, s, ctx)
-                        // The node: every execution in the chain is its own path, so each is
-                        // credited, with no once-per-type rule to apply. Skipped when stale, for
-                        // the reason the per-type counters skip it.
+                        val wp = if (momN == 0) w else covOpen(p.startNanos, w)
+                        // Its own work on its own strand, running or waiting - a caller parked on a join waits there,
+                        // and that is its own time. A fork with no execution of its own open is beside it, not in it,
+                        // and none of its time: that work is in no op, `(no op)` in the own table.
+                        val own = wp - below - (if (closes > 0) closedUnder(p, closes, true) else 0L)
+                        // The fine label read is the innermost's: a parent's own part of a late tick, the moments
+                        // none of its children was open, goes under no label (see creditClosed).
+                        if (own > 0 && !stale) {
+                            mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, c < 0, waiting, own)
+                            else ownTime(p, pairedContext, NO_OP_INDEX, true, waiting, own)
+                        }
+                        below = wp
+                        inCoarse = wp
+                        // The node: every execution in the chain is its own path, so each is credited, with no
+                        // once-per-type rule to apply. Skipped when stale, for the reason the per-type counters skip it.
                         val node = p.path
                         if (node != null && !stale) {
-                            node.inclusiveHits += w
-                            if (!waiting) node.runningInclusiveHits += w
+                            node.inclusiveHits += wp
+                            if (!waiting) node.runningInclusiveHits += wp
                             // Working: once per execution per tick that something under it ran.
                             if (!waiting && p.runStamp != ticks) {
                                 p.runStamp = ticks
-                                node.workingTicks += w
+                                node.workingTicks += wp
                             }
-                            // Once per execution per tick, and once per parent execution per tick:
-                            // the two counts whose ratio is how many ran at a time under the same
-                            // parent - CoarseNode.parallel.
+                            // Once per execution per tick, and once per parent execution per tick: the two counts
+                            // whose ratio is how many ran at a time under the same parent - CoarseNode.parallel.
                             if (p.nodeStamp != ticks) {
                                 p.nodeStamp = ticks
-                                // One the tables count, on no thread when last they heard, is theirs
-                                // this tick; and so is a parent they hold a child of this path under.
+                                // One the tables count, on no thread when last they heard, is theirs this tick; and so
+                                // is a parent they hold a child of this path under.
                                 if (!held(p)) {
-                                    node.instanceTicks += w
-                                    if (firstUnder(p.parent ?: ROOT, pt) && !kidsHeld(p.parent, pt)) node.coveredTicks += w
+                                    node.instanceTicks += wp
+                                    val more = widen(p.parent ?: ROOT, pt, wp)
+                                    if (more > 0 && !kidsHeld(p.parent, pt)) node.coveredTicks += more
                                 }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
-                            f[fine] += w
+                            f[fine] += wp
                             if (pausedNanos > 0 && chargePause(node.pathId)) node.pausedNanos += pausedNanos
                         }
-                        var seen = false
+                        // Recorded in the chain either way, stale or not, so that a type appearing twice at different
+                        // depths is still counted at most once, for the longer of the two.
+                        var at = -1
                         var j = 0
                         while (j < n) {
-                            if (chain[j] == pt) { seen = true; break }
+                            if (chain[j] == pt) { at = j; break }
                             j++
                         }
-                        if (!seen) {
-                            // Recorded in the chain either way, stale or not, so that a type
-                            // appearing twice at different depths is still counted at most once.
-                            chain[n++] = pt
+                        if (at < 0) {
+                            chain[n] = pt
+                            chainW[n] = wp
+                            chainStale[n] = stale
+                            n++
                             if (stale) {
-                                coarseStaleHits[pt] += w
+                                coarseStaleHits[pt] += wp
                                 anyStale = true
                             } else {
-                                coarseInclusiveHits[pt] += w
-                                if (!waiting) coarseRunningInclusiveHits[pt] += w
-                                // The pair, and the whole reason both halves are read in one visit.
-                                pairHits[pt * (MAX_OPERATIONS + 1) + fine] += w
-                                if (coarseSeenAt[pt] != ticks) {
-                                    coarseSeenAt[pt] = ticks
-                                    coarseActiveTicks[pt] += w
-                                }
-                                // Stamped on the instance, so an execution occupied by four threads at
-                                // one tick counts once here and four times in the hits above. That
-                                // ratio is the parallelism.
-                                if (p.tickStamp != ticks) {
-                                    p.tickStamp = ticks
-                                    coarseInstanceTicks[pt] += w
-                                }
+                                // The pair, and the whole reason both halves are read in one visit. Stamped on the
+                                // instance, so an execution occupied by four threads at one tick counts once in the
+                                // instances and four times in the hits. That ratio is the parallelism.
+                                typeInclusive(p, pt, fine, waiting, wp, wp, first = true)
                             }
+                        } else if (wp > chainW[at]) {
+                            val more = wp - chainW[at]
+                            chainW[at] = wp
+                            if (chainStale[at]) coarseStaleHits[pt] += more
+                            else typeInclusive(p, pt, fine, waiting, more, wp, first = false)
                         }
                         p = p.parent
                         d++
                     }
                     if (anyStale) staleExecutionHits += w
-                } else if (paired && c >= 0) {
-                    // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
-                    labelledOutsideCoarse += w
                 }
-                if (noOp && noOpSeenAt != ticks) {
-                    noOpSeenAt = ticks
-                    noOpActiveTicks += w
+                if (closes > 0) {
+                    creditClosed(closes, ctx, waiting)
+                    inCoarse += closedInCoarse
+                    mineSelf += closedMine
                 }
+                if (inCoarse > 0) coarseSampleHits += inCoarse
+                // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
+                if (paired && c >= 0 && inCoarse < w) labelledOutsideCoarse += w - inCoarse
+                // In no op what no coarse execution of its own strand took as its own.
+                if (c < 0 && mineSelf < w) noOpFor(w - mineSelf)
 
                 val idx = s.index
                 if (idx < 0) continue           // cannot happen: only indexed slots are in the walk
@@ -1295,6 +1602,9 @@ internal class Sampler(
                 prevOp[idx] = c
                 prevCount[idx] = n
             }
+            // Strands closed from threads the walk does not read, on no thread: their late lists are the stray's.
+            val strayCloses = drainLate(Profiler.stray, 0, offOnly = true)
+            if (strayCloses > 0) creditClosed(strayCloses, null, waiting = true)
             countOff(w)
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
@@ -1322,7 +1632,10 @@ internal class Sampler(
             // The grid starts once tick 0 is over, its walk slow: its code not yet compiled. Started at tick 0's
             // reading, tick 1 would run late by that walk, and the lateness would read as a pause.
             next = if (ticks == 1L) schedule.start(System.nanoTime()) else schedule.next(now)
+            // From here an execution that closes past it closes while this sampler is behind: see [moments].
+            Profiler.DUE.setOpaque(next)
         }
+        Profiler.DUE.setOpaque(Long.MAX_VALUE)
         // The tail of the run belongs to the measurement as much as the middle does. Taken here
         // rather than in shutdown() so that it happens on this thread, before the slots go.
         // Settled here whether or not the duty cycle takes a last window, so that the confirmed

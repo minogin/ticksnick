@@ -18,6 +18,10 @@ internal const val PARKED_ROOM = 64
 /** Lines a thread's log of contexts that left it or came onto it starts with, a power of two; see [OpSlot.note]. */
 internal const val LOG_ROOM = 1024
 
+/** A late list's room at first, in closes, and the most it grows to: past it, a close is dropped and counted. */
+internal const val LATE_ROOM = 64
+internal const val LATE_CAP = 1 shl 16
+
 /**
  * Processors from which the sampler spins by default. Below this a spinning sampler holds a large
  * share of the machine - half of it on two - so it parks instead and samples less punctually.
@@ -465,6 +469,82 @@ internal class OpSlot(
     }
 
     /**
+     * The executions this thread closed while the sampler was behind, past the moment its next tick was due, in
+     * order: entry `q` at `q % late.size`, its end and how it closed at `2q` and `2q + 1` in [lateInfo]. Written by
+     * this thread, read by the sampler, as [log] is. See [closedLate].
+     */
+    @JvmField
+    var late = arrayOfNulls<Execution>(LATE_ROOM)
+
+    @JvmField
+    var lateInfo = LongArray(LATE_ROOM * 2)
+
+    @JvmField
+    var lateWritten: Long = 0
+
+    @JvmField
+    var lateRead: Long = 0
+
+    @JvmField
+    var lateReadSeen: Long = 0
+
+    /** Closes dropped from a full late list: not credited the moments they were open at. */
+    @JvmField
+    var lateDropped: Long = 0
+
+    /**
+     * Notes [e], closed at [end] while the sampler was behind: a late tick stands for the moments that were due in
+     * its gap, and [e] was open at those before [end], though the chain the sampler reads then no longer shows it.
+     * [onThread] for an execution this thread had on top, noted with this slot's count of changes after it let
+     * [e] go; false for one in a strand closed from here, on no thread. A few stores, only while the sampler is
+     * behind.
+     */
+    @PublishedApi
+    internal fun closedLate(e: Execution, end: Long, onThread: Boolean) {
+        if (!Profiler.logging) return
+        val how = (executionChanges.toLong() shl 1) or (if (onThread) 1L else 0L)
+        if (index >= 0) writeLate(e, end, how) else synchronized(Profiler.stray) { Profiler.stray.writeLate(e, end, how) }
+    }
+
+    /** Writes a close to the late list, grown as [write] grows the log, up to [LATE_CAP]. */
+    private fun writeLate(e: Execution, end: Long, how: Long) {
+        var a = late
+        var b = lateInfo
+        val w = lateWritten
+        if (w - lateReadSeen >= a.size) {
+            lateReadSeen = LATE_READ.getAcquire(this) as Long
+            if (w - lateReadSeen >= a.size) {
+                if (a.size >= LATE_CAP) {
+                    lateDropped++
+                    return
+                }
+                val a2 = arrayOfNulls<Execution>(a.size * 2)
+                val b2 = LongArray(a2.size * 2)
+                val am = (a.size - 1).toLong()
+                val bm = (a2.size - 1).toLong()
+                var q = lateReadSeen
+                while (q < w) {
+                    val i = (q and am).toInt()
+                    val j = (q and bm).toInt()
+                    a2[j] = a[i]
+                    b2[2 * j] = b[2 * i]
+                    b2[2 * j + 1] = b[2 * i + 1]
+                    q++
+                }
+                a = a2
+                b = b2
+                LATE_INFO.setRelease(this, b2)
+                LATE.setRelease(this, a2)
+            }
+        }
+        val i = (w and (a.size - 1).toLong()).toInt()
+        a[i] = e
+        b[2 * i] = end
+        b[2 * i + 1] = how
+        LATE_WRITTEN.setRelease(this, w + 1)
+    }
+
+    /**
      * How many times the execution the thread is inside has changed - its context's innermost, or its
      * context - so the sampler can take [current] and that execution as one instant.
      *
@@ -625,6 +705,23 @@ internal class OpSlot(
         @JvmStatic
         val LOG_READ: VarHandle =
             MethodHandles.lookup().findVarHandle(OpSlot::class.java, "logRead", Long::class.javaPrimitiveType)
+
+        /** [late], [lateInfo], [lateWritten] and [lateRead]: the thread writes the first three, the sampler the last. */
+        @JvmStatic
+        val LATE: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "late", Array<Execution?>::class.java)
+
+        @JvmStatic
+        val LATE_INFO: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "lateInfo", LongArray::class.java)
+
+        @JvmStatic
+        val LATE_WRITTEN: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "lateWritten", Long::class.javaPrimitiveType)
+
+        @JvmStatic
+        val LATE_READ: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "lateRead", Long::class.javaPrimitiveType)
 
         /** The count of execution changes. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
@@ -797,6 +894,21 @@ object Profiler {
     @Volatile
     @JvmField @field:JvmSynthetic
     internal var logging = false
+
+    /**
+     * The moment the sampler's next tick is due, as it last published it, or [Long.MAX_VALUE] with no session.
+     * An execution that closes past it closes while the sampler is behind, and is noted for that tick
+     * ([OpSlot.closedLate]). Read opaque at every coarse close: one load and one compare.
+     */
+    @JvmField @field:JvmSynthetic
+    internal var due: Long = Long.MAX_VALUE
+
+    @PublishedApi
+    @JvmField
+    internal val DUE: VarHandle = MethodHandles.lookup().findStaticVarHandle(Profiler::class.java, "due", Long::class.javaPrimitiveType)
+
+    @PublishedApi
+    internal inline fun dueOpaque(): Long = DUE.getOpaque() as Long
 
     /**
      * Slots retired while a session runs, for the sampler to read the last lines of their logs: a thread
@@ -1788,6 +1900,7 @@ object Profiler {
         // Before the sampler's first tick, which takes every log from where it stands then.
         retiredLogs.clear()
         logging = true
+        DUE.setOpaque(Long.MAX_VALUE)
         sampler = Sampler((tickMillis * 1_000_000).toLong(), wait, jitter, sampleState = sampleState)
             .also { it.start() }
         clock = ClockProbe().also { it.start() }
@@ -1815,6 +1928,7 @@ object Profiler {
         val s = checkNotNull(sampler) { "not sampling" }
         s.shutdown()
         logging = false
+        DUE.setOpaque(Long.MAX_VALUE)
         retiredLogs.clear()
         // Before the run is built: an op exited where it was not open and still open now fails it.
         strayFailure()?.let { imbalances.incrementAndGet(); s.fail(it) }

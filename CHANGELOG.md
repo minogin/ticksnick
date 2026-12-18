@@ -4,6 +4,13 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **A late tick credits each execution the time it was open.** A tick's samples stand for the time since the tick
+  before, and that time went whole to whatever was open when the sampler got there. When the sampler woke late,
+  every execution opened in the gap read the whole gap as its own, and those closed in it lost it: a hundred
+  queries opened together late in a 10 ms gap read up to 10 ms each too much. A tick half a step or more late
+  now stands for the moments that were due in its gap, and each execution gets the ones it was open at: from
+  its start, which it keeps, to its end, which a close notes while the sampler is behind. A coarse close checks
+  that with one load and one compare, under 1 ns. A tick on time counts as before.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

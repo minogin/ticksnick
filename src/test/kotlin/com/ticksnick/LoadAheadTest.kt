@@ -1,10 +1,11 @@
 package com.ticksnick
 
+import jdk.jfr.Event
+import jdk.jfr.Name
 import jdk.jfr.Recording
 import jdk.jfr.consumer.RecordingFile
 import java.nio.file.Files
 import java.time.Duration
-import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -21,6 +22,12 @@ private const val PART_MS = 20L
  */
 private const val TAIL_MS = 2_200L
 
+/** Every this many ticks one is held back, for what a late tick does. */
+private const val HELD_EVERY = 10L
+
+/** How long a held tick waits past its due, in nanoseconds: well past half a step, so it counts as late. */
+private const val HELD_NANOS = 3_000_000L
+
 /** Threads of the pool that hands strands between its threads. */
 private const val POOL_THREADS = 4
 
@@ -36,9 +43,16 @@ private const val PROGRAM_THREAD = "load-ahead-"
  * The program runs every kind of work the sampler reads, each part for a few ticks: ops nested on one
  * thread, fine ops in every form, strands on threads, handed between threads, waiting on no thread with
  * children, closed on no thread, a thread that ends, and a collection; then work on for two seconds, for what
- * the sampler does once a second.
+ * the sampler does once a second. Every tenth tick is held back, so the program's parts meet late ticks too.
  */
 class LoadAheadTest {
+
+    /**
+     * Where the session's program starts and ends, in the recording: JFR stamps it with the clock it stamps the
+     * class loads with. `Instant.now()` read beside them let a load made inside `start()` fall after it.
+     */
+    @Name("com.ticksnick.LoadAheadTest.Edge")
+    class Edge : Event()
 
     private val batch = Profiler.registerCoarse("la-batch")
     private val work = Profiler.registerCoarse("la-work")
@@ -95,18 +109,27 @@ class LoadAheadTest {
         val recording = Recording()
         recording.enable("jdk.ClassLoad").withThreshold(Duration.ZERO).withStackTrace()
         recording.enable("jdk.ClassDefine").withStackTrace()
+        recording.enable(Edge::class.java)
+        val first = Edge()
+        val last = Edge()
         recording.start()
+        holdTick = { k -> if (k % HELD_EVERY == 0L) HELD_NANOS else 0L }
         Profiler.start()
-        val from = Instant.now()
+        first.commit()
         program()
-        val to = Instant.now()
+        last.commit()
         Profiler.stop()
+        holdTick = null
         recording.stop()
         val file = Files.createTempFile("load-ahead", ".jfr")
         try {
             recording.dump(file)
-            val loads = RecordingFile.readAllEvents(file)
-                .filter { it.startTime >= from && it.startTime <= to }
+            val events = RecordingFile.readAllEvents(file)
+            val edges = events.filter { it.eventType.name == Edge::class.java.getAnnotation(Name::class.java).value }.map { it.startTime }.sorted()
+            assertEquals(2, edges.size, "the program's start and end in the recording")
+            val loads = events
+                .filter { it.eventType.name != Edge::class.java.getAnnotation(Name::class.java).value }
+                .filter { it.startTime >= edges[0] && it.startTime <= edges[1] }
                 .mapNotNull { e ->
                     val thread = e.thread?.javaName ?: return@mapNotNull null
                     val field = if (e.hasField("loadedClass")) "loadedClass" else "definedClass"

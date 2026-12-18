@@ -1,10 +1,12 @@
 package com.ticksnick
 
+import java.lang.Thread.onSpinWait
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletableFuture.delayedExecutor
 import java.util.concurrent.CompletableFuture.runAsync
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import kotlin.io.path.createTempDirectory
 import kotlin.math.abs
@@ -32,6 +34,15 @@ private const val SHORT_WAITS = 400
 private const val SHORT_MIN_MS = 40L
 private const val SHORT_MAX_MS = 60L
 
+/** The held-back tick's case: how many executions open in its gap, the hold, and how long they stay open, in ms. */
+private const val HELD_OPEN = 100
+private const val HOLD_MS = 10L
+private const val HELD_OPEN_MS = 100L
+
+/** The short executions inside a held-back tick's gap: how long each, in microseconds, and how much of the gap they fill. */
+private const val SHORT_IN_GAP_US = 200L
+private const val GAP_FILLED = 0.8
+
 /**
  * The most the many short waits may read off, on average per wait, in steps. Each wait's error is a step or less
  * at each end and averages out; a bias does not.
@@ -47,6 +58,7 @@ class SampledTimeTest {
 
     @AfterTest
     fun stopSampling() {
+        holdTick = null
         try {
             Profiler.stop()
         } catch (_: IllegalStateException) {
@@ -248,6 +260,85 @@ class SampledTimeTest {
             q.spanSumNanos.toDouble(), q.offOwnTicks * run.sampleNanos,
             SHORT_WAITS * MEAN_ERROR + 3 * 0.41 * sqrt(SHORT_WAITS.toDouble()), "$SHORT_WAITS waits, summed",
         )
+    }
+
+    /**
+     * A hundred queries sent together at the end of a late tick's gap, as a scheduler keeping the sampler off a core
+     * makes one, held 10 ms here: each reads the time it was out. A tick stands for the time since the tick before;
+     * counted whole for an execution that opened at its end, it would give each query the 10 ms before its send.
+     */
+    @Test
+    fun `executions opened together late in a late tick's gap read the time they were open`() {
+        val gap = CountDownLatch(1)
+        val held = 10L
+        var holdFrom = 0L
+        Profiler.start()
+        holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown() } else 0L }
+        gap.await()
+        // The gap's last step: the tick comes a step or so after the hold.
+        while (System.nanoTime() - holdFrom < HOLD_MS * STEP) onSpinWait()
+        op(batch) {
+            List(HELD_OPEN) { strand() }.map { s ->
+                s.open(query)
+                runAsync({ s.close(query) }, delayedExecutor(HELD_OPEN_MS, MILLISECONDS))
+            }.forEach { it.join() }
+        }
+        val run = Profiler.stop()
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        close(q.spanSumNanos.toDouble() / HELD_OPEN, q.offOwnTicks * run.sampleNanos / HELD_OPEN, ENDS, "a query, on average")
+    }
+
+    /**
+     * A hundred queries replied to together in the middle of a late tick's gap, held 10 ms here: each reads the time
+     * it was out. Its reply came before the tick, so the tick does not find it open; counted only by what the tick
+     * finds, each query would lose the half of the gap it waited through.
+     */
+    @Test
+    fun `executions closed together in a late tick's gap read the time they were open`() {
+        val gap = CountDownLatch(1)
+        val held = 10L
+        var holdFrom = 0L
+        Profiler.start()
+        holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown() } else 0L }
+        op(batch) {
+            val sent = List(HELD_OPEN) { strand().also { it.open(query) } }
+            gap.await()
+            while (System.nanoTime() - holdFrom < HOLD_MS * STEP / 2) onSpinWait()
+            sent.forEach { it.close(query) }
+            // The late tick comes after the hold: a session stopped before it would never take it.
+            Thread.sleep(2 * HOLD_MS)
+        }
+        val run = Profiler.stop()
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        close(q.spanSumNanos.toDouble() / HELD_OPEN, q.offOwnTicks * run.sampleNanos / HELD_OPEN, ENDS, "a query, on average")
+    }
+
+    /**
+     * Steps of 0.2 ms one after the other on a thread, all inside a late tick's gap, held 10 ms here: together they
+     * read the time they ran. None is open when the tick comes; counted only by what the tick finds, they would read
+     * nothing, and the batch around them all of it.
+     */
+    @Test
+    fun `short executions inside a late tick's gap read the time they ran, together`() {
+        val gap = CountDownLatch(1)
+        val held = 10L
+        var holdFrom = 0L
+        Profiler.start()
+        holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown() } else 0L }
+        op(batch) {
+            gap.await()
+            val until = holdFrom + (HOLD_MS * STEP * GAP_FILLED).toLong()
+            while (System.nanoTime() < until) {
+                op(query) {
+                    val end = System.nanoTime() + SHORT_IN_GAP_US * 1000
+                    while (System.nanoTime() < end) onSpinWait()
+                }
+            }
+            Thread.sleep(2 * HOLD_MS)
+        }
+        val run = Profiler.stop()
+        val st = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        close(st.spanSumNanos.toDouble(), st.inclusiveHits * run.sampleNanos, ENDS, "the steps, summed")
     }
 
     /**

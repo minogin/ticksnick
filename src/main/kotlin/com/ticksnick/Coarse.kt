@@ -810,7 +810,10 @@ internal inline fun OpSlot.closeCoarse(ctx: Execution, recorded: (CoarsePath?, L
     // window is a nanosecond or two against a 1 ms sampling step, so swapping these two lines
     // leaves the suite green.
     ctx.markClosed()
-    val nanos = System.nanoTime() - ctx.startNanos
+    val end = System.nanoTime()
+    val nanos = end - ctx.startNanos
+    // Past the moment the next tick was due: the sampler is behind, and that tick needs to know this one closed.
+    if (end > Profiler.dueOpaque()) closedLate(ctx, end, onThread = true)
     recorded(recordSpan(ctx, nanos), nanos)
     flushCounts(ctx)
 }
@@ -871,7 +874,9 @@ internal fun OpSlot.closeInStrand(c: Strand, type: Int, key: Any?) {
     } while (!Strand.INNERMOST.compareAndSet(c, e, e.parent))
     // After the strand lets it go, as in [closeCoarse].
     e.markClosed()
-    val nanos = System.nanoTime() - e.startNanos
+    val end = System.nanoTime()
+    val nanos = end - e.startNanos
+    if (end > Profiler.dueOpaque()) closedLate(e, end, onThread = false)
     val node = recordSpan(e, nanos)
     if (key != null && node != null && nanos > node.slowFloor) keyOf { key }?.let { node.recordSlow(nanos, it) }
     tellSampler(c)

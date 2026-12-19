@@ -14,6 +14,13 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   time: in such a tick, an execution counts on a thread only from the last close there of an execution not under
   it, and before that as waiting on no thread. So a pool thread that runs one coroutine's op to its end and takes
   up another's, open since before the gap, counts its time once, and `Peak threads` counts it as one thread.
+- **A strand that moves while the sampler reads the threads counts once.** A strand a thread let go of after the
+  sampler read the waiting strands, and before it reached that thread, was counted nowhere that tick; one taken up
+  in that time was counted both waiting and on its thread. On their own time the two evened out, but the count of
+  executions open lost the first: 64 strands handed between 8 threads in turns of 50 us read 2.2% fewer open at
+  once, and so a fork's `Wall`, its time over that count, read longer than the op it ran in. Now the sampler reads
+  the threads' new lines once more after the walk and counts a strand it missed as waiting, and one it found on a
+  thread is not counted waiting too.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

@@ -1102,6 +1102,56 @@ internal class Sampler(
         }
     }
 
+    // A strand moves while the walk reads the threads. The tables are brought up to date before the walk, and the walk
+    // reads one thread after another: a strand a thread lets go of after the tables were read, and before the walk
+    // reached that thread, is on no thread the walk sees and in no table; one a thread takes up from the tables in
+    // that time is in both. Each execution counts once a tick: the walk takes off what the tables will add for one it
+    // finds on a thread, and [catchMoves] counts one it missed as waiting on no thread.
+
+    /**
+     * Counts, on no thread, the strands the walk missed this tick: each one whose thread wrote a line since the tables
+     * were read, whose innermost execution the walk did not find and the tables do not hold. Reads the lines and
+     * leaves them, for the next tick's [followOff].
+     */
+    private fun catchMoves(w: Long) {
+        val ceiling = Profiler.slotCeiling()
+        for (i in 0..ceiling) {
+            val s = listAt(i, ceiling) ?: continue
+            val wr = OpSlot.LOG_WRITTEN.getAcquire(s) as Long
+            var r = s.logRead
+            if (r >= wr) continue
+            val a = OpSlot.LOG.getAcquire(s) as Array<Strand?>
+            val m = (a.size - 1).toLong()
+            while (r < wr) {
+                val c = a[(r and m).toInt()]
+                r++
+                if (c != null) catchMissed(c, w)
+            }
+        }
+    }
+
+    /** Counts [c]'s open executions on no thread this tick, if neither the walk nor the tables counted them. See [catchMoves]. */
+    private fun catchMissed(c: Strand, w: Long) {
+        val top = Strand.INNERMOST.getOpaque(c) as Execution? ?: return
+        val bottom = c.bottom
+        if (top === bottom || top.isClosed() || top.nodeStamp == ticks || held(top)) return
+        var e: Execution? = top
+        var d = 0
+        while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
+            val node = e.path
+            if (node != null && e.nodeStamp != ticks && !held(e)) {
+                e.nodeStamp = ticks
+                val we = if (momN == 0) w else covOpen(e.startNanos, w)
+                node.instanceTicks += we
+                if (e === top) node.offOwnTicks += we
+                val more = widen(e.parent ?: ROOT, e.type, we)
+                if (more > 0 && !kidsHeld(e.parent, e.type)) node.coveredTicks += more
+            }
+            e = e.parent
+            d++
+        }
+    }
+
     /** Executions the tables count open, and nodes they hold something on: for tests, once the sampler has stopped. */
     internal fun offHeld(): Int = offNodes.sumOf { it.offExecs }
     internal fun offNodeCount(): Int = offNodes.size
@@ -1559,6 +1609,8 @@ internal class Sampler(
                                 p.nodeStamp = ticks
                                 // One the tables count, on no thread when last they heard, is theirs this tick; and so
                                 // is a parent they hold a child of this path under.
+                                // Taken up after the tables were read, which count it waiting this tick: on a thread instead.
+                                if (p === ctx && pairedContext != null && counted(pairedContext) === p) node.offOwnTicks -= wp
                                 if (!held(p)) {
                                     node.instanceTicks += wp
                                     val more = widen(p.parent ?: ROOT, pt, wp)
@@ -1672,6 +1724,7 @@ internal class Sampler(
             // Strands closed from threads the walk does not read, on no thread: their late lists are the stray's.
             val strayCloses = drainLate(Profiler.stray, 0, offOnly = true)
             if (strayCloses > 0) creditClosed(strayCloses, null, waiting = true)
+            catchMoves(w)
             countOff(w)
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live

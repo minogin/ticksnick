@@ -6,8 +6,10 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletableFuture.delayedExecutor
 import java.util.concurrent.CompletableFuture.runAsync
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.math.abs
@@ -46,6 +48,12 @@ private const val GAP_FILLED = 0.8
 
 /** The strands one thread takes up in turn in a held-back tick's gap: how long the last stays on it past the hold, in steps. */
 private const val PAST_HOLD_STEPS = 3L
+
+/** Strands handed between threads from a queue: how many, the threads, a turn on a thread in microseconds, and how long, in ms. */
+private const val HANDED_STRANDS = 64
+private const val HANDING_THREADS = 8
+private const val TURN_US = 50L
+private const val HANDING_MS = 1000L
 
 /**
  * The most the many short waits may read off, on average per wait, in steps. Each wait's error is a step or less
@@ -368,6 +376,44 @@ class SampledTimeTest {
     fun `a thread that closes several strands' executions in a late tick's gap is one thread at once`() {
         val (run, _) = strandsTakenUpInGap(3)
         assertEquals(1, run.coarse.first { it.name == "sampled-query" }.selfPeak, "the most threads in a query at one tick")
+    }
+
+    /**
+     * Strands handed between threads as a pool hands coroutines: 64 queries open in strands of their own, taken up
+     * from a queue by 8 threads in turns of 50 us. Each query counts once a tick, on a thread or on no thread, so the
+     * queries read the time they were open: a strand that moves while the sampler reads the threads is neither
+     * missed nor counted twice.
+     */
+    @Test
+    fun `strands handed between threads read the time they were open`() {
+        val queue = ConcurrentLinkedQueue<Strand>()
+        val done = AtomicBoolean(false)
+        Profiler.start()
+        op(batch) {
+            val sent = List(HANDED_STRANDS) { strand().also { it.open(query) } }
+            queue.addAll(sent)
+            val threads = List(HANDING_THREADS) {
+                thread {
+                    while (!done.get()) {
+                        val s = queue.poll() ?: continue
+                        s.mount {
+                            val until = System.nanoTime() + TURN_US * 1000
+                            while (System.nanoTime() < until) onSpinWait()
+                        }
+                        queue.add(s)
+                    }
+                }
+            }
+            Thread.sleep(HANDING_MS)
+            done.set(true)
+            threads.forEach { it.join() }
+            sent.forEach { it.close(query) }
+        }
+        val run = Profiler.stop()
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        val allowed = HANDED_STRANDS * ENDS
+        close(q.spanSumNanos.toDouble(), q.instanceTicks * run.sampleNanos, allowed, "the queries' ticks, summed")
+        close(q.spanSumNanos.toDouble(), (q.ownFineCovered.sum() + q.offOwnTicks) * run.sampleNanos, allowed, "the queries, on a thread and off")
     }
 
     /**

@@ -430,8 +430,10 @@ internal class Sampler(
                 coarseSelfActiveTicks[t] += q - coarseSelfMax[t]
                 coarseSelfMax[t] = q
             }
-            coarseSelfInsideThisTick[t]++
+            // One more thread, not one more execution: a thread credits several in one late tick, in turn.
+            if (coarseSelfVisitAt[t] != visit) coarseSelfInsideThisTick[t]++
         }
+        coarseSelfVisitAt[t] = visit
         if (coarseSelfInsideThisTick[t] > coarseSelfPeak[t]) coarseSelfPeak[t] = coarseSelfInsideThisTick[t]
         return q
     }
@@ -473,12 +475,22 @@ internal class Sampler(
     /** The most a type, its own work, and no op stood for this tick, for the counts once per tick. */
     private val coarseActiveMax = LongArray(MAX_COARSE_TYPES)
     private val coarseSelfMax = LongArray(MAX_COARSE_TYPES)
+
+    /** Which thread's visit last did each type's own work, so [coarseSelfPeak] counts threads: see [visit]. */
+    private val coarseSelfVisitAt = LongArray(MAX_COARSE_TYPES) { -1L }
+
+    /** A number for each thread's visit in each tick's walk. */
+    private var visit = 0L
     private var noOpMax = 0L
 
     /** Closes this visit keeps from a thread's late list: the execution, the part of the tick it stands for, on a thread or not. */
     private var clX = arrayOfNulls<Execution>(64)
     private var clW = LongArray(64)
     private var clOn = BooleanArray(64)
+
+    /** Each close's end, and the start of the part of the tick it stands for on its thread: see [clipTurns]. */
+    private var clE = LongArray(64)
+    private var clS = LongArray(64)
 
     /**
      * Reads the executions [s]'s thread closed while this sampler was behind ([OpSlot.closedLate]) and keeps those
@@ -510,21 +522,68 @@ internal class Sampler(
                 clX = clX.copyOf(k * 2)
                 clW = clW.copyOf(k * 2)
                 clOn = clOn.copyOf(k * 2)
+                clE = clE.copyOf(k * 2)
+                clS = clS.copyOf(k * 2)
             }
             clX[k] = x
             clW[k] = cx
             clOn[k] = on
+            clE[k] = info[2 * i]
+            clS[k] = x.startNanos
             k++
         }
         OpSlot.LATE_READ.setRelease(s, r)
         return k
     }
 
-    /** The time the [k] closes kept held [p]'s place as the innermost: its children among them, on a thread if [on], else on none. */
-    private fun closedUnder(p: Execution, k: Int, on: Boolean): Long {
+    /**
+     * The time the [k] closes kept held [p]'s place as the innermost: its children among them, on a thread if [on],
+     * else on none, each from [from] on, where [p]'s part of the tick on this thread begins.
+     */
+    private fun closedUnder(p: Execution, k: Int, on: Boolean, from: Long = Long.MIN_VALUE): Long {
         var t = 0L
-        for (i in 0 until k) if (clOn[i] == on && clX[i]!!.parent === p) t += clW[i]
+        for (i in 0 until k) {
+            if (clOn[i] != on || clX[i]!!.parent !== p) continue
+            t += if (from <= clS[i]) clW[i] else covClosed(from, clE[i])
+        }
         return t
+    }
+
+    // A thread takes up strands in turn: a late tick's gap can hold the end of one strand's turn and the start of
+    // another's, as a pool thread runs one coroutine and then the next. An execution is credited the moments it was
+    // open at, but this thread was in it only since the last close, on this thread, of an execution not under it:
+    // before that close the thread was in that other execution. Without this, a thread that closed one coroutine's
+    // op and took up another's, open since before the gap, would count the gap's first part twice.
+
+    /** Whether [x] is [p] or under it. */
+    private fun under(x: Execution, p: Execution): Boolean {
+        var e: Execution? = x
+        var d = 0
+        while (e != null && d < MAX_COARSE_DEPTH) {
+            if (e === p) return true
+            e = e.parent
+            d++
+        }
+        return false
+    }
+
+    /** Where [p]'s part of this tick on the thread begins: the last of the first [k] closes on it not under [p]. */
+    private fun turnFrom(p: Execution, k: Int): Long {
+        var from = Long.MIN_VALUE
+        for (i in 0 until k) if (clOn[i] && clE[i] > from && !under(clX[i]!!, p)) from = clE[i]
+        return from
+    }
+
+    /** Each of the [k] closes on the thread stands for the part of the tick from its start or its turn's, whichever is later. */
+    private fun clipTurns(k: Int) {
+        for (i in 1 until k) {
+            if (!clOn[i]) continue
+            val x = clX[i]!!
+            val from = turnFrom(x, i)
+            if (from <= clS[i]) continue
+            clS[i] = from
+            clW[i] = covClosed(from, clE[i])
+        }
     }
 
     /** Whether [e] is among the [k] closes kept, or in the chain from [ctx] up. */
@@ -571,7 +630,7 @@ internal class Sampler(
             val cx = clW[i]
             val node = x.path
             if (clOn[i]) {
-                val own = cx - closedUnder(x, k, true)
+                val own = cx - closedUnder(x, k, true, clS[i])
                 if (own > 0) closedMine += ownTime(x, x.context, fine, true, waiting, own)
                 if (node != null) {
                     node.inclusiveHits += cx
@@ -1361,6 +1420,7 @@ internal class Sampler(
                 val owner = s.thread.get()
                 if (owner == null || !owner.isAlive) continue
                 live++
+                visit++
                 // The fine label and the coarse execution as one instant: read between two reads of
                 // the slot's count of execution changes, and again if a change fell between them. Read
                 // apart, a thread caught in a label could close the label and its coarse execution
@@ -1426,6 +1486,7 @@ internal class Sampler(
                 val fine = if (c < 0) NO_OP_INDEX else c
                 // On a late tick, what this thread closed in its gap, which the chain no longer shows: see [moments].
                 val closes = drainLate(s, pairedBefore, offOnly = false)
+                if (closes > 1) clipTurns(closes)
                 // How much of the tick this thread had a coarse execution open, and was in one of its own strand's,
                 // the innermost, under no fine label: the rest is in no op. On a tick on time, all of it or none.
                 var inCoarse = 0L
@@ -1465,28 +1526,32 @@ internal class Sampler(
                         val pt = p.type
                         val stale = stale(p, s, ctx)
                         val wp = if (momN == 0) w else covOpen(p.startNanos, w)
+                        // Of that, the part this thread was in it: from its turn on, if another strand's execution
+                        // closed on this thread in the gap. Its thread-time is this; it was open all of [wp].
+                        val from = if (closes > 0) turnFrom(p, closes) else Long.MIN_VALUE
+                        val wq = if (from <= p.startNanos) wp else covOpen(from, w)
                         // Its own work on its own strand, running or waiting - a caller parked on a join waits there,
                         // and that is its own time. A fork with no execution of its own open is beside it, not in it,
                         // and none of its time: that work is in no op, `(no op)` in the own table.
-                        val own = wp - below - (if (closes > 0) closedUnder(p, closes, true) else 0L)
+                        val own = wq - below - (if (closes > 0) closedUnder(p, closes, true, from) else 0L)
                         // The fine label read is the innermost's: a parent's own part of a late tick, the moments
                         // none of its children was open, goes under no label (see creditClosed).
                         if (own > 0 && !stale) {
                             mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, c < 0, waiting, own)
                             else ownTime(p, pairedContext, NO_OP_INDEX, true, waiting, own)
                         }
-                        below = wp
-                        inCoarse = wp
+                        below = wq
+                        inCoarse = wq
                         // The node: every execution in the chain is its own path, so each is credited, with no
                         // once-per-type rule to apply. Skipped when stale, for the reason the per-type counters skip it.
                         val node = p.path
                         if (node != null && !stale) {
-                            node.inclusiveHits += wp
-                            if (!waiting) node.runningInclusiveHits += wp
+                            node.inclusiveHits += wq
+                            if (!waiting) node.runningInclusiveHits += wq
                             // Working: once per execution per tick that something under it ran.
                             if (!waiting && p.runStamp != ticks) {
                                 p.runStamp = ticks
-                                node.workingTicks += wp
+                                node.workingTicks += wq
                             }
                             // Once per execution per tick, and once per parent execution per tick: the two counts
                             // whose ratio is how many ran at a time under the same parent - CoarseNode.parallel.
@@ -1498,10 +1563,12 @@ internal class Sampler(
                                     node.instanceTicks += wp
                                     val more = widen(p.parent ?: ROOT, pt, wp)
                                     if (more > 0 && !kidsHeld(p.parent, pt)) node.coveredTicks += more
+                                    // Before its turn on this thread, the innermost of its strand waited on no thread.
+                                    if (p === ctx && wq < wp && p.ownsWorkOn(pairedContext)) node.offOwnTicks += wp - wq
                                 }
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
-                            f[fine] += wp
+                            f[fine] += wq
                             if (pausedNanos > 0 && chargePause(node.pathId)) node.pausedNanos += pausedNanos
                         }
                         // Recorded in the chain either way, stale or not, so that a type appearing twice at different
@@ -1514,23 +1581,23 @@ internal class Sampler(
                         }
                         if (at < 0) {
                             chain[n] = pt
-                            chainW[n] = wp
+                            chainW[n] = wq
                             chainStale[n] = stale
                             n++
                             if (stale) {
-                                coarseStaleHits[pt] += wp
+                                coarseStaleHits[pt] += wq
                                 anyStale = true
                             } else {
                                 // The pair, and the whole reason both halves are read in one visit. Stamped on the
                                 // instance, so an execution occupied by four threads at one tick counts once in the
                                 // instances and four times in the hits. That ratio is the parallelism.
-                                typeInclusive(p, pt, fine, waiting, wp, wp, first = true)
+                                typeInclusive(p, pt, fine, waiting, wq, wq, first = true)
                             }
-                        } else if (wp > chainW[at]) {
-                            val more = wp - chainW[at]
-                            chainW[at] = wp
+                        } else if (wq > chainW[at]) {
+                            val more = wq - chainW[at]
+                            chainW[at] = wq
                             if (chainStale[at]) coarseStaleHits[pt] += more
-                            else typeInclusive(p, pt, fine, waiting, more, wp, first = false)
+                            else typeInclusive(p, pt, fine, waiting, more, wq, first = false)
                         }
                         p = p.parent
                         d++

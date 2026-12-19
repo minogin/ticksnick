@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture.delayedExecutor
 import java.util.concurrent.CompletableFuture.runAsync
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -42,6 +43,9 @@ private const val HELD_OPEN_MS = 100L
 /** The short executions inside a held-back tick's gap: how long each, in microseconds, and how much of the gap they fill. */
 private const val SHORT_IN_GAP_US = 200L
 private const val GAP_FILLED = 0.8
+
+/** The strands one thread takes up in turn in a held-back tick's gap: how long the last stays on it past the hold, in steps. */
+private const val PAST_HOLD_STEPS = 3L
 
 /**
  * The most the many short waits may read off, on average per wait, in steps. Each wait's error is a step or less
@@ -339,6 +343,62 @@ class SampledTimeTest {
         val run = Profiler.stop()
         val st = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
         close(st.spanSumNanos.toDouble(), st.inclusiveHits * run.sampleNanos, ENDS, "the steps, summed")
+    }
+
+    /**
+     * Two strands taken up in turn by one thread in a late tick's gap, held 10 ms here, as a pool thread runs two
+     * coroutines: the first one's query closes halfway through the gap, the second's runs past the tick. Both queries
+     * were sent before the gap. The thread is counted once: the second query was not on it before the first closed,
+     * so that part of the gap is its time on no thread, and none of the thread's.
+     */
+    @Test
+    fun `a thread that takes up another strand in a late tick's gap is counted once`() {
+        val (run, onThread) = strandsTakenUpInGap(2)
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        close(onThread.toDouble(), q.inclusiveHits * run.sampleNanos, ENDS, "the thread's time in the queries")
+        close(q.spanSumNanos.toDouble(), (q.inclusiveHits + q.offOwnTicks) * run.sampleNanos, 2 * ENDS, "the queries, on a thread and off")
+    }
+
+    /**
+     * Three strands taken up in turn by one thread in a late tick's gap, held 10 ms here: the thread closes two
+     * strands' queries in the gap and is in the third's at the tick. One thread was ever in a query, so `Peak
+     * threads` reads 1, not one for each execution the tick credited.
+     */
+    @Test
+    fun `a thread that closes several strands' executions in a late tick's gap is one thread at once`() {
+        val (run, _) = strandsTakenUpInGap(3)
+        assertEquals(1, run.coarse.first { it.name == "sampled-query" }.selfPeak, "the most threads in a query at one tick")
+    }
+
+    /**
+     * Sends [strands] queries, each in a strand of its own under a batch, then holds a tick back 10 ms; in its gap
+     * one thread takes the strands up in turn, closing each query on the thread after its share of the gap, the
+     * last past the tick. Returns the run and the time the thread spent in the queries.
+     */
+    private fun strandsTakenUpInGap(strands: Int): Pair<Run, Long> {
+        val gap = CountDownLatch(1)
+        val held = 10L
+        var holdFrom = 0L
+        var onThread = 0L
+        Profiler.start()
+        op(batch) {
+            val sent = List(strands) { strand().also { it.open(query) } }
+            holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown() } else 0L }
+            thread {
+                gap.await()
+                val from = System.nanoTime()
+                sent.forEachIndexed { i, s ->
+                    val until = if (i == sent.lastIndex) holdFrom + HOLD_MS * STEP + PAST_HOLD_STEPS * STEP
+                    else holdFrom + (i + 1) * HOLD_MS * STEP / strands
+                    s.mount {
+                        while (System.nanoTime() < until) onSpinWait()
+                        exit(query)
+                    }
+                }
+                onThread = System.nanoTime() - from
+            }.join()
+        }
+        return Profiler.stop() to onThread
     }
 
     /**

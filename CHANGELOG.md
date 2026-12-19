@@ -10,7 +10,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   queries opened together late in a 10 ms gap read up to 10 ms each too much. A tick half a step or more late
   now stands for the moments that were due in its gap, and each execution gets the ones it was open at: from
   its start, which it keeps, to its end, which a close notes while the sampler is behind. A coarse close checks
-  that with one load and one compare, under 1 ns. A tick on time counts as before.
+  that with one load and one compare, under 1 ns. A tick on time counts as before. A thread is in one strand at a
+  time: in such a tick, an execution counts on a thread only from the last close there of an execution not under
+  it, and before that as waiting on no thread. So a pool thread that runs one coroutine's op to its end and takes
+  up another's, open since before the gap, counts its time once, and `Peak threads` counts it as one thread.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

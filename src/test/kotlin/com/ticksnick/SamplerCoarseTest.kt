@@ -120,6 +120,30 @@ class SamplerCoarseTest {
     }
 
     /**
+     * A task that outlives the request it was made under, in an op of its own: a coroutine launched and not joined.
+     * The op's row has all its time, so none is counted stale but what falls between the mount and the op.
+     */
+    @Test
+    fun `work in an op of its own under a closed execution is counted whole and not stale`() {
+        val request = Profiler.registerCoarse("sampler-stale")
+        val task = Profiler.registerCoarse("sampler-churn")
+        Profiler.start(tickMillis = 1.0)
+        val ctx = assertNotNull(op(request) { Profiler.currentExecution() })
+        val worker = onThread("outliving-worker") {
+            strand(ctx).mount { op(task) { spinFor(holdNanos) } }
+        }
+        worker.start()
+        worker.join()
+        val report = Profiler.stop()
+
+        assertNull(report.failure)
+        val row = report.coarse.first { it.name == "sampler-churn" }
+        assertTrue(row.inclusiveHits * report.sampleNanos > 0.9 * row.spanSumNanos, "its op holds ${row.inclusiveHits} of ${row.spanSumNanos} ns")
+        assertTrue(report.staleExecutionShare < 0.05, "${report.staleExecutionShare} of the coarse time read stale")
+        assertEquals(0L, row.staleHits, "the op itself read stale")
+    }
+
+    /**
      * A thread that closes its own executions must never be counted stale.
      *
      * The sampler reads a thread's context and reads the closed flag microseconds later. A thread

@@ -1249,11 +1249,15 @@ internal class Sampler(
      *
      * It is also the failure mode that handing work over makes possible: an execution no task works
      * within on another thread cannot outlive its owner's span.
+     *
+     * Only for work with no open op of its own. A fork in an op of its own that outlives its origin, as a
+     * coroutine launched and not joined, is shown whole on that op's row, beside the origin: the origin's row
+     * leaves it out from its end on, as it should, and nothing is lost or said.
      */
     internal val coarseStaleHits = LongArray(MAX_COARSE_TYPES)
 
     /**
-     * Samples that caught a thread under at least one closed execution, counted **once per sample**.
+     * Samples that caught a thread whose innermost execution had closed, counted **once per sample**.
      *
      * Deliberately not the sum of [coarseStaleHits], which counts per type: a sample under a closed
      * request containing a closed sub-operation is two entries there and one thread here. Only the
@@ -1619,11 +1623,13 @@ internal class Sampler(
                     var p: Execution? = ctx
                     var d = 0
                     var n = 0
-                    var anyStale = false
+                    // The innermost one closed: work in no op of its own, still going on within one that ended.
+                    var late = false
                     var below = 0L
                     while (p != null && d < MAX_COARSE_DEPTH) {
                         val pt = p.type
                         val stale = stale(p, s, ctx)
+                        if (p === ctx) late = stale
                         val wp = if (momN == 0) w else covOpen(p.startNanos, w)
                         // Of that, the part this thread was in it: from its turn on, if another strand's execution
                         // closed on this thread in the gap. Its thread-time is this; it was open all of [wp].
@@ -1686,8 +1692,7 @@ internal class Sampler(
                             chainStale[n] = stale
                             n++
                             if (stale) {
-                                coarseStaleHits[pt] += wq
-                                anyStale = true
+                                if (late) coarseStaleHits[pt] += wq
                             } else {
                                 // The pair, and the whole reason both halves are read in one visit. Stamped on the
                                 // instance, so an execution occupied by four threads at one tick counts once in the
@@ -1697,13 +1702,13 @@ internal class Sampler(
                         } else if (wq > chainW[at]) {
                             val more = wq - chainW[at]
                             chainW[at] = wq
-                            if (chainStale[at]) coarseStaleHits[pt] += more
-                            else typeInclusive(p, pt, fine, waiting, more, wq, first = false)
+                            if (!chainStale[at]) typeInclusive(p, pt, fine, waiting, more, wq, first = false)
+                            else if (late) coarseStaleHits[pt] += more
                         }
                         p = p.parent
                         d++
                     }
-                    if (anyStale) staleExecutionHits += w
+                    if (late) staleExecutionHits += w
                     else if (pausedNanos > 0) chargeOwnPause(ctx, pairedContext)
                 }
                 if (closes > 0) {

@@ -341,6 +341,15 @@ class CoarseTest {
         assertTrue(r.staleExecutionShare <= 1.0, "a share of thread-time exceeded all of it")
     }
 
+    /** A sample or two by chance is no news: said from 1% of the coarse time on. */
+    @Test
+    fun `stale time is said from one percent`() {
+        val c = stat(count = 10, sumNanos = 10_000_000, hits = 990, running = 990, instanceTicks = 990, staleHits = 9)
+        fun said(stale: Long) = report(listOf(c), staleExecutionHits = stale, coarseSampleHits = 1_000).warnings().any { it.kind == Kind.STALE_TIME }
+        assertTrue(!said(9), "0.9% was said")
+        assertTrue(said(10), "1% was not said")
+    }
+
     @Test
     fun `no coarse samples is a stale share of zero rather than a division by zero`() {
         val r = report(emptyList(), staleExecutionHits = 0, coarseSampleHits = 0)

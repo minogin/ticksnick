@@ -1811,7 +1811,7 @@ class Run internal constructor(
                     add(Warning(Kind.COARSE_OPEN_AT_END, words(code(name)), figure(n.toDouble(), ::countText)))
             }
             // Attribution invented, not lost.
-            if (staleExecutionHits > 0) add(
+            if (staleExecutionShare >= STALE_MIN_SHARE) add(
                 Warning(
                     Kind.STALE_TIME, figure(staleExecutionShare, ::shareText),
                     words(coarse.maxByOrNull { it.staleHits }?.takeIf { it.staleHits > 0 }?.let { code(it.name) } ?: ""),
@@ -1956,6 +1956,12 @@ class Run internal constructor(
          * warning.
          */
         internal const val OUTSIDE_COARSE_MIN_SHARE = 0.01
+
+        /**
+         * [staleExecutionShare] from which the report says it. A coroutine that outlives the op it was launched in is
+         * for microseconds in no op of its own, before its op and after it, and a sample may fall there by chance.
+         */
+        internal const val STALE_MIN_SHARE = 0.01
 
         /** Below this many ticks, an empty table is the run being short rather than a finding. */
         internal const val MIN_TICKS_FOR_A_TABLE = 50

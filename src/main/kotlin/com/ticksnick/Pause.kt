@@ -233,18 +233,20 @@ internal class Pauses internal constructor(
     /**
      * What is wrong with the split, if anything, and a healthy run has none: a disagreement between
      * the sampler and the JVM is the one case where the first line's figure is not the whole story.
-     * To a user every case means one thing, pause time inside the operations' times, so there are two
-     * kinds: the one with a fix, a sampler that does not spin ([wait]), and the rest, with how much
-     * of [wallNanos] it is.
+     * Pause time inside the operations' times is two kinds: the one with a fix, a sampler that does not
+     * spin ([wait]), and the rest, with how much of [wallNanos] it is. Late ticks the JVM's collections do
+     * not explain are a third: most likely the sampler alone waited for a core while the threads ran on, so
+     * their time is work, and what suffers is how finely it was sampled.
      */
     fun warnings(wait: WaitStrategy?, wallNanos: Long): List<Warning> {
         if (!measured) return listOf(Warning(Kind.PAUSES_NOT_MEASURED, words((wait ?: WaitStrategy.PARK).name)))
-        fun inTimes(nanos: Long) = listOf(
+        fun said(kind: Kind, nanos: Long) = listOf(
             Warning(
-                Kind.PAUSES_IN_TIMES, figure(nanos.toDouble(), ::duration),
+                kind, figure(nanos.toDouble(), ::duration),
                 figure(if (wallNanos > 0) nanos.toDouble() / wallNanos else Double.NaN, ::shareText),
             )
         )
+        fun inTimes(nanos: Long) = said(Kind.PAUSES_IN_TIMES, nanos)
         // Collections the sampler could not see, each shorter than a step: real pauses, left in active
         // time all the same, since nothing here measured them but the JVM's word for it.
         if (pauses == 0L) return if (gcNanos > slack(gcNanos)) inTimes(gcNanos) else emptyList()
@@ -253,7 +255,7 @@ internal class Pauses internal constructor(
         return when {
             // The two are the same quantity measured from opposite sides, and they agree to a
             // percent when the pauses were collections. Said only when they do not.
-            pausedNanos - gcNanos > slack(pausedNanos) -> inTimes(pausedNanos - gcNanos)
+            pausedNanos - gcNanos > slack(pausedNanos) -> said(Kind.SAMPLER_LATE, pausedNanos - gcNanos)
             gcNanos - pausedNanos > slack(gcNanos) -> inTimes(gcNanos - pausedNanos)
             else -> emptyList()
         }

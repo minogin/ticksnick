@@ -299,14 +299,20 @@ class PauseTest {
 
     /**
      * The split shows what was confirmed, so the page agrees with itself: the active time on the
-     * first line is the active time the duty cycle divides by. What the sampler lost beyond that is
-     * named, and said to be in active time, rather than dropped.
+     * first line is the active time the duty cycle divides by. What the sampler lost beyond that is most
+     * likely its own wait for a core, with the threads running on: active time, and not called a pause.
      */
     @Test
-    fun `paused time the JVM did not count as collection stays in active time and is called out`() {
+    fun `lateness the JVM did not count as collection stays in active time and is the sampler's, not a pause`() {
         val p = pause(5 * second, 10, 1 * second, gc = 1 * second)
         assertTrue("60.0s = 59.0s active + 1.00s paused" in wallOf(p, 60 * second), wallOf(p, 60 * second))
-        assertEquals(listOf("Paused: 4.00s of pauses, 6.67% of the run, are counted as work in the times below"), p.said())
+        val late = { time: String, share: String ->
+            listOf("Sampler: it ran late for $time, $share of the run, most likely waiting for a free core, so the times below are less exact - leave it a core, run fewer threads")
+        }
+        assertEquals(late("4.00s", "6.67%"), p.said())
+        // With no collection at all, and past the margin only.
+        assertEquals(late("280ms", "0.467%"), pause(280 * ms, 20, 30 * ms, gc = 0).said())
+        assertTrue(pause(40 * ms, 5, 20 * ms, gc = 0).said().isEmpty(), "lateness within the margin printed a warning")
     }
 
     @Test

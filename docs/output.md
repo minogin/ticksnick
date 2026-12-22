@@ -167,6 +167,9 @@ The common ones:
   (label the wait).
 - `Paused: 1.85s of pauses, 2.10% of the run, are counted as work in the times below` - GC pauses
   TickSnick could not tell from work.
+- `Sampler: it ran late for 282ms, 16.1% of the run` - TickSnick's sampling thread missed its ticks and no GC
+  explains it, so it most likely waited for a free core while the program ran on. That time is still counted, from
+  fewer samples, so how it splits between ops is less exact. Leave a core free: run fewer threads.
 - `Runs: they differ in Heap, so each mean mixes runs that are not alike` - the runs of a folder disagree on a tag
   or the setup, so they are not one profile. Split the folder. It is
   always the last warning.

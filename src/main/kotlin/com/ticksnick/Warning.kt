@@ -77,6 +77,10 @@ internal enum class Kind(val text: (List<String>) -> String) {
         "Paused: not measured with `wait = ${g[0]}`, so GC pauses are inside the times below${sym.dash}`wait = SPIN` measures them but keeps a core busy"
     }),
     PAUSES_IN_TIMES({ g -> "Paused: ${g[0]} of pauses, ${g[1]} of the run, are counted as work in the times below" }),
+    // Late ticks no collection explains. "Most likely": the JVM can also stop every thread for another reason.
+    SAMPLER_LATE({ g ->
+        "Sampler: it ran late for ${g[0]}, ${g[1]} of the run, most likely waiting for a free core, so the times below are less exact${sym.dash}leave it a core, run fewer threads"
+    }),
     RUNNABLE_UNCHECKED({ g -> "Runnable time: not checked against CPU time (${g[0]})${sym.dash}it may include threads that waited in native calls" }),
     // A row the CPU time contradicts, with the share of its own Runnable time; or run-wide, where the
     // bound ran out of evidence and the share of all Runnable time inside labels would always be all.

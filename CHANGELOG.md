@@ -34,6 +34,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   moved between threads, as a coroutine's does, could read `Pool 14` beside `Peak threads 16`. Now a thread the
   sampler saw doing the op's own work counts too. For such an op it is a lower bound: a thread that had it only
   between two samples, and did not close it, is not seen.
+- **A sampler kept off a core is no longer called a pause.** Late ticks that the JVM's collections did not explain
+  read `Paused: 282ms of pauses ... are counted as work`, though the program ran on meanwhile. Now the warning is
+  `Sampler: it ran late for 282ms`, with what to do: leave it a core.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

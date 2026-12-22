@@ -235,6 +235,12 @@ internal object RunStore {
             if (n.ownFineCovered.isNotEmpty()) sparse(k + "ownFineCovered", n.ownFineCovered)
             if (n.ownFineRunning.isNotEmpty()) sparse(k + "ownFineRunning", n.ownFineRunning)
             if (n.calls.isNotEmpty()) sparse(k + "calls", n.calls)
+            // Only where a fork ran a fine op under no coarse op of its own; a node without these lines had none.
+            if (n.forkFine.isNotEmpty()) sparse(k + "forkFine", n.forkFine)
+            if (n.forkFineCovered.isNotEmpty()) sparse(k + "forkFineCovered", n.forkFineCovered)
+            if (n.forkFineRunning.isNotEmpty()) sparse(k + "forkFineRunning", n.forkFineRunning)
+            if (n.forkCalls.isNotEmpty()) sparse(k + "forkCalls", n.forkCalls)
+            if (n.ownPausedNanos > 0) line(k + "ownPausedNanos", n.ownPausedNanos)
             if (n.allocated != 0L) line(k + "allocated", n.allocated)
             if (n.allocatedUnknown) line(k + "allocatedUnknown", true)
             // Only where there are any; a node without these lines loads with none.
@@ -389,6 +395,12 @@ internal object RunStore {
                 forkWaitRemovableTicks = m[k + "forkWaitRemovableTicks"]?.toLong() ?: -1L,
                 // Optional: without them a fine row under a coarse one has no calls (see Run.ownRowsOf).
                 calls = if (k + "calls" in m) sparse(k + "calls", MAX_OPERATIONS) else LongArray(0),
+                // Optional: a run saved without them has no row for a fork's fine op, nor for a pause.
+                forkFine = if (k + "forkFine" in m) sparse(k + "forkFine", MAX_OPERATIONS + 1) else LongArray(0),
+                forkFineCovered = if (k + "forkFineCovered" in m) sparse(k + "forkFineCovered", MAX_OPERATIONS + 1) else LongArray(0),
+                forkFineRunning = if (k + "forkFineRunning" in m) sparse(k + "forkFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
+                forkCalls = if (k + "forkCalls" in m) sparse(k + "forkCalls", MAX_OPERATIONS) else LongArray(0),
+                ownPausedNanos = m[k + "ownPausedNanos"]?.toLong() ?: 0L,
                 // Optional: only a session that counted them has any.
                 allocated = m[k + "allocated"]?.toLong() ?: 0L,
                 allocatedUnknown = m[k + "allocatedUnknown"]?.toBoolean() ?: false,

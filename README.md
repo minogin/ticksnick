@@ -121,8 +121,8 @@ op(BATCH) {
 
 The op waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
 made under: it runs beside that op, not in it, so the report shows it under that op, marked `>`, with no
-share of its time. A strand that opens no coarse op of its own has no row there: its fine ops are in the
-own table only.
+share of its time. A strand that opens no coarse op of its own has a row
+for each fine op it ran, marked `>` too.
 
 A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. A thread that
 mounts a strand made by `strand()` that another thread has takes it over: a reply's callback may run before the

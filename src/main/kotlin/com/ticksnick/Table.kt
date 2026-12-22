@@ -134,6 +134,11 @@ internal val OWN_BLOCKED = Column("Blocked", Form.TWO_DECIMALS, measures = Measu
 internal val PEAK_THREADS = Column("Peak threads", Form.WHOLE, measures = MeasureGroup.PARALLELISM)
 internal val POOL = Column("Pool", Form.WHOLE, measures = MeasureGroup.PARALLELISM)
 
+/** The own table's columns a sample is needed for: unknown on an operation called and never sampled. */
+internal val SAMPLED_COLUMNS = setOf(
+    THREAD_SHARE, THREAD_TIME, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS,
+)
+
 /** Whether [this] view shows [lens]: the full one every lens, the brief one those in [lenses]. */
 internal fun View.shows(lens: Lens, lenses: Set<Lens>): Boolean = this == View.FULL || lens in lenses
 
@@ -162,9 +167,6 @@ internal val OWN_COLUMNS = listOf(
     THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS, POOL, LONG_CALLS, LONG_TIME, LONGEST,
 )
 
-/** An operation the sampler never caught, with the most calls any run made of it. */
-internal class Unsampled(val name: String, val coarse: Boolean, val calls: Long)
-
 /**
  * **One row of a table**: raw values, nanos and bytes and shares in percent, each with every run's
  * value behind it, never text. A run with no figure for a column has none in its [Estimate], and a
@@ -172,7 +174,7 @@ internal class Unsampled(val name: String, val coarse: Boolean, val calls: Long)
  * prints blank.
  *
  * @param present how many runs have the row.
- * @param own a fine label in a coarse row's own time.
+ * @param own a fine label in a coarse row's own time, or, with [forked], in a fork of it; or a part of it under no label.
  * @param coarse in the own table, a coarse operation's own work: the rest of it is in the wall table.
  * @param children the rows under it, heaviest first, coarse and [own] sorted together.
  * @param notShown the rows under it a [Filter] left out, by name, each with how many went with it.
@@ -208,8 +210,6 @@ internal class Row(
  * @param sortedBy the column the rows are sorted by, for the mark in its heading.
  * @param shared the operations under more than one parent, coarse and fine, each over all of its rows.
  * @param splitLeaves own rows are a leaf's samples split by label, from a run saved without own time.
- * @param contained coarse operations with no own time.
- * @param folded operations never sampled.
  */
 internal class Table(
     val columns: List<Column>,
@@ -218,8 +218,6 @@ internal class Table(
     val sortedBy: Column?,
     val shared: List<Row> = emptyList(),
     val splitLeaves: Boolean = false,
-    val contained: List<String> = emptyList(),
-    val folded: List<Unsampled> = emptyList(),
 )
 
 /** Whether every run has the same figure: a whole number prints as one then, and the mean in tenths when not. */
@@ -529,7 +527,7 @@ internal class TableText(
      * parents go unsaid, since its heading says them.
      */
     private fun nameOf(r: Row, depth: Int, shared: Boolean = false): String {
-        val indent = "  ".repeat(depth) + (if (r.own) "$SPLIT_MARK " else "") + if (r.forked) "$FORK_MARK " else ""
+        val indent = "  ".repeat(depth) + markOf(r.own, r.forked)
         val facts = listOfNotNull(
             "${r.parents} parents".takeIf { !shared && r.parents > 1 },
             "${r.present} of ${table.runs} runs".takeIf { r.present < table.runs },
@@ -610,6 +608,9 @@ internal class DiffRow(val before: Row?, val after: Row?, val children: List<Dif
     }
 }
 
+/** What stands before a row's name: `>` a fork's, coarse or fine, `-` a part of its parent op's own time. */
+internal fun markOf(own: Boolean, forked: Boolean): String = if (forked) "$FORK_MARK " else if (own) "$SPLIT_MARK " else ""
+
 /** The rows of two tables paired by name: after's order, then the rows only before had, so a removed row is not silently gone. */
 internal fun paired(before: List<Row>, after: List<Row>): List<DiffRow> {
     fun key(r: Row) = listOf(r.name, r.own, r.coarse, r.forked)
@@ -644,7 +645,7 @@ internal class DiffText(
 
     /** As in a report, `->` where the sides differ: `onCentral (3 parents, 3 -> 0 runs)`. */
     private fun nameOf(r: DiffRow, depth: Int, shared: Boolean = false): String {
-        val indent = "  ".repeat(depth) + (if (r.own) "$SPLIT_MARK " else "") + if (r.forked) "$FORK_MARK " else ""
+        val indent = "  ".repeat(depth) + markOf(r.own, r.forked)
         val pb = r.before?.parents?.coerceAtLeast(1)
         val pa = r.after?.parents?.coerceAtLeast(1)
         val inB = r.before?.present ?: 0

@@ -67,7 +67,10 @@ class ProfileDiffTest {
             val rare = runs.ownTable.rows.first { it.name == "rare" }
             assertEquals(3, rare.present, "a run that called it and never sampled it is one of its runs")
             assertEquals(5.0 / 3 * runs.runs[0].sampleNanos, rare.figures.getValue(THREAD_TIME).mean, 1e-6)
-            assertTrue(Profile.load(after).ownTable.rows.none { it.name == "unused" }, "a label never called is in no run")
+            val unused = Profile.load(after).ownTable.rows.last()
+            assertEquals("unused", unused.name, "a label never called is the last row")
+            assertEquals(setOf(THREAD_SHARE, THREAD_TIME, CALLS), unused.figures.keys, "nothing else applies to it")
+            assertTrue(unused.figures.values.all { it.mean == 0.0 }, "no calls is no time")
 
             val text = ProfileDiff(runs, Profile.load(after)).render()
             val x = diffRow(text, "x")
@@ -76,6 +79,38 @@ class ProfileDiffTest {
             assertTrue(y[0].startsWith("y (0 -> 3 runs)") && '%' !in y[2], y.toString())
             assertTrue(diffRow(text, "rare")[0].startsWith("rare (3 -> 0 runs)"), text)
             assertTrue("NaN" !in text, text)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /**
+     * Every op is a row of the own table: one called and never sampled in any run with its calls and `?` for its
+     * time, one never called with 0 calls and 0 time. More than four of them, since the line they replaced named four.
+     */
+    @Test
+    fun `an op never sampled and an op never called are rows of the own table, under the sampled ones`() {
+        val dir = Files.createTempDirectory("ticksnick")
+        try {
+            val brief = (1..6).map { "brief$it" }
+            for (i in 0..1) save(
+                dir, i, listOf(node("runBatch", listOf(1_000_000_000L))),
+                listOf(stat("unused", 0, 0)) + brief.mapIndexed { k, name -> stat(name, 0, 10L - k) } + stat("x", 10L + i, 100),
+            )
+            val profile = Profile.load(dir)
+            val names = profile.ownTable.rows.map { it.name }
+            assertEquals(brief + "unused", names.takeLast(7), "by calls, the never called last")
+            assertTrue(names.indexOf("x") < names.indexOf("brief1"), names.toString())
+
+            val text = profile.render()
+            val own = text.substring(text.lastIndexOf("OWN THREAD-TIME")).lines()
+            fun cells(name: String) = own.single { it.startsWith("$name ") }.split("|").map { it.trim() }
+            assertEquals(listOf("brief1", "?", "?", "10", "?"), cells("brief1").take(5), text)
+            assertEquals(listOf("unused", "0", "0%", "0", ""), cells("unused").take(5), text)
+            assertTrue("never sampled:" !in text && "never called:" !in text, "a line under the table names them again: $text")
+
+            val diff = ProfileDiff(profile, profile).render()
+            assertTrue("NaN" !in diff && brief.all { diffRow(diff, it).isNotEmpty() }, diff)
         } finally {
             dir.toFile().deleteRecursively()
         }

@@ -467,8 +467,32 @@ class SampledTimeTest {
         }
         val w = p.wall("sampled-batch", "sampled-work")
         val paused = w.of(PAUSED).takeIf { !it.isNaN() } ?: 0.0
-        // Every row under the work: the steps, and the collections' calls outside them, unlabelled.
-        close(w.of(WALL), w.children.sumOf { it.of(WALL) } + paused, ENDS + 2, "work and its pauses")
+        // Every row under the work: the steps, the collections' calls outside them, unlabelled, and the pauses.
+        close(w.of(WALL), w.children.sumOf { it.of(WALL) }, ENDS + 2, "work and its rows")
+        close(paused, w.children.single { it.name == PAUSED_ROW }.of(WALL), 0.1, "the pauses' row and the column")
+        // The batch had none in its own time: they fell in the work.
+        assertTrue(p.wall("sampled-batch").children.none { it.name == PAUSED_ROW }, "the batch's own time has the work's pauses")
+    }
+
+    /** Four works at once, on no thread but one, through a collection: each was stopped by it, on a thread or waiting. */
+    @Test
+    fun `a pause is in the own time of each execution it stopped, waiting on no thread too`() {
+        val p = profile {
+            val waiting = (1..3).map { strand(null).also { s -> s.open(work) } }
+            val s = strand(null)
+            s.mount {
+                enter(work)
+                busy(100)
+                System.gc()
+                busy(100)
+                exit(work)
+            }
+            waiting.forEach { it.close(work) }
+        }
+        val w = p.wall("sampled-work")
+        val paused = w.children.single { it.name == PAUSED_ROW }.of(WALL)
+        assertTrue(paused > 0, "no pause on the row")
+        close(w.of(WALL), w.children.sumOf { it.of(WALL) }, ENDS + 2, "work and its rows")
     }
 
     // The run file ////////////////////////////////////////////////////////////////////////////////////////////////

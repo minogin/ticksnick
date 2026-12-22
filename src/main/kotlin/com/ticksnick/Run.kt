@@ -22,6 +22,12 @@ internal const val UNLABELLED_ROW = "unlabelled"
 /** The row of a coarse op's own time on no thread: waiting, with nothing under it. See [Run.ownRowsOf]. */
 internal const val OFF_THREAD_ROW = "off thread"
 
+/** The row of the pauses in a coarse op's own time: every thread stopped by the JVM. See [Run.ownRowsOf]. */
+internal const val PAUSED_ROW = "paused"
+
+/** The rows in a coarse op's own time that are no label's: only sampling fills them, and nothing was called. */
+internal val SAMPLED_ROWS = setOf(UNLABELLED_ROW, OFF_THREAD_ROW, PAUSED_ROW)
+
 /**
  * How far a row marked `-` may read over its parent op's Wall and still be shown at that Wall, as a share: 2%. The
  * row is sampled and the Wall timed, and each execution's sampled time is up to a step off at each end; executions
@@ -652,7 +658,7 @@ internal fun percent(value: Double): String = when {
     value >= 99.95 -> ">99.9%"
     value >= 9.995 -> fixed(value, 1) + "%"
     value >= 0.9995 -> fixed(value, 2) + "%"
-    // Not "0.000%", which reads as measured zero: `<0.001%` ([fixed]). A share this small is one the report folds away.
+    // Not "0.000%", which reads as measured zero: `<0.001%` ([fixed]). The report still shows a share this small.
     value > 0 -> fixed(value, 3) + "%"
     else -> "0%"
 }
@@ -798,6 +804,16 @@ internal class CoarseNode internal constructor(
      * Empty in a run saved without them.
      */
     internal val calls: LongArray = LongArray(0),
+    /**
+     * The fine ops of forks with no coarse op of their own open: samples, one per execution per tick, the runnable
+     * ones, and calls. Empty where there were none, or in a run saved without them. See [Run.forkRowsOf].
+     */
+    internal val forkFine: LongArray = LongArray(0),
+    internal val forkFineCovered: LongArray = LongArray(0),
+    internal val forkFineRunning: LongArray = LongArray(0),
+    internal val forkCalls: LongArray = LongArray(0),
+    /** Pauses in this path's own time, its executions' summed; 0 in a run saved without it. The `- paused` row. */
+    val ownPausedNanos: Long = 0,
     /** Bytes allocated directly under executions at this path, outside its coarse children, on every thread. Counted. */
     val allocated: Long = 0,
     /** Whether an execution here ran where the JVM could not count bytes: [allocated] is then not known. */
@@ -1432,31 +1448,57 @@ class Run internal constructor(
      * **And the row's own time on no thread, [OFF_THREAD_ROW]:** the ticks an execution of the row waited on
      * no thread as the innermost of its strand, turned into wall time as a label's are, whatever its forks did
      * meanwhile.
+     *
+     * **And the pauses in it, [PAUSED_ROW]:** the row's wall is timed with them inside, and the rest is sampled
+     * without them, so with this row the parts add up to the wall.
      */
     internal fun ownRowsOf(n: CoarseNode): List<OwnRow>? {
         if (n.ownFineCovered.isEmpty()) return null
         val d = divisors[n] ?: return null
         val wall = n.spanSumNanos / d
-        val counted = n.calls.isNotEmpty()
-        val split = n.ownFineRunning.isNotEmpty() && stateSampled
-        fun callsOf(f: Int): Long = if (counted && f < MAX_OPERATIONS) n.calls[f] else -1L
-        val labels = (0..MAX_OPERATIONS).filter { n.ownFineCovered[it] > 0 || callsOf(it) > 0 }.map { f ->
-            val name = if (f == NO_OP_INDEX) UNLABELLED_ROW else operations.firstOrNull { it.id == f }?.name ?: "#$f"
-            val calls = callsOf(f)
-            if (n.ownFineCovered[f] == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, calls)
-            else {
-                val w = cappedToWall(n.ownFineCovered[f] * sampleNanos / d, wall)
-                OwnRow(
-                    name, w, n.ownFine[f].toDouble() / n.ownFineCovered[f], if (wall > 0) w / wall else Double.NaN,
-                    calls, if (calls > 0) n.ownFine[f] * sampleNanos / calls else Double.NaN,
-                    if (split) n.ownFineRunning[f].toDouble() / n.ownFineCovered[f] else Double.NaN,
-                )
-            }
-        }
+        val labels = labelRows(n.ownFine, n.ownFineCovered, n.ownFineRunning, n.calls, d) { w -> cappedToWall(w, wall).let { it to if (wall > 0) it / wall else Double.NaN } }
         val off = if (n.offOwnTicks > 0) cappedToWall(n.offOwnTicks * sampleNanos / d, wall).let { w ->
             listOf(OwnRow(OFF_THREAD_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
         } else emptyList()
-        return (labels + off).sortedByDescending { it.wallNanos }
+        val paused = if (n.ownPausedNanos > 0) cappedToWall(n.ownPausedNanos / d, wall).let { w ->
+            listOf(OwnRow(PAUSED_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
+        } else emptyList()
+        return (labels + off + paused).sortedByDescending { it.wallNanos }
+    }
+
+    /**
+     * **The fine ops of [n]'s forks that opened no coarse op of their own**, heaviest first: each a fork's work, beside
+     * the row and not in it, so with no share of it and not capped by it. Its wall is the time an execution of the row
+     * had one running, as an own row's is, and its calls are the forks'.
+     */
+    internal fun forkRowsOf(n: CoarseNode): List<OwnRow> {
+        val d = divisors[n] ?: return emptyList()
+        return labelRows(n.forkFine, n.forkFineCovered, n.forkFineRunning, n.forkCalls, d) { it to Double.NaN }
+            .sortedByDescending { it.wallNanos }
+    }
+
+    /**
+     * A row per fine label sampled or called: [hits], [covered] and [running] its samples, [calls] its calls, each empty
+     * where there are none. [d] is the row's divisor, and [wallAndShare] gives a label's wall as shown and its share.
+     */
+    private fun labelRows(
+        hits: LongArray, covered: LongArray, running: LongArray, calls: LongArray, d: Double, wallAndShare: (Double) -> Pair<Double, Double>,
+    ): List<OwnRow> {
+        fun callsOf(f: Int): Long = if (f < calls.size) calls[f] else -1L
+        fun coveredOf(f: Int): Long = if (f < covered.size) covered[f] else 0L
+        return (0..MAX_OPERATIONS).filter { coveredOf(it) > 0 || callsOf(it) > 0 }.map { f ->
+            val name = if (f == NO_OP_INDEX) UNLABELLED_ROW else operations.firstOrNull { it.id == f }?.name ?: "#$f"
+            val c = callsOf(f)
+            val ticks = coveredOf(f)
+            if (ticks == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, c)
+            else {
+                val (w, share) = wallAndShare(ticks * sampleNanos / d)
+                OwnRow(
+                    name, w, hits[f].toDouble() / ticks, share, c, if (c > 0) hits[f] * sampleNanos / c else Double.NaN,
+                    if (stateSampled && running.isNotEmpty()) running[f].toDouble() / ticks else Double.NaN,
+                )
+            }
+        }
     }
 
     /** This run as a folder of one: a run's report is its profile's. */
@@ -1649,6 +1691,9 @@ class Run internal constructor(
         val longKnown: Boolean
             get() = stuckShare != null && (stuckInstances == 0L || stuckShare > machineFloor)
 
+        /** Whether the sampler ever caught it, in its own time or in a child op's. */
+        val sampled: Boolean get() = inclusiveHits > 0 || offOwnTicks > 0
+
         /** The name as printed: a star marks a row whose full span is in the wall table. */
         val label: String get() = if (coarse) "$name *" else name
 
@@ -1688,9 +1733,8 @@ class Run internal constructor(
     /**
      * Both tiers as one list of rows, unsorted.
      *
-     * A coarse operation with no self hits still gets a row, and the fold below counts it: an
-     * operation that delegated everything it did is a real thing to know, and its executions and
-     * percentiles are in the table underneath either way.
+     * A coarse operation with no self hits still gets a row: an operation that delegated everything it did is a
+     * real thing to know.
      */
     internal fun rows(): List<OperationRow> =
         operations.map {

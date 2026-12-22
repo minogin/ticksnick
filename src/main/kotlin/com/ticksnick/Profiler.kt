@@ -207,10 +207,10 @@ internal class OpSlot(
 
     /**
      * Moves the fine calls made since this thread's last coarse boundary onto the node of [ctx], the
-     * coarse execution they ran directly under. Dropped when [ctx] is null: no coarse parent; and when they
-     * were made on a strand that is not [ctx]'s own (see [Execution.ownsWorkOn]): a fork that opened no coarse
-     * op of its own, whose fine ops are in no row of the wall table, as the sampler leaves their time. Its bytes
-     * still go to [ctx]: a fork's allocation counts for its origin.
+     * coarse execution they ran directly under. Dropped when [ctx] is null: no coarse parent. Made on a strand
+     * that is not [ctx]'s own (see [Execution.ownsWorkOn]), a fork that opened no coarse op of its own, they are
+     * counted apart, as `CoarsePath.forkCalls`: the fork runs beside [ctx], not in it. Its bytes go to [ctx]: a
+     * fork's allocation counts for its origin.
      *
      * Called at every change of the innermost coarse execution, so each call lands on exactly one
      * path and the fine hook itself does nothing more. The cost is a pass over the registered fine
@@ -229,11 +229,19 @@ internal class OpSlot(
         val allocated = if (session != 0) AllocationClock.currentBytes() else 0L
         val node = if (ctx == null) null else nodeOf(ctx)
         if (session != 0) flushAllocated(node, session, allocated)
-        if (node == null || !ctx!!.ownsWorkOn(context)) {
+        if (node == null) {
             System.arraycopy(counts, COUNT_PAD, last, 0, n)
             return
         }
-        val calls = node.calls ?: LongArray(MAX_OPERATIONS).also { node.calls = it }
+        val calls = if (ctx!!.ownsWorkOn(context)) node.calls ?: LongArray(MAX_OPERATIONS).also { node.calls = it }
+        else {
+            // A strand is mounted and let go far more often than it runs a fine op under no coarse op of its own:
+            // nothing is made for one that ran none.
+            var changed = 0L
+            for (id in 0 until n) changed = changed or (counts[id + COUNT_PAD] xor last[id])
+            if (changed == 0L) return
+            node.forkCalls ?: LongArray(MAX_OPERATIONS).also { node.forkCalls = it }
+        }
         // No branch in the loop, so the JIT can vectorize it.
         for (id in 0 until n) {
             val c = counts[id + COUNT_PAD]
@@ -1999,6 +2007,9 @@ object Profiler {
             ownFine = n.ownFine ?: LongArray(MAX_OPERATIONS + 1), ownFineCovered = n.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1),
             ownFineRunning = n.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1),
             calls = n.calls ?: LongArray(MAX_OPERATIONS),
+            forkFine = n.forkFine ?: LongArray(0), forkFineCovered = n.forkFineCovered ?: LongArray(0),
+            forkFineRunning = n.forkFineRunning ?: LongArray(if (n.forkFine == null) 0 else MAX_OPERATIONS + 1), forkCalls = n.forkCalls ?: LongArray(0),
+            ownPausedNanos = n.ownPausedNanos,
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),

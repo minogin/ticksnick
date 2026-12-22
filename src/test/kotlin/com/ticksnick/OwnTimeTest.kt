@@ -96,12 +96,11 @@ class OwnTimeTest {
 
     /**
      * A job half on its own thread and half handed to two helpers, on two drivers at once. Each helper task is a fork
-     * of the job that opens no coarse op of its own, only the fine `b`: work beside the job, not in it. So `b` is in
-     * no row under the job - neither its time nor its calls - and only in the own table; the job's own time is `a`
-     * and its thread parked on the helpers.
+     * of the job that opens no coarse op of its own, only the fine `b`: work beside the job, not in it. So `b` is a
+     * fork's row under the job, with no share of it; the job's own time is `a` and its thread parked on the helpers.
      */
     @Test
-    fun `a fine op on forks with no coarse op of their own is in no row under the origin, only in the own table`() {
+    fun `a fine op on forks with no coarse op of their own is a fork's row under the origin, no part of its own time`() {
         val job = Profiler.registerCoarse(JOB)
         val a = Profiler.registerFine("own.a")
         val b = Profiler.registerFine("own.b")
@@ -122,7 +121,18 @@ class OwnTimeTest {
         close(helpers)
 
         assertNear(2.0, nodeOf(p, JOB).parallel, 0.4, "jobs at a time")
-        assertNull(ownOf(p, JOB, "own.b"), "b ran on forks of the job, beside it, yet is a row under it")
+        assertNull(ownOf(p, JOB, "own.b"), "b ran on forks of the job, beside it, yet is in its own time")
+        val fork = p.forkRowsOf(nodeOf(p, JOB)).single()
+        assertEquals("own.b", fork.name)
+        assertEquals(240L, fork.calls, "two drivers, 60 jobs, two helpers")
+        assertNear(2.0, fork.threads, 0.4, "b on two helpers at once under one job")
+        assertNear(1.0, fork.wallNanos / ownOf(p, JOB, "own.a")!!.wallNanos, 0.3, "b's Wall: the helpers side by side, as long as a")
+        val text = p.render()
+        val row = text.lines().first { it.trimStart().startsWith("> own.b ") }
+        assertEquals("", row.split("|")[2].trim(), "a fork's row has no share of its origin: $row")
+        assertTrue(text.lines().none { "own.b (" in it }, "b has one parent op: $text")
+        val loaded = java.nio.file.Files.createTempDirectory("ticksnick").resolve("r.tsr").also { RunStore.save(p, it) }.let { RunStore.load(it) }
+        assertEquals(text.lines().filter { "own.b" in it }, loaded.render().lines().filter { "own.b" in it }, "the row, saved and loaded")
         assertNear(0.5, share(p, JOB, "own.a"), 0.12, "a, on the job's own thread")
         assertNear(0.5, share(p, JOB, "unlabelled"), 0.12, "the job's thread, parked on its helpers")
         val aRow = p.rows().first { it.name == "own.a" }
@@ -208,6 +218,28 @@ class OwnTimeTest {
         assertNear(0.75, walls.getValue(parts) / walls.getValue(req), 0.1, "the parts' Wall against the request's")
         assertNear(0.25, share(p, JOB, "own.merge"), 0.08, "merge of the request")
         assertNear(0.75, share(p, JOB, "unlabelled"), 0.1, "the request parked on its parts, its own time")
+    }
+
+    /** A step the job runs itself and on a fork of it: a row for each, and still one parent op. */
+    @Test
+    fun `a fine op run by the op and by a fork of it has a row for each, under one parent`() {
+        val job = Profiler.registerCoarse(JOB)
+        val step = Profiler.registerFine("own.step")
+        Profiler.start()
+        repeat(20) {
+            op(job) {
+                val s = strand()
+                val t = thread { s.mount { op(step) { spinFor(4 * ms) } } }
+                op(step) { spinFor(4 * ms) }
+                t.join()
+            }
+        }
+        val p = Profiler.stop()
+        assertEquals(20L, ownOf(p, JOB, "own.step")!!.calls)
+        assertEquals(20L, p.forkRowsOf(nodeOf(p, JOB)).single { it.name == "own.step" }.calls)
+        val lines = p.render().lines().map { it.trimStart() }
+        assertTrue(lines.any { it.startsWith("- own.step ") } && lines.any { it.startsWith("> own.step ") }, lines.joinToString("\n"))
+        assertTrue(lines.none { "own.step (" in it }, "two rows under one parent op read as two parents")
     }
 
     /** Four threads each running the same request, which is all one fine label: side by side, not inside. */

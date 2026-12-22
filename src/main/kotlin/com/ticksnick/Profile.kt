@@ -396,13 +396,13 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     /** One run's fine rows in the coarse row [n]'s own time. */
     private fun ownOf(i: Int, n: CoarseNode): List<Run.OwnRow> = runs[i].ownRowsOf(n) ?: runs[i].splitRowsOf(n)
 
-    /** The coarse row [m], and under it its children and the fine labels in its own time. [counted] collects every own row. */
-    private fun coarseRow(m: Matched, parents: List<CoarseNode?>, counted: MutableList<Row>): Row {
+    /** The coarse row [m], and under it its children, the fine labels in its own time and its forks'. [counted] collects those labels' rows. */
+    private fun coarseRow(m: Matched, parents: List<CoarseNode?>, counted: MutableList<Pair<Row, Matched>>): Row {
         val nodes = m.nodes.indices.filter { m.nodes[it] != null }
         fun overAll(f: (Int, CoarseNode) -> Double) = Estimate(nodes.map { f(it, m.nodes[it]!!) }.filter { !it.isNaN() })
         fun timed(f: (CoarseNode) -> Double) = estimateOf(m) { _, n -> f(n) }
         val children = childrenOf(m.nodes.map { it?.children ?: emptyList() }).map { coarseRow(it, m.nodes, counted) }
-        val drawn = ownRows(m, nodes, counted).let { if (children.isEmpty() && aloneUnlabelled(it)) emptyList() else it }
+        val drawn = ownRows(m, nodes, counted) + ownRows(m, nodes, counted, ofForks = true)
         return Row(
             m.name,
             mapOf(
@@ -444,25 +444,18 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     private fun anyOffThreadRow(r: Row): Boolean = (r.own && r.name == OFF_THREAD_ROW) || r.children.any { anyOffThreadRow(it) }
 
     /**
-     * Whether the own rows [rows] are `- unlabelled` alone. Under a row with no child ops it is the row's own time
-     * again, all of it, and says nothing the row does not, so it is not drawn; beside a fine op, `- off thread` or a
-     * child op it says how much of the row was its own code. Beside a fork it stays too: the row's Threads, Running
-     * and Blocked count the fork's threads, and only this row says what the row's own strand did - a batch blocked
-     * in its joins.
-     */
-    private fun aloneUnlabelled(rows: List<Row>): Boolean = rows.size == 1 && rows[0].name == UNLABELLED_ROW
-
-    /**
      * The fine labels in the own time of the row [m], in the runs [nodes]: every one any run has, none left out. A
-     * run with the coarse row and not the label counts at 0.
+     * run with the coarse row and not the label counts at 0. With [ofForks], those its forks ran under no coarse op of
+     * their own instead: each a fork's row, beside [m], with no share of it.
      */
-    private fun ownRows(m: Matched, nodes: List<Int>, counted: MutableList<Row>): List<Row> {
-        val rows = nodes.associateWith { ownOf(it, m.nodes[it]!!) }
+    private fun ownRows(m: Matched, nodes: List<Int>, counted: MutableList<Pair<Row, Matched>>, ofForks: Boolean = false): List<Row> {
+        val rows = nodes.associateWith { if (ofForks) runs[it].forkRowsOf(m.nodes[it]!!) else ownOf(it, m.nodes[it]!!) }
+        fun counts(i: Int) = if (ofForks) true else m.nodes[i]!!.calls.isNotEmpty()
         return nodes.flatMap { i -> rows[i]!!.map { it.name } }.distinct().map { name ->
             val of = nodes.associateWith { i -> rows[i]!!.firstOrNull { it.name == name } }
             fun anyOver0(v: List<Double>) = Estimate(v.takeIf { it.any { x -> x > 0 } } ?: emptyList())
             val calls = nodes.mapNotNull { i ->
-                val c = of[i]?.calls ?: if (name != UNLABELLED_ROW && name != OFF_THREAD_ROW && m.nodes[i]!!.calls.isNotEmpty()) 0L else -1L
+                val c = of[i]?.calls ?: if (name !in SAMPLED_ROWS && counts(i)) 0L else -1L
                 c.takeIf { it >= 0 }?.let { i to it }
             }
             val ofTimed = m.present
@@ -487,14 +480,15 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 ).let {
                     when (name) {
                         UNLABELLED_ROW -> it - listOf(EXECUTIONS, PER_PARENT, MEAN)  // no label: nothing called
-                        OFF_THREAD_ROW -> it.filterKeys { c -> c == WALL || c == PARENT_SHARE }  // no label and no thread
-                        else -> it
+                        OFF_THREAD_ROW, PAUSED_ROW -> it.filterKeys { c -> c == WALL || c == PARENT_SHARE }  // no label and no thread
+                        else -> if (ofForks) it - PARENT_SHARE else it
                     }
                 },
                 nodes.count { of[it] != null },
                 own = true,
+                forked = ofForks,
             )
-            if (name != UNLABELLED_ROW && name != OFF_THREAD_ROW && nodes.any { runs[it].ownRowsOf(m.nodes[it]!!) != null }) counted += row
+            if (name !in SAMPLED_ROWS && nodes.any { runs[it].ownRowsOf(m.nodes[it]!!) != null }) counted += row to m
             row
         }
     }
@@ -575,11 +569,15 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
      * there, the walls of those rows added, and its own thread-time per call.
      */
     private fun sharedFineRows(names: Collection<String>): List<Row> = names.map { name ->
-        val rows = runs.map { r -> r.coarseTree.flatMap { it.flatten() }.mapNotNull { n -> r.ownRowsOf(n)?.firstOrNull { it.name == name } } }
+        val rows = runs.map { r ->
+            r.coarseTree.flatMap { it.flatten() }.flatMap { n -> (r.ownRowsOf(n).orEmpty() + r.forkRowsOf(n)).filter { it.name == name } }
+        }
         val with = runs.indices.filter { rows[it].isNotEmpty() }
         // In the own time of a row past a fork: no part of the root's time.
         val pastAFork = runs.indices.any { i ->
-            runs[i].coarseTree.flatMap { it.flatten() }.any { n -> n in pastFork[i] && runs[i].ownRowsOf(n)?.any { it.name == name } == true }
+            runs[i].coarseTree.flatMap { it.flatten() }.any { n ->
+                n in pastFork[i] && runs[i].ownRowsOf(n)?.any { it.name == name } == true || runs[i].forkRowsOf(n).any { it.name == name }
+            }
         }
         fun of(f: (List<Run.OwnRow>) -> Double) = Estimate(with.map { f(rows[it]) }.filter { !it.isNaN() })
         Row(
@@ -602,7 +600,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
 
     /** **The wall table**: one row per path, over the runs. */
     internal val wallTable: Table by lazy {
-        val own = ArrayList<Row>()
+        val own = ArrayList<Pair<Row, Matched>>()
         val rows = childrenOf(runs.map { it.coarseTree }).map { coarseRow(it, runs.map { null }, own) }
         // An operation under more than one parent: each row is its part under that parent alone, so the
         // tree never shows its whole, and a label spread over three walks reads smaller than one that
@@ -616,32 +614,34 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             }
             rows.forEach { walk(it) }
         }
-        val spread = (wallRows.groupBy { it.name }.values + own.groupBy { it.name }.values).filter { it.size > 1 }
-        for (under in spread) under.forEach { it.parents = under.size }
-        val shared = (sharedCoarseRows() + sharedFineRows(own.groupBy { it.name }.filterValues { it.size > 1 }.keys))
+        for (under in wallRows.groupBy { it.name }.values) if (under.size > 1) under.forEach { it.parents = under.size }
+        // A fine label an op ran itself and on a fork of it has two rows there, and one parent op.
+        val spread = own.groupBy { it.first.name }.mapValues { (_, under) -> under.distinctBy { System.identityHashCode(it.second) }.size }.filterValues { it > 1 }
+        for ((row, _) in own) spread[row.name]?.let { row.parents = it }
+        val shared = (sharedCoarseRows() + sharedFineRows(spread.keys))
             .sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 }
         val split = runs.any { r -> r.coarseTree.any { t -> t.flatten().any { r.ownRowsOf(it) == null && r.splitRowsOf(it).isNotEmpty() } } }
         Table(WALL_COLUMNS.filter { it !in ALLOCATION_COLUMNS || allocations }, rows, runs.size, WALL, shared, splitLeaves = split)
     }
 
-    /** **The own table**: fine and coarse operations together, each by its own time, heaviest first. */
+    /**
+     * **The own table**: fine and coarse operations together, each by its own time, heaviest first. Every operation
+     * the runs know is a row, however small: a row that is missing reads as never called, and a line under the table
+     * naming it is not where the reader looks.
+     * - A coarse operation whose every sample fell in its child ops reads 0: the sampler saw it, and none of it was its own.
+     * - One called and never sampled has its calls, and [UNKNOWN] for every sampled figure.
+     * - One never called reads 0 calls and 0 time, and no other column applies to it.
+     */
     internal val ownTable: Table by lazy {
         val rows = runs.map { r -> r.tableRows().associateBy { it.label } }
-        val labels = rows.flatMap { it.keys }.distinct()
-        fun inRuns(label: String) = rows.mapNotNull { it[label] }
-        // A coarse operation with no own time is not a row: three rows of zeros at the bottom are not
-        // digits. It is one line under the table, worded for what happened - all of its time was inside
-        // other operations, which is the ordinary state of a span around labelled work.
-        val contained = labels.filter { l -> inRuns(l).let { r -> r.all { it.coarse && it.hits == 0L && it.offOwnTicks <= 0L } && r.any { it.inclusiveHits > 0 } } }
-        // Operations the sampler never caught are folded away rather than printed as a screen of
-        // zeroes. Folded, not dropped: a *called* operation with no samples is a real finding, since it
-        // means the label is on something too small to see.
-        // An op that only waited on no thread has own time all the same, off thread: a row, with no thread-time.
-        val (seen, unseen) = labels.filter { it !in contained }.partition { l -> inRuns(l).any { it.hits > 0 || it.offOwnTicks > 0 } }
-        val table = seen.map { label ->
+        val table = rows.flatMap { it.keys }.distinct().map { label ->
             // A label called but never sampled in a run is in it, at 0: a draw of a sampled count like
             // any other. Left out, only the runs it was lucky in remain, and the mean reads high.
-            val present = runs.indices.filter { i -> rows[i][label]?.let { it.hits > 0 || it.calls > 0 } == true }
+            // Never called in any run, it is a row of every run that knows it.
+            val known = runs.indices.filter { rows[it][label] != null }
+            val present = known.filter { rows[it][label]!!.let { r -> r.sampled || r.calls > 0 } }.ifEmpty { known }
+            val sampled = present.any { rows[it][label]!!.sampled }
+            val called = sampled || present.any { rows[it][label]!!.calls > 0 }
             fun of(f: (Run, Run.OperationRow) -> Double) = Estimate(present.map { f(runs[it], rows[it][label]!!) }.filter { !it.isNaN() })
             // A run whose long calls are within the noise does not know them, and is left out of the mean.
             fun long(f: (Run, Run.OperationRow) -> Double) = of { p, r -> if (r.longKnown) f(p, r) else Double.NaN }
@@ -668,6 +668,10 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 ).let {
                     val row = rows[present.first()][label]!!
                     when {
+                        // Not called: its time is 0 for certain, and nothing else applies.
+                        !called -> it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == CALLS }
+                        !sampled -> (if (row.coarse) it - setOf(LONG_CALLS, LONG_TIME, LONGEST) else it - OWN_OFF_THREAD)
+                            .mapValues { (c, f) -> if (c in SAMPLED_COLUMNS) Estimate(emptyList()) else f }
                         row.name == Run.NO_OPERATION ->
                             it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == WALL_TIME || c == OWN_THREADS || c == OWN_RUNNING || c == OWN_BLOCKED }
                         // Never on a thread: threads at once do not apply.
@@ -683,9 +687,17 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             )
         }
         Table(
-            OWN_COLUMNS, table.sortedByDescending { it.figures[THREAD_TIME]!!.mean }, runs.size, THREAD_TIME,
-            contained = contained.sortedByDescending { l -> inRuns(l).sumOf { it.inclusiveHits } }.map { inRuns(it).first().name },
-            folded = unseen.map { l -> inRuns(l).let { r -> Unsampled(r.first().name, r.first().coarse, r.maxOf { it.calls }) } },
+            OWN_COLUMNS,
+            // By time; those at 0 by their time off thread; then the never sampled, and the never called last.
+            table.sortedWith(
+                compareByDescending<Row> {
+                    val time = it.figures.getValue(THREAD_TIME)
+                    if (time.n == 0) -1.0 else if (time.mean == 0.0 && it.figures[CALLS]?.mean == 0.0) -2.0 else time.mean
+                }
+                    .thenByDescending { it.figures[OWN_OFF_THREAD]?.takeIf { t -> t.n > 0 }?.mean ?: 0.0 }
+                    .thenByDescending { it.figures[CALLS]?.mean ?: 0.0 }
+            ),
+            runs.size, THREAD_TIME,
         )
     }
 
@@ -704,7 +716,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         TableText(ownTable.with(f), OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, view, lenses, f.notShown, f.sharedNotShown)
 
     /** This table with the rows [f] leaves it. */
-    private fun Table.with(f: Filtered<Row>): Table = Table(columns, f.rows, runs, sortedBy, f.shared, splitLeaves, contained, folded)
+    private fun Table.with(f: Filtered<Row>): Table = Table(columns, f.rows, runs, sortedBy, f.shared, splitLeaves)
 
     /** The widest table, for the rules around a report. */
     internal val pageWidth: Int get() = maxOf(wallText.width, ownText.width)
@@ -766,7 +778,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             }
             wallTable.rows.forEach { walk(it) }
         }
-        val anyOwn = all.any { it.own }
+        val anyOwn = all.any { it.own && !it.forked }
         val parallelism = view.shows(Lens.PARALLELISM, lenses)
         val concurrency = view.shows(Lens.CONCURRENCY, lenses)
         if (concurrency) add(
@@ -774,7 +786,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     " Sequential is how much shorter its forks' waiting on no thread could be, at most, had they all waited together"
         )
         // A sum across the two kinds holds only on a row with no child ops, so the line comes with the first parent.
-        if (all.any { r -> !r.own && r.children.any { !it.own } }) add(
+        if (all.any { r -> !r.own && r.children.any { !it.own || it.forked } }) add(
             "  ${if (concurrency) "Concurrent, Executions" else "Executions"} and Per parent count the row's own executions;" +
                     " every other column includes its child ops" + (if (all.any { it.forked }) " and forks" else "") +
                     // A row's figures are its whole work; what the op did itself is in its rows marked -, the place a
@@ -787,11 +799,12 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         )
         if (!wallTable.splitLeaves && anyOwn) {
             // Each kind of - row this table has, and only those: a run with no fine op is told of none.
-            val fine = all.any { it.own && it.name != UNLABELLED_ROW && it.name != OFF_THREAD_ROW }
+            val fine = all.any { it.own && !it.forked && it.name !in SAMPLED_ROWS }
             val kinds = listOfNotNull(
                 "a fine op".takeIf { fine },
                 "$SPLIT_MARK $UNLABELLED_ROW (on a thread, in no fine op)".takeIf { all.any { it.own && it.name == UNLABELLED_ROW } },
                 "$SPLIT_MARK $OFF_THREAD_ROW (on no thread)".takeIf { all.any { it.own && it.name == OFF_THREAD_ROW } },
+                "$SPLIT_MARK $PAUSED_ROW (every thread stopped, as by GC)".takeIf { all.any { it.own && it.name == PAUSED_ROW } },
             )
             add(
                 "  A row marked $SPLIT_MARK is part of its parent op's own time, outside the parent op's coarse child ops: " +
@@ -809,7 +822,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     " thread. Its forks do not change it, since they run beside it"
         )
         if (all.any { it.own && (it.figures[EXECUTIONS]?.n ?: 0) != 0 }) add(
-            "  On a row marked $SPLIT_MARK, Executions is the op's calls at that place in the tree, and Per parent is its calls per" +
+            "  On a fine op's row, Executions is the op's calls at that place in the tree, and Per parent is its calls per" +
                     " execution of its parent op; both are counted. Mean is its thread-time per call, which is sampled. $UNKNOWN means" +
                     " the op was called there but never sampled"
         )
@@ -859,15 +872,14 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             filtered?.let { filterLine(it, diff = false) }?.let { appendLine(it) }
             with(text) { rows() }
         }
-        // A table with no rows is two rules around nothing. Say what happened instead: an empty
-        // table is nearly always a run too short for the sampler to catch, and that is worth
-        // naming rather than leaving the reader to infer from a blank.
+        // A table with nothing sampled in it holds counts at most. Say what happened: it is nearly always a run too
+        // short for the sampler to catch, and that is worth naming rather than leaving the reader to infer it.
         // It says "run for longer" and not "or lower tickMillis": below
         // MIN_TICKS_FOR_A_TABLE there is no step that rescues the run. Two ticks would need a step
         // of 0.04 ms to reach fifty, which measures the sampler rather than the program, and fifty
         // samples still says nothing. Lowering the step is real advice for an operation that is
-        // called but never caught in a run long enough to be real - that case is the fold below.
-        if (fine.rows.isEmpty()) {
+        // called but never caught in a run long enough to be real - that case is its own row, with its calls.
+        if (runs.all { r -> r.tableRows().none { it.sampled } }) {
             val ticks = runs.maxOf { it.ticks }
             appendLine(
                 if (runs.all { it.labelledHits == 0L } && ticks < Run.MIN_TICKS_FOR_A_TABLE)
@@ -882,33 +894,9 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     /** What is under the own table: the line on the Latency columns' threshold only where they are shown. */
     internal fun fineNotes(view: View = View.FULL, lenses: Set<Lens> = emptySet()): List<String> = buildList {
         val fine = ownTable
-        if (fine.contained.isNotEmpty()) add(
-            "  " + fine.contained.joinToString { it + STAR } +
-                    (if (fine.contained.size == 1) ": a coarse op with no own time${sym.dash}every sample taken inside it fell in one of its child ops"
-                    else ": coarse ops with no own time${sym.dash}every sample taken inside them fell in one of their child ops")
-        )
-        if (fine.folded.isNotEmpty()) {
-            val called = fine.folded.filter { it.calls > 0 }
-            // Named, in both branches: "1 operation never sampled" leaves the reader to work out
-            // which of their labels it was, and on a short run — where this line fires most — the
-            // answer is usually the whole point. Capped at four, since a run can fold twenty-five.
-            fun names(ops: List<Unsampled>) = ops.take(4).joinToString { it.name + if (it.coarse) STAR else "" } + if (ops.size > 4) ", ${sym.ellipsis}" else ""
-            // In the reader's words: what happened to them, not what the table did with them.
-            val uncalled = fine.folded.filter { it.calls <= 0 }
-            val parts = buildList {
-                fun were(n: Int) = if (n == 1) "was" else "were"
-                if (called.isNotEmpty()) add(
-                    "${Run.plural(called.size.toLong(), "op")} ${were(called.size)} called but never sampled: " + names(called.sortedByDescending { it.calls })
-                )
-                if (uncalled.isNotEmpty()) add(
-                    (if (called.isEmpty()) Run.plural(uncalled.size.toLong(), "op") else "${uncalled.size}") + " ${were(uncalled.size)} never called: " + names(uncalled)
-                )
-            }
-            add("  " + parts.joinToString("; "))
-        }
         // The marker, explained once and next to the rows that carry it. Not in the legend
         // alone: a star with no key is the reader's problem, and the key is one line.
-        if (fine.rows.any { it.coarse } || fine.contained.isNotEmpty()) {
+        if (fine.rows.any { it.coarse }) {
             add("  * marks a coarse op. Here it shows only its own time; its whole time is in the wall table above")
         }
         // A note and not a warning: it is the threshold `Long calls`, `Long time` and `Longest` are printed

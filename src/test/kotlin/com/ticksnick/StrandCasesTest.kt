@@ -482,11 +482,15 @@ class StrandCasesTest {
         }
     }
 
-    /** A fork that opens only a fine op: no row to hold it, so it is in the own table only, never under the batch. */
+    /** A fork that opens only a fine op: a > row under the batch, as a coarse op's is, and no part of the batch. */
     @Test
-    fun `fork with only a fine op - in the own table only`() {
+    fun `fork with only a fine op - a fork row under the batch`() {
         val p = profile { `fork with only a fine op`() }
-        assertTrue(p.allWallRows().none { it.name == "case-step" }, "a fine op of a fork is a row of the wall table")
+        val step = p.wall("case-batch", "case-step")
+        assertTrue(step.forked, "step ran on a fork")
+        near(WORK_MS.toDouble(), step.ms(), 30.0, "step")
+        near(1.0, step.of(EXECUTIONS), 0.0, "step's calls")
+        assertTrue(PARENT_SHARE !in step.figures, "a fork's row has no share of its origin")
         near(WORK_MS.toDouble(), p.own("case-step").ms(THREAD_TIME), 30.0, "step's thread-time")
         near(2.0, p.wall("case-batch").of(THREADS), 0.25, "batch's threads, the fork's included")
     }

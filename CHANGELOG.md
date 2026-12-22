@@ -4,6 +4,15 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **Every op is a row of the own table.** An op called and never sampled was named in a line under the table, four
+  of them at most, and so were an op never called and a coarse op with no own time. Now each is a row at the bottom:
+  its calls with `?` for its time, 0 calls, or a time of 0. The two lines are gone. In a diff, an op no longer called
+  reads -100%.
+- **The wall table shows a fork's fine op.** A strand that opened no coarse op of its own had its fine ops in the own
+  table only. Now each is a row under the op the strand was made under, marked `>`, with its calls and no share of it.
+- **`- paused`, a row of the wall table:** the pauses in an op's own time. Wall is timed with them inside and the other
+  `-` rows are sampled without them, so the rows fell short of the Wall by the pauses.
+- **`- unlabelled` is a row also when it is an op's only one.** It was left out there, as the op's own time again.
 - **A late tick credits each execution the time it was open.** A tick's samples stand for the time since the tick
   before, and that time went whole to whatever was open when the sampler got there. When the sampler woke late,
   every execution opened in the gap read the whole gap as its own, and those closed in it lost it: a hundred

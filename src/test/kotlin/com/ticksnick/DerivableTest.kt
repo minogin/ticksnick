@@ -42,7 +42,7 @@ class DerivableTest {
     /**
      * What a run records, as counts: each op's row in the wall table, fine ops included, with its executions,
      * whether it is a fork and the keys it kept, down the tree, then the failure. Rows that only sampling fills - unlabelled, off
-     * thread - and the own table, which lists an op only once a sample lands in it, are left out: sampling
+     * thread, paused - and the own table, which lists an op only once a sample lands in it, are left out: sampling
      * differs run to run.
      */
     private fun recorded(program: () -> Unit): String {
@@ -50,7 +50,7 @@ class DerivableTest {
         program()
         val run = Profiler.stop()
         val p = Profile("p", listOf(Path.of("0.tsr")), listOf(run))
-        val sampledOnly = setOf("unlabelled", "off thread")
+        val sampledOnly = setOf("unlabelled", "off thread", "paused")
         val out = StringBuilder()
         fun walk(r: Row, depth: Int) {
             if (r.name in sampledOnly) return

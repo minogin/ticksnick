@@ -750,7 +750,7 @@ class CoarseTest {
 
         val ownTable = lines.indexOfFirst { it.startsWith("OWN THREAD-TIME") }
         val fine = lines.drop(ownTable).filter { it.startsWith("Op ") || it.startsWith(long) }
-        assertEquals(2, fine.size, text)
+        assertEquals(3, fine.size, "the heads, the coarse op's row and the never sampled fine op's: $text")
         assertEquals(1, fine.map { it.indexOf('|') }.distinct().size, text)
         val cross = lines.drop(ownTable).first { "+" in it && it.startsWith("-") }.indexOf('+')
         assertEquals(fine[0].indexOf('|'), cross, "the bar and the rule's cross part: $text")
@@ -818,26 +818,26 @@ class CoarseTest {
     }
 
     /**
-     * A span whose every sample fell inside a child label has no own time. It is not a row of
-     * zeros and it is not "never sampled": it is one line saying its time was in the operations
-     * above. For example `query` inside `runBatch` inside `run`.
+     * A span whose every sample fell inside a child label has no own time. It is a row all the same, at 0, and
+     * not "never sampled": a row that is missing reads as never called. For example `query` inside `runBatch` inside `run`.
      */
     @Test
-    fun `a coarse operation with no own time is one line under the table, not a zero row`() {
+    fun `a coarse operation with no own time is a row at 0, with no line under the table`() {
         val batch = stat(count = 2, sumNanos = 2_000_000_000, hits = 0, running = 0, inclusive = 2000, runningInclusive = 2000, name = "runBatch")
         val text = report(listOf(batch), labelled = 2000).render()
-        assertTrue(text.lines().none { it.startsWith("runBatch *") }, "a zero row was printed: $text")
-        assertTrue("runBatch *: a coarse op with no own time - every sample taken inside it fell in one of its child ops" in text, text)
+        val row = text.lines().single { it.startsWith("runBatch *") }.split("|").map { it.trim() }
+        assertEquals(listOf("runBatch *", "0", "0%", "2", "0"), row.take(5), text)
+        assertFalse("no own time" in text, "a line under the table names it again: $text")
         assertTrue("* marks a coarse op" in text, "the star is used and not explained")
-        assertFalse("never sampled" in text, "a sampled span was folded away as never sampled")
+        assertFalse("never sampled" in text, "a sampled span reads as never sampled")
     }
 
     /**
-     * `- unlabelled` alone under an op with no child ops is the op's own time again, all of it, and is not drawn;
-     * beside a fine op it says how much of the op ran under no label, and is.
+     * `- unlabelled` is a row under every op with time under no label: alone it is all of the op's own time, beside a
+     * fine op the rest of it.
      */
     @Test
-    fun `unlabelled alone under a leaf is not drawn, beside a fine op it is`() {
+    fun `unlabelled is a row, alone under a leaf and beside a fine op`() {
         fun of(name: String, id: Int) =
             stat(count = 1, sumNanos = 1_000_000_000, hits = 0, running = 0, inclusive = 1000, runningInclusive = 1000, name = name, id = id)
         val alone = of("alone", 0)
@@ -848,7 +848,7 @@ class CoarseTest {
         val lines = text.lines()
         fun under(op: String) = lines.dropWhile { !it.startsWith("$op ") }.drop(1).takeWhile { it.trimStart().startsWith("- ") }
             .map { it.trim().split(Regex(" +"))[1] }
-        assertEquals(emptyList(), under("alone"), "a lone unlabelled row repeats its op: $text")
+        assertEquals(listOf("unlabelled"), under("alone"), "alone: $text")
         assertEquals(setOf("fine", "unlabelled"), under("mixed").toSet(), "beside a fine op: $text")
     }
 
@@ -870,7 +870,8 @@ class CoarseTest {
         val iBatch = lines.indexOfFirst { it.startsWith("  batch ") }
         val iQuery = lines.indexOfFirst { it.startsWith("    query ") }
         assertTrue(iRun in 0 until iBatch && iBatch < iQuery, "the tree is not drawn in order: $text")
-        assertEquals(1, lines.count { it.trim().startsWith("query ") }, "an operation is printed more than once: $text")
+        val wall = lines.takeWhile { !it.startsWith("OWN THREAD-TIME") }
+        assertEquals(1, wall.count { it.trim().startsWith("query ") }, "an operation is printed more than once: $text")
         val fineRow = lines[iQuery + 1].split(Regex(" +")).filter { it.isNotEmpty() && it != "|" }
         // A split row's calls, calls per parent, time per call and threads were not saved: unknown, not blank.
         assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")

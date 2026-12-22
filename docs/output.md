@@ -286,8 +286,8 @@ the own table below: **Time**, **Share**, **Work** and **Cost**, then the lenses
 - **Running** and **Blocked**, in brackets after Threads - Threads split by the thread's state: runnable, or
   parked, blocked or waiting. The two add up to Threads. `runBatch`'s 1.0 blocked is its main thread. A
   runnable thread may still wait for a core, or inside a native call, so Running is an upper bound on work.
-- **Paused** (Memory) - GC pauses that fell inside its executions. A pause is charged to every
-  execution it interrupted, not to the one that caused it.
+- **Paused** (Memory) - GC pauses that fell inside its executions, its child ops' included; those in its own time are
+  its `- paused` row. A pause is charged to every execution it interrupted, not to the one that caused it.
 - **p50, p90, p99, Max** (Latency) - measured per execution. Percentiles are exact up to 2,624
   executions and within 0.8% after. A p90 needs 10 executions and a p99 100; with fewer, a row run
   once included, it shows `?`.
@@ -341,11 +341,13 @@ beside that op, not inside it. It sits under the op it was started
 under, its **origin**, which it worked for, and the origin's `Threads`, `Running`, `Blocked`, `Working`, `Waiting`
 and `Allocated` include it. No part of its time is the origin's, so its `% parent` is blank, and so is `% root` from
 there down. The ops nested in a fork are its child ops, as anywhere. A task that opens no coarse op of its own has
-no row: work is an op's own only in its own line of work, so the task's fine ops are in the own table only, and its
-time outside any op is `(no op)` there.
+a `>` row for each fine op it ran: its Wall is the time at least one of the origin's tasks ran it. The task's time
+outside any op is in no row here, and is `(no op)` in the own table.
 
 **The row `- off thread`** is the op's own time on no thread: an execution waiting for a reply or for a free
-thread. With `- unlabelled` and the fine ops, the `-` rows add up to the op's own time. A `statement` waits 98% of
+thread. **The row `- paused`** is the pauses in it, every thread stopped by the JVM, as for GC: Wall is timed with them
+inside, and the other rows are sampled without them. With `- unlabelled` and the fine ops, the `-` rows add up to the
+op's own time. Each of the three is there when the op had any such time. A `statement` waits 98% of
 its time. A `request` waits 92% of its time on its own: its statements are forks, which run beside it and do not
 change its own time. A caller parked on a join is its own time too, on a thread: `batch`'s `- unlabelled`, 1.0
 blocked.
@@ -387,8 +389,7 @@ Op                             | Wall v |   % root | Executions              |  
 - **Mean** - its own time per call: `visit` is 206 us under `plan` and 1.00 ms under `cleanup`.
 - A label called at a place and never sampled there still has its row, with `?` for its time:
   `rare` ran once per `cleanup`, too briefly to be caught.
-- `unlabelled` is time under no fine label. An op with no fine op and no child op has no such row: it would
-  be the op's own time again, all of it.
+- `unlabelled` is time under no fine label. Under an op with no fine op it is all of the op's time on a thread.
 - **Every fact about a row is in one parenthesis on its name:** `(2 parents)` when an op has
   more than one parent op, with a row under each and its part there, and `(2 of 3 runs)` when some
   runs do not have it. A diff writes the same with `->` where the sides differ: `(3 parents, 3 -> 0
@@ -450,7 +451,12 @@ passedOn                   |         15.5s |        6.13% | 222,261,777 |       
 (no op)                    |         15.1s |        5.97% |             |                      |             |     15.0s      1.01       1.00       0.01                       |
 ```
 
-One row per op, across the whole run, in its **own** time: time inside it and outside its child ops.
+One row per op, across the whole run, in its **own** time: time inside it and outside its child ops. Every op
+has its row, at the bottom when there is little to show:
+- a coarse op whose every sample fell in its child ops reads 0;
+- an op called and never sampled has its calls, and `?` for its time: it ran too briefly or too rarely to be caught;
+- an op never called has 0 calls and a time of 0, and the other columns are blank.
+
 A row marked `*` is a coarse op's own time; its whole time is in the wall table
 above. `(no op)` is time on known threads under no label. A thread is known from its first call to TickSnick,
 in the session or before it, for as long as it lives, idle or not; a thread that never calls it is in no row, however
@@ -472,7 +478,7 @@ The groups are the wall table's, in the same order. **Time, Share, Work, Cost** 
 - **Off thread** - a coarse op's own time on no thread, summed over its executions and over every place it ran:
   its wall table's `- off thread` rows, added up per op. It is not thread-time, as `Wall-time` is not: a strand
   waiting on no thread holds none. An op that only waited - a query sent and answered elsewhere - is a row with
-  no thread-time and its time here, where it was in the line of ops never sampled. Blank on a fine op, which never
+  no thread-time and its time here. Blank on a fine op, which never
   leaves its thread, and on `(no op)`. With the lens closed and something waiting on no thread, the line under
   the heading says so: `Concurrency (ops waited on no thread; ...)`.
 

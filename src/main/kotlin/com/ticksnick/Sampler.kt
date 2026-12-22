@@ -60,6 +60,9 @@ private const val PAIR_PROBES = 64
 /** Where fine labels start among the table's keys: a fine label `f` is `FINE_KEY + f`. */
 private const val FINE_KEY = MAX_COARSE_TYPES
 
+/** Where the fine labels of forks start among them: see [Sampler.countFork]. */
+private const val FORK_FINE_KEY = FINE_KEY + MAX_OPERATIONS + 1
+
 /** The parent key of a root execution in that table: roots share it, so they count against each other. */
 private val ROOT = Any()
 
@@ -416,7 +419,9 @@ internal class Sampler(
         if (!waiting) coarseRunningHits[t] += q
         val mine = p.ownsWorkOn(strand)
         val node = p.path
-        if (node != null && mine) countOwn(p, node, fine, !waiting, q)
+        if (node != null) {
+            if (mine) countOwn(p, node, fine, !waiting, q) else if (!noFine) countFork(p, node, fine, !waiting, q)
+        }
         if (!noFine || !mine) return 0
         coarseSelfHits[t] += q
         if (!waiting) coarseSelfRunningHits[t] += q
@@ -679,6 +684,43 @@ internal class Sampler(
         if (more > 0) {
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
             covered[f] += more
+        }
+    }
+
+    /**
+     * One sample of fine label [f] on a fork of [ctx] with no coarse op of its own open, its thread [running] or not:
+     * beside [ctx], on its path [node]. See `CoarsePath.forkFine`.
+     */
+    private fun countFork(ctx: Execution, node: CoarsePath, f: Int, running: Boolean, w: Long) {
+        val fork = node.forkFine ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFine = it }
+        fork[f] += w
+        if (running) (node.forkFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFineRunning = it })[f] += w
+        val more = widen(ctx, FORK_FINE_KEY + f, w)
+        if (more > 0) {
+            val covered = node.forkFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFineCovered = it }
+            covered[f] += more
+        }
+    }
+
+    /** The pause this tick is charged, and the latest an execution can have begun and still been open through it. */
+    private var tickPaused = 0L
+    private var pausedFrom = 0L
+
+    /**
+     * Charges this tick's pause to the execution that was the innermost of [strand] on its thread: [ctx], or, begun
+     * since the pause, the nearest above it on the strand that was open then. None for a strand with no execution of
+     * its own open, a fork; none for one the tables hold, which [countOff] charges. See `CoarsePath.ownPausedNanos`.
+     */
+    private fun chargeOwnPause(ctx: Execution, strand: Strand?) {
+        if (strand != null && counted(strand) === ctx) return
+        var e: Execution? = ctx
+        var d = 0
+        while (e != null && e.ownsWorkOn(strand) && d++ < MAX_COARSE_DEPTH) {
+            if (e.startNanos <= pausedFrom) {
+                e.path?.let { it.ownPausedNanos += tickPaused }
+                return
+            }
+            e = e.parent
         }
     }
 
@@ -1098,6 +1140,7 @@ internal class Sampler(
             n.instanceTicks += n.offExecs * w
             n.coveredTicks += n.offParents * w
             n.offOwnTicks += n.offOwn * w
+            n.ownPausedNanos += n.offOwn * tickPaused
             i++
         }
     }
@@ -1143,7 +1186,10 @@ internal class Sampler(
                 e.nodeStamp = ticks
                 val we = if (momN == 0) w else covOpen(e.startNanos, w)
                 node.instanceTicks += we
-                if (e === top) node.offOwnTicks += we
+                if (e === top) {
+                    node.offOwnTicks += we
+                    if (tickPaused > 0 && e.startNanos <= pausedFrom) node.ownPausedNanos += tickPaused
+                }
                 val more = widen(e.parent ?: ROOT, e.type, we)
                 if (more > 0 && !kidsHeld(e.parent, e.type)) node.coveredTicks += more
             }
@@ -1451,6 +1497,8 @@ internal class Sampler(
             // Half a step past due is late: the tick stands for the moments due in its gap. See [moments].
             momN = 0
             tickW = w
+            tickPaused = pausedNanos
+            pausedFrom = now - pausedNanos
             if (ticks > 0 && next > prev && now - next > stepNanos / 2) moments(next, schedule.skipped(now), prev, now, pausedNanos)
 
             val walkStart = System.nanoTime()
@@ -1655,6 +1703,7 @@ internal class Sampler(
                         d++
                     }
                     if (anyStale) staleExecutionHits += w
+                    else if (pausedNanos > 0) chargeOwnPause(ctx, pairedContext)
                 }
                 if (closes > 0) {
                     creditClosed(closes, ctx, waiting)

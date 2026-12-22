@@ -528,6 +528,21 @@ internal class CoarsePath(
     /** Of [ownFine], the samples whose thread was runnable. */
     @JvmField var ownFineRunning: LongArray? = null
     /**
+     * Fine ops of forks of an execution on this path that have no coarse op of their own open: their samples, one per
+     * execution per tick of those, the runnable ones, and their calls. They run beside the execution, not in it, so
+     * none of it is in [ownFine]. See `Run.forkRowsOf`.
+     */
+    @JvmField var forkFine: LongArray? = null
+    @JvmField var forkFineCovered: LongArray? = null
+    @JvmField var forkFineRunning: LongArray? = null
+    @JvmField var forkCalls: LongArray? = null
+    /**
+     * Pause time in this path's own time, its executions' summed: every pause, on each execution that was the
+     * innermost of its strand then, on a thread or on none. [pausedNanos] has its child ops' pauses too, and counts a
+     * pause once however many executions it stopped.
+     */
+    @JvmField var ownPausedNanos: Long = 0
+    /**
      * Pause time charged to this node: every pause the sampler saw, charged once to every path
      * open at the tick that followed it, on the node of one of the threads that had it open. See
      * `Sampler.chargePause`.
@@ -638,6 +653,11 @@ internal class CoarsePath(
             val f = ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { ownFineRunning = it }
             for (i in f.indices) f[i] += or[i]
         }
+        ownPausedNanos += o.ownPausedNanos
+        forkFine = added(forkFine, o.forkFine)
+        forkFineCovered = added(forkFineCovered, o.forkFineCovered)
+        forkFineRunning = added(forkFineRunning, o.forkFineRunning)
+        forkCalls = added(forkCalls, o.forkCalls)
         val ocalls = o.calls
         if (ocalls != null) {
             val f = calls ?: LongArray(MAX_OPERATIONS).also { calls = it }
@@ -651,6 +671,14 @@ internal class CoarsePath(
         o.children?.let { ocs -> for (t in ocs.indices) ocs[t]?.let { child(t).mergeFrom(it) } }
         o.forks?.let { ofs -> for (t in ofs.indices) ofs[t]?.let { fork(t).mergeFrom(it) } }
         o.overflow?.let { oos -> for (t in oos.indices) oos[t]?.let { deeper(t).mergeFrom(it) } }
+    }
+
+    /** [mine] with [other]'s counts added, made if there is something to add. */
+    private fun added(mine: LongArray?, other: LongArray?): LongArray? {
+        if (other == null) return mine
+        val f = mine ?: LongArray(other.size)
+        for (i in f.indices) f[i] += other[i]
+        return f
     }
 
     /** Clears every figure here and below, keeping the shape. See `Profiler.resetCoarse`. */
@@ -675,6 +703,11 @@ internal class CoarsePath(
         ownFineCovered?.fill(0L)
         ownFineRunning?.fill(0L)
         calls?.fill(0L)
+        forkFine?.fill(0L)
+        forkFineCovered?.fill(0L)
+        forkFineRunning?.fill(0L)
+        forkCalls?.fill(0L)
+        ownPausedNanos = 0
         pausedNanos = 0
         slowNanos?.fill(0L)
         slowKeys?.fill(null)

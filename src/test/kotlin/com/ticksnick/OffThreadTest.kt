@@ -1,5 +1,6 @@
 package com.ticksnick
 
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -21,6 +22,7 @@ class OffThreadTest {
 
     @AfterTest
     fun stopSampling() {
+        holdTick = null
         try {
             Profiler.stop()
         } catch (_: IllegalStateException) {
@@ -253,6 +255,45 @@ class OffThreadTest {
         Profiler.stop()
 
         assertEquals(0, sampler.offHeld(), "executions the tables still count open")
+    }
+
+    /**
+     * A request closed by one thread while the thread that opened it copies its list, between the close and the
+     * closer's line: the copy drops the request, as it has ended, and the closer must write its line all the same, or
+     * the tables count it open for the rest of the session. The sampler is held back meanwhile, so its safety net,
+     * which reads the lists, cannot put it right.
+     */
+    @Test
+    fun `a request closed while its list is copied is not counted once it ends`() {
+        val held = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val copied = CountDownLatch(1)
+        holdTick = { k -> if (k == 30L) 50_000_000L.also { held.countDown() } else 0L }
+        Profiler.start()
+        val sampler = Profiler.runningSampler()!!
+        val s = strand(null)
+        var dropped = false
+        // A thread of its own: its list starts at its first size.
+        val opener = thread {
+            s.open(request)
+            closed.await()
+            val others = List(PARKED_ROOM + 1) { strand(null).also { it.open(request) } }
+            dropped = s.parkedOn == null
+            copied.countDown()
+            others.forEach { it.close(request) }
+        }
+        held.await()
+        // The key is read after the strand lets the execution go and before the line.
+        s.close(request, object {
+            override fun toString() = "closed".also { closed.countDown(); copied.await() }
+        })
+        opener.join()
+        Thread.sleep(100)
+        Profiler.stop()
+
+        assertTrue(dropped, "the copy kept the closed request, so the case is not made")
+        assertEquals(0, sampler.offHeld(), "executions the tables still count open")
+        assertEquals(0L, sampler.netFixes, "lines the safety net found missed")
     }
 
     /**

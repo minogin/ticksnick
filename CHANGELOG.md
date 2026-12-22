@@ -41,6 +41,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   joined read `49.8% of the coarse time, mostly `batch`'s, came from tasks still working within it after it ended`,
   though its own op's row holds all its time. Now only work in no op of its own is said to be left out, and from 1%
   of the coarse time on.
+- **A wait closed with `s.close` can no longer stay counted to the end of the session.** The close told the sampler
+  only if the strand was still listed as waiting, and the thread that opened it could drop it from its list at that
+  moment. It was rare, with many waits opened on one thread and closed on others: `- off thread` and `Concurrent`
+  read too high.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

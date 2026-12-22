@@ -254,12 +254,13 @@ internal fun OpSlot.unwindStrand(c: Strand, top: Execution?, bottom: Execution?)
 
 /**
  * Tells the sampler that [c], not on top of this thread, has changed: listed here with an execution open, and a
- * line in this thread's log if it is listed anywhere, as [takeOff] does. On a thread or not, it does no harm: the
- * sampler reads [c] itself and counts it waiting only while it is on none.
+ * line in this thread's log. The line always, listed or not: the thread that listed [c] may have dropped it since
+ * the change, copying its list ([OpSlot.list]), while the sampler still counts it open. On a thread or not, it does
+ * no harm: the sampler reads [c] itself and counts it waiting only while it is on none.
  */
 internal fun OpSlot.tellSampler(c: Strand) {
     if (c.hasOpen()) park(c)
-    if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
+    note(c)
 }
 
 /** Marks the executions from [top] down to [bottom], exclusive, closed. */

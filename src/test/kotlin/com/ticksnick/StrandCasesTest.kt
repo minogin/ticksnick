@@ -4,7 +4,9 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletableFuture.delayedExecutor
 import java.util.concurrent.CompletableFuture.supplyAsync
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -290,6 +292,31 @@ class StrandCasesTest {
         }
     }
 
+    /** One execution worked on by three threads in turn, each gone before the next; the last one closes it. */
+    private fun `one op moves across three threads`() {
+        op(batch) {
+            val s = strand()
+            s.open(work)
+            thread { s.mount { work(WORK_MS / 2) } }.join()
+            thread { s.mount { op(step) { work(WORK_MS / 2) } } }.join()
+            thread { s.mount { work(WORK_MS / 2); exit(work) } }.join()
+        }
+    }
+
+    /** As [`one op moves across three threads`], with the three threads alive to the end. */
+    private fun `one op moves across a pool`() {
+        val threads = List(3) { Executors.newSingleThreadExecutor() }
+        try {
+            op(batch) {
+                val s = strand()
+                s.open(work)
+                for (t in threads) t.submit { s.mount { work(WORK_MS / 2); if (t === threads.last()) exit(work) } }.get()
+            }
+        } finally {
+            threads.forEach { it.shutdown(); it.awaitTermination(10, SECONDS) }
+        }
+    }
+
     // Reading the tables ///////////////////////////////////////////////////////////////////////////////////////
 
     /** The wall table's row at [path], names from the top: an op's name, or `unlabelled` and `off thread`. */
@@ -537,5 +564,15 @@ class StrandCasesTest {
         assertEquals(1, run.openExecutionsAtEndByName["case-query"], "${run.openExecutionsAtEndByName}")
         val text = Profile("p", listOf(Path.of("0.tsr")), listOf(run)).render()
         assertTrue("`case-query`: 1 execution was still open at `stop()`" in text, text)
+    }
+
+    @Test
+    fun `Pool counts every thread an op ran on, not only the one that closed it`() {
+        for (case in listOf(::`one op moves across three threads`, ::`one op moves across a pool`)) {
+            val p = profile { case() }
+            assertEquals(3.0, p.own("case-work").of(POOL), "${case.name}: threads that ran the op")
+            assertEquals(1.0, p.own("case-work").of(PEAK_THREADS), "${case.name}: at once")
+            assertEquals(1.0, p.own("case-batch").of(POOL), "${case.name}: the batch's own thread")
+        }
     }
 }

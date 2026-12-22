@@ -579,6 +579,18 @@ internal class OpSlot(
     internal var coarseRoot: CoarsePath? = null
 
     /**
+     * The coarse types the sampler saw this thread do own work of in this session, a bit each: see
+     * [Profiler.seenInCoarse]. Written under the lock there; the sampler, which adds to it, reads it without.
+     */
+    @Volatile
+    @JvmField
+    internal var coarseSeen = 0L
+
+    /** Whether this thread is counted in the retired totals, under the lock of [Profiler.seenInCoarse]. */
+    @JvmField
+    internal var coarseRetired = false
+
+    /**
      * The node a new execution of [type] under [parent], opened in [context], records into: one array read when the
      * parent is this thread's own, which is the common case; under [parent]'s forks when it is a fork of it.
      *
@@ -1115,7 +1127,7 @@ object Profiler {
     private var retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null)
 
     /**
-     * Threads that ran an execution of each coarse type and have since exited.
+     * Threads that ran an execution of each coarse type and have since exited: see [coarseThreadsOf].
      *
      * The coarse half of [threadsOf], and session-scoped for free: [resetCoarse] clears it at the
      * start of every session, where the fine side has to snapshot and subtract because its counters
@@ -1139,28 +1151,47 @@ object Profiler {
                 retiredBatchExcess[id] += s.batchExcess[id]
             }
         }
-        retire(s.coarseRoot)
+        retire(s)
         synchronized(stray) { s.handOver(stray) }
         if (logging) retiredLogs.add(s)
     }
 
-    /** Folds one departing thread's tree into [retiredCoarse]. */
-    private fun retire(root: CoarsePath?) {
-        if (root == null) return
+    /** Folds one departing thread's tree into [retiredCoarse], and the thread into [retiredCoarseThreads]. */
+    private fun retire(s: OpSlot) {
         synchronized(retiredLock) {
-            val ran = BooleanArray(MAX_COARSE_TYPES)
-            typesRan(root, ran)
-            for (t in 0 until MAX_COARSE_TYPES) if (ran[t]) retiredCoarseThreads[t]++
-            retiredCoarse.mergeFrom(root)
+            val ran = typesRan(s)
+            for (t in 0 until MAX_COARSE_TYPES) if (ran and (1L shl t) != 0L) retiredCoarseThreads[t]++
+            s.coarseSeen = ran
+            s.coarseRetired = true
+            s.coarseRoot?.let { retiredCoarse.mergeFrom(it) }
+        }
+    }
+
+    /**
+     * The sampler saw the thread of [s] do own work of coarse type [t]: the thread ran it, whichever thread
+     * closes the execution. Takes the lock at the first sight of a type on a thread only. A thread that retired
+     * since the sampler reached it is counted here, once.
+     */
+    internal fun seenInCoarse(s: OpSlot, t: Int) {
+        val bit = 1L shl t
+        if (s.coarseSeen and bit != 0L) return
+        synchronized(retiredLock) {
+            if (s.coarseSeen and bit != 0L) return
+            s.coarseSeen = s.coarseSeen or bit
+            if (s.coarseRetired) retiredCoarseThreads[t]++
         }
     }
 
     private val retiredLock = Any()
 
-    /** Marks in [ran] every type with a completed execution anywhere under [node]. */
-    private fun typesRan(node: CoarsePath, ran: BooleanArray) {
-        if (node.type >= 0 && node.count > 0) ran[node.type] = true
-        for (c in node.below()) typesRan(c, ran)
+    /** The coarse types the thread of [s] ran, a bit each: it closed an execution, or was seen in one. */
+    private fun typesRan(s: OpSlot): Long = s.coarseSeen or (s.coarseRoot?.let { typesClosed(it) } ?: 0L)
+
+    /** Every type with a completed execution anywhere under [node], a bit each. */
+    private fun typesClosed(node: CoarsePath): Long {
+        var types = if (node.type >= 0 && node.count > 0) 1L shl node.type else 0L
+        for (c in node.below()) types = types or typesClosed(c)
+        return types
     }
 
     /**
@@ -1216,25 +1247,24 @@ object Profiler {
             retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null)
             for (t in 0 until MAX_COARSE_TYPES) retiredCoarseThreads[t] = 0
         }
-        forEachSlot { s -> s.coarseRoot?.reset() }
+        forEachSlot { s ->
+            s.coarseRoot?.reset()
+            s.coarseSeen = 0L
+        }
     }
 
     /**
      * Distinct threads that ran an execution of coarse type [t]: live ones plus those that exited.
      *
-     * The `Pool` column for a coarse row, and exact for the same reason the fine one is - it counts
-     * threads that *ran* the operation rather than threads a sample happened to catch inside it.
+     * The `Pool` column for a coarse row: every thread that closed an execution, and every one the sampler saw
+     * do its own work. Exact for an op that stays on its thread. An execution in a strand can move: a thread that
+     * had it only between two ticks, and did not close it, is not counted, so there this is a lower bound - never
+     * below `Peak threads`, which counts threads the sampler saw.
      */
     internal fun coarseThreadsOf(t: Int): Int =
         synchronized(retiredLock) { retiredCoarseThreads[t] }.let { retired ->
             var live = 0
-            val ran = BooleanArray(MAX_COARSE_TYPES)
-            forEachSlot { s ->
-                val root = s.coarseRoot ?: return@forEachSlot
-                ran.fill(false)
-                typesRan(root, ran)
-                if (ran[t]) live++
-            }
+            forEachSlot { s -> if (typesRan(s) and (1L shl t) != 0L) live++ }
             retired + live
         }
 

@@ -410,14 +410,15 @@ internal class Sampler(
 
     /**
      * Counts [q] of [p]'s time as its own, [p] the innermost execution on this thread then: by type, and on its
-     * path by fine label [fine] if its work is its own, on [strand]. Returns [q] if it was its own work under no
+     * path by fine label [fine] if its work is its own, on [strand]; the thread of [s] ran it then. Returns [q] if it was its own work under no
      * fine label, the time it takes out of no op; else 0.
      */
-    private fun ownTime(p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
+    private fun ownTime(s: OpSlot, p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
         val t = p.type
         coarseHits[t] += q
         if (!waiting) coarseRunningHits[t] += q
         val mine = p.ownsWorkOn(strand)
+        if (mine) Profiler.seenInCoarse(s, t)
         val node = p.path
         if (node != null) {
             if (mine) countOwn(p, node, fine, !waiting, q) else if (!noFine) countFork(p, node, fine, !waiting, q)
@@ -626,7 +627,7 @@ internal class Sampler(
      * closed execution ran: its time goes under no fine label, so that no label is charged to an execution it
      * did not run under.
      */
-    private fun creditClosed(k: Int, ctx: Execution?, waiting: Boolean) {
+    private fun creditClosed(s: OpSlot, k: Int, ctx: Execution?, waiting: Boolean) {
         val fine = NO_OP_INDEX
         closedInCoarse = 0
         closedMine = 0
@@ -636,7 +637,7 @@ internal class Sampler(
             val node = x.path
             if (clOn[i]) {
                 val own = cx - closedUnder(x, k, true, clS[i])
-                if (own > 0) closedMine += ownTime(x, x.context, fine, true, waiting, own)
+                if (own > 0) closedMine += ownTime(s, x, x.context, fine, true, waiting, own)
                 if (node != null) {
                     node.inclusiveHits += cx
                     if (!waiting) node.runningInclusiveHits += cx
@@ -1635,8 +1636,8 @@ internal class Sampler(
                         // The fine label read is the innermost's: a parent's own part of a late tick, the moments
                         // none of its children was open, goes under no label (see creditClosed).
                         if (own > 0 && !stale) {
-                            mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, c < 0, waiting, own)
-                            else ownTime(p, pairedContext, NO_OP_INDEX, true, waiting, own)
+                            mineSelf += if (p === ctx) ownTime(s, p, pairedContext, fine, c < 0, waiting, own)
+                            else ownTime(s, p, pairedContext, NO_OP_INDEX, true, waiting, own)
                         }
                         below = wq
                         inCoarse = wq
@@ -1706,7 +1707,7 @@ internal class Sampler(
                     else if (pausedNanos > 0) chargeOwnPause(ctx, pairedContext)
                 }
                 if (closes > 0) {
-                    creditClosed(closes, ctx, waiting)
+                    creditClosed(s, closes, ctx, waiting)
                     inCoarse += closedInCoarse
                     mineSelf += closedMine
                 }
@@ -1772,7 +1773,7 @@ internal class Sampler(
             }
             // Strands closed from threads the walk does not read, on no thread: their late lists are the stray's.
             val strayCloses = drainLate(Profiler.stray, 0, offOnly = true)
-            if (strayCloses > 0) creditClosed(strayCloses, null, waiting = true)
+            if (strayCloses > 0) creditClosed(Profiler.stray, strayCloses, null, waiting = true)
             catchMoves(w)
             countOff(w)
             walkNanos += System.nanoTime() - walkStart

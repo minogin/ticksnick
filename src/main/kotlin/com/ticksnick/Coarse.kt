@@ -6,7 +6,8 @@ import java.lang.invoke.VarHandle
 /**
  * Ceiling on distinct coarse types. Same reasoning as [MAX_OPERATIONS] and a much smaller number:
  * coarse labels go on logical operations — serving a query, expanding a frontier — and fifty is
- * already a large application's worth. The sampler indexes flat arrays by this.
+ * already a large application's worth. The sampler indexes flat arrays by this, and a thread keeps a bit
+ * for each type in one long ([OpSlot.coarseSeen]), so 64 is the most.
  */
 internal const val MAX_COARSE_TYPES = 64
 

@@ -496,7 +496,9 @@ The groups are the wall table's, in the same order. **Time, Share, Work, Cost** 
   own time is its main thread, blocked while the workers run.
 - **Peak threads** - the most threads seen inside at one tick. A lower bound, since overlaps between ticks
   are not seen.
-- **Pool** - every thread that ever called the label, exact.
+- **Pool** - the threads that ran the label, over the whole run. Exact for a label that starts and ends on
+  one thread. An op of a strand can move between threads: then Pool counts the thread that closed it and every
+  thread a sample saw working in it, so it is a lower bound, never below Peak threads.
 
 `(no op)` has its Wall-time and its threads at once too, over the ticks a thread was in no op: Running says it
 was work nobody labelled, Blocked that it was threads with nothing to do. A strand waiting on no thread holds

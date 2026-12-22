@@ -1724,8 +1724,9 @@ class Run internal constructor(
         val peakThreads: Double get() = if (peakInside <= 0) Double.NaN else peakInside.toDouble()
 
         /**
-         * `Pool`: the distinct threads that ever called the operation, counted by the hook, so exact:
-         * a thread that entered once and was never sampled still ran it. NaN when none.
+         * `Pool`: the distinct threads that ran the operation. A fine one's callers, counted by the hook, so
+         * exact: a thread that entered once and was never sampled still ran it. For a coarse one see
+         * [Profiler.coarseThreadsOf]. NaN when none.
          */
         val pool: Double get() = if (threads <= 0) Double.NaN else threads.toDouble()
     }

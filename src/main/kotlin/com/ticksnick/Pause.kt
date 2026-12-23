@@ -16,8 +16,8 @@ import kotlin.math.min
  * with the logged pause time to within about a percent.
  *
  * **Everything late is summed, whatever caused it,** but for the sampler's own lateness: a tick late
- * only because the tick before ran long. The sampler cannot tell a collection from any other
- * safepoint, or from the scheduler taking its core away, and it does not try: the name the report
+ * only because the tick before ran long, with no collection in it. The sampler cannot tell a collection
+ * from any other safepoint, or from the scheduler taking its core away, and it does not try: the name the report
  * prints is the observation - *paused* - and the cause is offered as a hint beside it, with the
  * JVM's own collection count ([GcPauseClock]) as the check on that hint.
  *
@@ -57,15 +57,30 @@ internal class PauseTracker(
      * The tick was due at [dueNanos] and ran at [nowNanos]; [readyNanos] is when the sampler was done
      * with the tick before. Lateness counts from the later of the two, as [tick] counts it: a tick
      * late only because the one before ran long - a slow walk - was late by the sampler's own doing,
-     * and nothing stopped. On a tick late by a step or more the JVM's collection count is read,
-     * [gcNow], and only what it confirms is a pause: what [settle] confirms now, at most this
-     * lateness. The rest is lateness the JVM did not count - the scheduler taking the sampler's core
-     * while the threads ran on - and it stays the tick's time. On time, nothing is read.
+     * and nothing stopped. Unless the JVM says otherwise: a collection that stopped the sampler in
+     * the middle of its walk made that walk long, so of a tick before that ran a step or more past
+     * [dueNanos], what the JVM counted and no tick has seen yet is lateness too. On a tick late by a
+     * step or more the JVM's collection count is read, [gcNow], and only what it confirms is a pause:
+     * what [settle] confirms now, at most this lateness. The rest is lateness the JVM did not count -
+     * the scheduler taking the sampler's core while the threads ran on - and it stays the tick's
+     * time. On time, nothing is read.
      */
     fun pausedAt(dueNanos: Long, readyNanos: Long, nowNanos: Long, gcNow: () -> Long): Long {
         lastLateNanos = tick(max(dueNanos, readyNanos), nowNanos)
-        if (lastLateNanos == 0L) return 0
-        val grew = settle(gcNow())
+        val overran = readyNanos - dueNanos
+        if (lastLateNanos == 0L && overran < thresholdNanos) return 0
+        val gc = gcNow()
+        if (overran >= thresholdNanos && gcAtStartNanos >= 0 && gc >= 0) {
+            val inWalk = min(overran, gc - gcAtStartNanos - confirmedNanos - lastLateNanos)
+            if (inWalk > 0) {
+                val late = lastLateNanos + inWalk
+                pausedNanos += inWalk
+                if (lastLateNanos == 0L) pauses++
+                if (late > longestNanos) longestNanos = late
+                lastLateNanos = late
+            }
+        }
+        val grew = settle(gc)
         unclaimedNanos += grew
         return min(lastLateNanos, grew)
     }

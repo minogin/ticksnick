@@ -45,6 +45,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   only if the strand was still listed as waiting, and the thread that opened it could drop it from its list at that
   moment. It was rare, with many waits opened on one thread and closed on others: `- off thread` and `Concurrent`
   read too high.
+- **A collection that stops the sampler while it reads the threads is a pause.** The sampler took the delay for its own
+  slowness, and the pause counted as work. The more threads, the likelier.
 - **`start()` loads the classes a session needs.** The JVM loaded some of them at their first use, in the
   middle of a session, and with the program's threads busy it took up to 74 ms to load one. The sampler sat
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a

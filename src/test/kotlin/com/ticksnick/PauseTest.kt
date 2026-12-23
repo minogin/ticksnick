@@ -192,16 +192,39 @@ class PauseTest {
 
     /**
      * A tick due at 1 ms, but the tick before ran until 3 ms - a slow walk - and this one ran right after it:
-     * late by the sampler's own doing, which is no pause, and the JVM's count is not read.
+     * late by the sampler's own doing, which is no pause: the JVM counted no collection.
      */
     @Test
     fun `a tick late because the tick before ran long is no pause`() {
         val t = PauseTracker(step, gcAtStartNanos = 0)
-        var read = false
-        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = 3 * ms, nowNanos = 3 * ms + 10_000) { read = true; 5 * ms })
+        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = 3 * ms, nowNanos = 3 * ms + 10_000) { 0 })
         assertEquals(0, t.lastLateNanos)
         assertEquals(0, t.pausedNanos)
+    }
+
+    /** A tick on time, or late by less than a step: the JVM's count is not read, which costs more than the check. */
+    @Test
+    fun `the JVM's count is read only on a late tick`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        var read = false
+        assertEquals(0, t.pausedAt(dueNanos = ms, readyNanos = ms + 10_000, nowNanos = ms + 20_000) { read = true; 5 * ms })
         assertFalse(read, "the JVM's count read on a tick that was not late")
+    }
+
+    /**
+     * A collection in the middle of the sampler's walk: the walk, due to end before 1 ms, ends at 9 ms, and the next
+     * tick runs right after it. The JVM counted 7 ms of collection, so 7 ms were a pause, and the rest the walk's own.
+     */
+    @Test
+    fun `a collection during the sampler's walk is a pause`() {
+        val t = PauseTracker(step, gcAtStartNanos = 0)
+        assertEquals(7 * ms, t.pausedAt(dueNanos = ms, readyNanos = 9 * ms, nowNanos = 9 * ms + 10_000) { 7 * ms })
+        assertEquals(7 * ms, t.lastLateNanos)
+        assertEquals(1, t.pauses)
+        assertEquals(7 * ms, t.confirmedNanos)
+        // Counted once: the next slow walk finds nothing new in the JVM's count.
+        assertEquals(0, t.pausedAt(dueNanos = 10 * ms, readyNanos = 14 * ms, nowNanos = 14 * ms + 10_000) { 7 * ms })
+        assertEquals(7 * ms, t.confirmedNanos)
     }
 
     /**

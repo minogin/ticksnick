@@ -419,29 +419,31 @@ class SampledTimeTest {
     /**
      * Sends [strands] queries, each in a strand of its own under a batch, then holds a tick back 10 ms; in its gap
      * one thread takes the strands up in turn, closing each query on the thread after its share of the gap, the
-     * last past the tick. Returns the run and the time the thread spent in the queries.
+     * last past the tick. Returns the run and the time the thread spent in the queries, from the start of the gap: a
+     * tick does not know when in its gap a thread took a strand up, so the hold waits until the first is taken up.
      */
     private fun strandsTakenUpInGap(strands: Int): Pair<Run, Long> {
         val gap = CountDownLatch(1)
+        val takenUp = CountDownLatch(1)
         val held = 10L
         var holdFrom = 0L
         var onThread = 0L
         Profiler.start()
         op(batch) {
             val sent = List(strands) { strand().also { it.open(query) } }
-            holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown() } else 0L }
+            holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown(); takenUp.await() } else 0L }
             thread {
                 gap.await()
-                val from = System.nanoTime()
                 sent.forEachIndexed { i, s ->
                     val until = if (i == sent.lastIndex) holdFrom + HOLD_MS * STEP + PAST_HOLD_STEPS * STEP
                     else holdFrom + (i + 1) * HOLD_MS * STEP / strands
                     s.mount {
+                        takenUp.countDown()
                         while (System.nanoTime() < until) onSpinWait()
                         exit(query)
                     }
                 }
-                onThread = System.nanoTime() - from
+                onThread = System.nanoTime() - holdFrom
             }.join()
         }
         return Profiler.stop() to onThread

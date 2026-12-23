@@ -90,11 +90,12 @@ class LoadAheadTest {
 
             val pool = Executors.newFixedThreadPool(POOL_THREADS) { r -> Thread(r, PROGRAM_THREAD + "pool") }
             val handed = List(16) { strand() }
-            val done = CountDownLatch(handed.size * 4)
+            // Each round waits for the one before: a strand works on one thread at a time.
             repeat(4) {
+                val done = CountDownLatch(handed.size)
                 for (s in handed) pool.execute { s.op(work) { op(step) { spin(1) } }; done.countDown() }
+                done.await()
             }
-            done.await()
             pool.shutdown()
             pool.awaitTermination(1, TimeUnit.SECONDS)
 

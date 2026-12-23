@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture.supplyAsync
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -19,6 +20,13 @@ private const val WORK_MS = 200L
 
 /** How long a blocking query runs on its thread, in milliseconds. */
 private const val QUERY_MS = 120L
+
+/** A clock step longer than this inside a case's work, in nanoseconds: the machine took its thread off the core. */
+private const val HELD_UP_NANOS = 1_000_000L
+
+/** The most a case may be held up, in milliseconds, for its figures to be checked, and how often it is run again. */
+private const val HELD_UP_MAX_MS = 5L
+private const val CASE_TRIES = 10
 
 /**
  * **Small programs, each one way work leaves its thread or forks a strand**, read as the wall and own tables show
@@ -53,11 +61,18 @@ class StrandCasesTest {
     @Volatile
     private var sink: Long = 0
 
+    /** How long the machine held this case's work up, by the work's own clock. */
+    private val heldUp = AtomicLong()
+
     private fun work(ms: Long) {
-        val until = System.nanoTime() + ms * 1_000_000
+        var now = System.nanoTime()
+        val until = now + ms * 1_000_000
         var s = sink or 1L
-        while (System.nanoTime() < until) {
+        while (now < until) {
             for (i in 0 until 256) s = s * 31 + i
+            val then = now
+            now = System.nanoTime()
+            if (now - then > HELD_UP_NANOS) heldUp.addAndGet(now - then)
         }
         sink = s
     }
@@ -70,13 +85,27 @@ class StrandCasesTest {
     private fun <T> CompletableFuture<T>.exitOnComplete(s: Strand, l: CoarseOp): CompletableFuture<T> =
         whenComplete { _: T?, _: Throwable? -> s.close(l) }
 
-    /** Runs [case] once to warm it, then once under a session, and gives the profile of that run. */
+    /**
+     * Runs [case] once to warm it, then once under a session, and gives the profile of that run. The tests know how
+     * long a case takes on a machine that lets it run: a run the machine held up, by the case's own clock and not by
+     * the profile, is another program, and the case is run again.
+     */
     private fun profile(case: () -> Unit): Profile {
         case()
-        Profiler.start()
-        case()
-        val run = Profiler.stop()
-        return Profile("p", listOf(Path.of("0.tsr")), listOf(run))
+        var best: Run? = null
+        var least = Long.MAX_VALUE
+        var tries = 0
+        while (tries++ < CASE_TRIES && least > HELD_UP_MAX_MS * 1_000_000) {
+            heldUp.set(0)
+            Profiler.start()
+            case()
+            val run = Profiler.stop()
+            if (heldUp.get() < least) {
+                least = heldUp.get()
+                best = run
+            }
+        }
+        return Profile("p", listOf(Path.of("0.tsr")), listOf(best!!))
     }
 
     // The cases ////////////////////////////////////////////////////////////////////////////////////////////////

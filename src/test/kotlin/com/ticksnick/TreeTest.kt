@@ -3,6 +3,7 @@ package com.ticksnick
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -302,13 +303,22 @@ class TreeTest {
         assertEquals(SLOWEST_KEPT, calls)
     }
 
-    /** Each thread keeps its own slowest; the report keeps the slowest of all of them. */
+    /**
+     * Each thread keeps its own slowest; the report keeps the slowest of all of them. Which those are is read from the
+     * bodies' own clocks: on a busy machine a fast one can be held up and be slower than a slow one.
+     */
     @Test
     fun `the slowest are merged across threads`() {
         val keyed = Profiler.registerCoarse("tree-key-threads")
         start()
-        val fast = onThread("tree-key-fast") { repeat(SLOWEST_KEPT) { op(keyed, key = { "fast$it" }) { spinFor(1_000_000) } } }
-        val slow = onThread("tree-key-slow") { repeat(SLOWEST_KEPT) { op(keyed, key = { "slow$it" }) { spinFor(4_000_000) } } }
+        val bodies = ConcurrentHashMap<String, Long>()
+        fun timed(key: String, nanos: Long) = op(keyed, key = { key }) {
+            val from = System.nanoTime()
+            spinFor(nanos)
+            bodies[key] = System.nanoTime() - from
+        }
+        val fast = onThread("tree-key-fast") { repeat(SLOWEST_KEPT) { timed("fast$it", 1_000_000) } }
+        val slow = onThread("tree-key-slow") { repeat(SLOWEST_KEPT) { timed("slow$it", 4_000_000) } }
         fast.start()
         slow.start()
         fast.join()
@@ -316,7 +326,10 @@ class TreeTest {
         val p = Profiler.stop()
         val node = assertNotNull(p.root("tree-key-threads"))
         assertEquals(2L * SLOWEST_KEPT, node.count)
-        assertTrue(node.slowest.all { it.key.startsWith("slow") }, "the slow thread's were not kept: ${node.slowest}")
+        // An execution is at least as long as its body, so one left out has a body no longer than any one kept.
+        val leftOut = bodies - node.slowest.map { it.key }.toSet()
+        assertEquals(SLOWEST_KEPT, leftOut.size, "kept: ${node.slowest}")
+        assertTrue(leftOut.values.max() <= node.slowest.minOf { it.nanos }, "a slower one was left out: $leftOut, kept: ${node.slowest}")
     }
 
     /** A key that throws does not replace the body's result or its exception. */

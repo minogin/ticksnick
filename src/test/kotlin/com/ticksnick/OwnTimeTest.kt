@@ -122,7 +122,8 @@ class OwnTimeTest {
 
         assertNear(2.0, nodeOf(p, JOB).parallel, 0.4, "jobs at a time")
         assertNull(ownOf(p, JOB, "own.b"), "b ran on forks of the job, beside it, yet is in its own time")
-        val fork = p.forkRowsOf(nodeOf(p, JOB)).single()
+        // A sample may catch a helper in the strand and not yet in b: the only other row there can be.
+        val fork = p.forkRowsOf(nodeOf(p, JOB)).single { it.name != UNLABELLED_ROW }
         assertEquals("own.b", fork.name)
         assertEquals(240L, fork.calls, "two drivers, 60 jobs, two helpers")
         assertNear(2.0, fork.threads, 0.4, "b on two helpers at once under one job")

@@ -240,7 +240,7 @@ class ContextTest {
         assertFails(
             failure,
             "`ctx:9download` opened in thread `worker-1` and closed in thread `worker-3`",
-            "a coroutine suspended inside it; keep suspend calls out of `op { }` and `mount { }`",
+            "a coroutine suspended inside it; put `TickSnick`, from ticksnick-co, in the context of the scope that starts it",
         )
     }
 

@@ -33,9 +33,9 @@ import java.util.function.Supplier
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
  * went to the wrong op. An op left open at `stop()` is named there.
  *
- * **Coroutines:** `op { }` and `mount { }` run on one thread, so keep suspend calls out of them, and
- * put [open] and [close] around a suspend call instead: a coroutine can resume on another thread, and
- * another coroutine can run on this one meanwhile.
+ * **Coroutines:** `TickSnick`, from ticksnick-co, in a scope's context makes each coroutine a strand, taken off its
+ * thread when it suspends, so `op { }` may hold suspend calls. Without it, keep them out of `op { }`: a coroutine can
+ * resume on another thread, and another coroutine can run on this one meanwhile. Out of `mount { }` always.
  */
 class Strand @PublishedApi internal constructor(
     /** [OWN] or [MADE]: what made it, and how a failure names it. */

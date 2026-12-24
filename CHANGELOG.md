@@ -4,6 +4,30 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **`ticksnick-co`, a module that follows coroutines:** `TickSnick` in a scope's context makes each coroutine started there
+  a strand of its own, so an op may hold suspend calls; its time suspended is `- off thread`.
+- **The own table has no `Pool` column.** It counted every thread that ever ran the op, and read as the size of a pool: on
+  a coroutine dispatcher limited to 4 it read 36, since a coroutine may run on any of the shared threads. `Peak threads` stays:
+  the most at once.
+- **`> unlabelled`, a row of the wall table:** the work of an op's forks outside any op, as of a coroutine a library starts inside
+  your op. The op's `Thread load` counted it and no row said where it came from. In the own table it stays in `(no op)`.
+- **The notes under the tables are a list,** a report's and a diff's: a line for each form of a figure, each mark of a row and each column the table
+  shows, and none for what it does not show. The wall table's columns are grouped by whose work they hold: the op's own
+  executions, with its child ops, or with its forks too. The old note said that times include forks; they do not, since a fork
+  runs beside its op. `HOW TO READ THIS` leaves out what the lists say. A diff's list has the forms of its changes too.
+- **`Sequential` is `Wait efficiency`, the other way round:** 100% less what it read. 100% is the best, when an op's forks
+  all waited together; two waits one after the other read 50%, five 20%. The old name did not say that a high figure was
+  the bad one, nor that it was about waiting.
+- **`Threads` is `Thread load`,** in both tables. The figure is an average over the op's time, 0.3 for an op that mostly waits, and
+  its name read as a count of threads. `Running` and `Blocked` still split it. `Peak threads` keeps its name: it is a count.
+- **A small figure is written as its limit,** `<1%`, `<0.01`, `<13ms`: one all of which is under 1% of the whole it is a
+  part of - the parent op's Wall, the op's own time, one thread, or the run's active time. One rule for every column, the
+  header's pauses and a diff's sides. Such a figure read `?` or a loose range whenever its runs differed, though each of
+  them had it at about 0. `Threads`, `Running` and `Blocked` of the wall table have a second place under 0.1. Changes in a
+  diff are judged as before.
+- **The Concurrency lens has no `Working` column.** It was 100% less `Waiting`, and it read as the op's own work,
+  though it only said that something under the op ran. `Waiting` stays: the share of an op's time when nothing
+  under it ran.
 - **Every op is a row of the own table.** An op called and never sampled was named in a line under the table, four
   of them at most, and so were an op never called and a coarse op with no own time. Now each is a row at the bottom:
   its calls with `?` for its time, 0 calls, or a time of 0. The two lines are gone. In a diff, an op no longer called
@@ -30,10 +54,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   once, and so a fork's `Wall`, its time over that count, read longer than the op it ran in. Now the sampler reads
   the threads' new lines once more after the walk and counts a strand it missed as waiting, and one it found on a
   thread is not counted waiting too.
-- **`Pool` counts every thread seen in an op.** It counted the threads that closed an execution, so an op that
-  moved between threads, as a coroutine's does, could read `Pool 14` beside `Peak threads 16`. Now a thread the
-  sampler saw doing the op's own work counts too. For such an op it is a lower bound: a thread that had it only
-  between two samples, and did not close it, is not seen.
+- **An op that never suspends no longer reads time off thread.** A coroutine could wait at the tick, be resumed while the
+  sampler was still reading the threads, and open its next op: that op was counted as waiting for the whole tick. An op opened
+  after the tick is not counted in it now. And a thread that let a coroutine go just as another took it up could wipe the
+  other's mark, so an op opened there read off thread until it closed; the mark now comes off in one step.
 - **A sampler kept off a core is no longer called a pause.** Late ticks that the JVM's collections did not explain
   read `Paused: 282ms of pauses ... are counted as work`, though the program ran on meanwhile. Now the warning is
   `Sampler: it ran late for 282ms`, with what to do: leave it a core.

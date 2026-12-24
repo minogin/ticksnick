@@ -373,7 +373,7 @@ class CoarseTest {
     }
 
     @Test
-    fun `the report ends with the four traps and where every column is explained`() {
+    fun `the report says the traps and where every column is explained`() {
         val c = stat(count = 10, sumNanos = 10_000_000, hits = 100, running = 100, instanceTicks = 100)
         val text = report(listOf(c)).render()
         assertTrue("it is NOT CPU time" in text, "the traps went missing: $text")
@@ -837,7 +837,7 @@ class CoarseTest {
         val row = text.lines().single { it.startsWith("runBatch *") }.split("|").map { it.trim() }
         assertEquals(listOf("runBatch *", "0", "0%", "2", "0"), row.take(5), text)
         assertFalse("no own time" in text, "a line under the table names it again: $text")
-        assertTrue("* marks a coarse op" in text, "the star is used and not explained")
+        assertTrue(Regex("""op \*\s+a coarse op: only its own time""") in text, "the star is used and not explained")
         assertFalse("never sampled" in text, "a sampled span reads as never sampled")
     }
 
@@ -884,7 +884,7 @@ class CoarseTest {
         val fineRow = lines[iQuery + 1].split(Regex(" +")).filter { it.isNotEmpty() && it != "|" }
         // A split row's calls, calls per parent, time per call and threads were not saved: unknown, not blank.
         assertEquals(listOf("-", "fine", "3.00s", "100%", "?", "?", "?", "?", "?", "?"), fineRow, "the leaf carries no split row: ${lines[iQuery + 1]}")
-        assertTrue(text.contains("Rows marked - split their parent op's time by the innermost fine op"), "the split rows have no key: $text")
+        assertTrue(Regex("""- op\s+the time of the op above it, split by the innermost fine op""") in text, "the split rows have no key: $text")
         assertFalse(lines[iQuery].trim().startsWith("fine "), "the fine row is not under its leaf")
         assertTrue(lines[iBatch + 1].trim().startsWith("query "), "a parent repeats its children's breakdown: ${lines[iBatch + 1]}")
         assertTrue("200ms" in lines[iQuery], "the pause charged to the row is not on it: ${lines[iQuery]}")
@@ -1012,7 +1012,7 @@ class CoarseTest {
         assertEquals(table.indexOf("% parent") + "% parent".length, heading.indexOf(ROOT_SHARE) + ROOT_SHARE.length, "out of line: $heading")
         val whole = lines.drop(lines.indexOf(SHARED_HEADING) + 2).first { it.trim().startsWith("parse ") }
         assertEquals("100%", whole.substring(heading.indexOf(ROOT_SHARE), heading.indexOf(ROOT_SHARE) + ROOT_SHARE.length).trim(), whole)
-        assertTrue(lines.any { "$ROOT_SHARE in \"Under multiple parents\" is the op's share of the Wall of all root ops together" in it }, text)
+        assertTrue(lines.any { it.trim().startsWith("$ROOT_SHARE ") && "the op's share of the Wall of all root ops together" in it }, text)
     }
 
     @Test

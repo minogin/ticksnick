@@ -91,8 +91,10 @@ internal class ProfileDiff(
     private val overRuns = if (before.runs.size > 1 && after.runs.size > 1) ". Each side is the mean of its runs, and each change has its 95% interval" else ""
     private val fewRuns = fewRunsLines(before.runs.size, after.runs.size)
 
-    /** The brief view's keys to its figures and changes, under each table: not with a side of one run, see [briefKeys]. */
-    private val keys = briefKeys(view, minOf(before.runs.size, after.runs.size), changes = true)
+    /** What each side's long calls are told from, and how much they are in all: the end of `Long time`'s line. */
+    private fun longCallsNoise(): String =
+        ", ${before.longCallsShare()} of all thread-time before and ${after.longCallsShare()} after. $UNKNOWN where they hold ${before.longCallsFloor()} of the op's" +
+                " or less before, ${after.longCallsFloor()} after: $LONG_CALLS_NOISE"
 
     private fun Profile.wallTime() = Estimate(runs.map { it.samplingSpanNanos.toDouble() })
     private fun Profile.active() = Estimate(runs.map { it.activeNanos.toDouble() })
@@ -101,7 +103,7 @@ internal class ProfileDiff(
     private fun Profile.described() = if (runs.size == 1) "1 run" else "${runs.size} runs"
 
     /** A header line's side, by its rule in either view, as every figure with an interval is ([durationWithInterval]). */
-    private fun side(e: Estimate): String = durationWithInterval(e, view)
+    private fun side(e: Estimate, whole: Double): String = durationWithInterval(e, view, whole)
 
     /** A header line's parts, laid out together by [headerLines] so the lines' columns agree whatever a side's form. */
     private class HeaderLine(val key: String, val before: String, val after: String, val absolute: String, val relative: String, val suffix: String)
@@ -111,9 +113,9 @@ internal class ProfileDiff(
      * equal, signed values with no interval; else judged once, on its percentage of before - the time over before, so
      * the two always agree - and written in both by [Judged.text]. From a before of 0 no percentage: judged on the time.
      */
-    private fun header(key: String, b: Estimate, a: Estimate, suffix: String = ""): HeaderLine {
+    private fun header(key: String, b: Estimate, a: Estimate, suffix: String = "", wholes: Pair<Double, Double> = Double.NaN to Double.NaN): HeaderLine {
         val c = Change(b, a)
-        fun line(absolute: String, relative: String) = HeaderLine(key, side(b), side(a), absolute, relative, suffix)
+        fun line(absolute: String, relative: String) = HeaderLine(key, side(b, wholes.first), side(a, wholes.second), absolute, relative, suffix)
         // Not knowing a side is not knowing the change.
         if (b.unknown() || a.unknown()) return line(UNKNOWN, UNKNOWN)
         if (b.mean == a.mean) return line("=", "=")
@@ -157,7 +159,9 @@ internal class ProfileDiff(
             add(header("Wall time", before.wallTime(), after.wallTime()))
             add(header("  Active", before.active(), after.active()))
             // No pause on either side is nothing: `Paused 0.00ns -> 0.00ns +0.00ns` said nothing.
-            if (before.paused().mean > 0 || after.paused().mean > 0) add(header("  Paused", before.paused(), after.paused()))
+            if (before.paused().mean > 0 || after.paused().mean > 0) add(
+                header("  Paused", before.paused(), after.paused(), wholes = before.wallTime().mean to after.wallTime().mean)
+            )
         })
         clock()
         bothSides("Cores", before.coresText(), after.coresText())
@@ -177,9 +181,8 @@ internal class ProfileDiff(
                 appendLine(SHARED_HEADING)
                 with(wallText) { shared() }
             }
-            keys.forEach { appendLine(it) }
             if (wallFiltered.context) appendLine(FILTER_CONTEXT_NOTE)
-            perSide(before.coarseKeys(view, lenses), after.coarseKeys(view, lenses))
+            wallKeys(wallText, view, lenses).forEach { appendLine(it) }
         }
         appendLine()
         appendLine("$OWN_TITLE${sym.dash}$OWN_TIMED. An op is matched between the sides by its name, and the rows are sorted by the change$overRuns")
@@ -187,25 +190,13 @@ internal class ProfileDiff(
         appendLine(lensesLine(view, ownText.allColumns, lenses))
         filterLine(ownFiltered, diff = true)?.let { appendLine(it) }
         with(ownText) { rows() }
-        keys.forEach { appendLine(it) }
         if (ownFiltered.context) appendLine(FILTER_CONTEXT_NOTE)
-        perSide(before.fineNotes(view, lenses), after.fineNotes(view, lenses))
+        ownKeys(ownText, view, lenses, longCallsNoise()).forEach { appendLine(it) }
         appendLine()
         bothSides("Sampled", before.sampledText(), after.sampledText())
         appendLine("-".repeat(width))
         with(after.runs[0]) { renderLegend() }
         appendLine("=".repeat(width))
-    }
-
-    /** What is under a table: a line both sides have once, and one only a side has with that side's name. */
-    private fun StringBuilder.perSide(b: List<String>, a: List<String>) {
-        for (line in (b + a).distinct()) appendLine(
-            when (line) {
-                !in a -> "  before: " + line.trim()
-                !in b -> "  after: " + line.trim()
-                else -> line
-            }
-        )
     }
 
     /** A line of the report that is about the run, not the program: one line per side. */

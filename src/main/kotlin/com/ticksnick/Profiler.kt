@@ -579,18 +579,6 @@ internal class OpSlot(
     internal var coarseRoot: CoarsePath? = null
 
     /**
-     * The coarse types the sampler saw this thread do own work of in this session, a bit each: see
-     * [Profiler.seenInCoarse]. Written under the lock there; the sampler, which adds to it, reads it without.
-     */
-    @Volatile
-    @JvmField
-    internal var coarseSeen = 0L
-
-    /** Whether this thread is counted in the retired totals, under the lock of [Profiler.seenInCoarse]. */
-    @JvmField
-    internal var coarseRetired = false
-
-    /**
      * The node a new execution of [type] under [parent], opened in [context], records into: one array read when the
      * parent is this thread's own, which is the common case; under [parent]'s forks when it is a fork of it.
      *
@@ -891,16 +879,6 @@ object Profiler {
     /** [OpSlot.batchExcess] of the threads that have exited, guarded by [retiredCounts]. */
     private val retiredBatchExcess = LongArray(MAX_OPERATIONS)
 
-    /**
-     * How many threads that have already exited had called each operation at least once.
-     *
-     * Counted at the moment a slot is folded away, because that is the last point at which the
-     * thread's own per-operation counters still exist: [retiredCounts] sums them and the identity
-     * of who contributed is gone one instruction later. One increment per exiting thread per
-     * operation it touched, on the thread's way out and never on the hot path.
-     */
-    private val retiredThreads = IntArray(MAX_OPERATIONS)
-
     @Volatile
     private var sampler: Sampler? = null
 
@@ -1127,16 +1105,7 @@ object Profiler {
     private var retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null)
 
     /**
-     * Threads that ran an execution of each coarse type and have since exited: see [coarseThreadsOf].
-     *
-     * The coarse half of [threadsOf], and session-scoped for free: [resetCoarse] clears it at the
-     * start of every session, where the fine side has to snapshot and subtract because its counters
-     * are cumulative.
-     */
-    private val retiredCoarseThreads = IntArray(MAX_COARSE_TYPES)
-
-    /**
-     * Folds a departing thread's slot into the retired totals: its calls, the threads that made them,
+     * Folds a departing thread's slot into the retired totals: its calls,
      * its batch excess and its coarse tree. The one way a slot is retired, by [release] and
      * [reclaimDeadSlots] alike; both take the slot out of the walk before and hand its index back after.
      */
@@ -1144,10 +1113,7 @@ object Profiler {
         synchronized(retiredCounts) {
             for (id in 0 until MAX_OPERATIONS) {
                 val n = s.countOf(id)
-                if (n > 0) {
-                    retiredCounts[id] += n
-                    retiredThreads[id]++
-                }
+                if (n > 0) retiredCounts[id] += n
                 retiredBatchExcess[id] += s.batchExcess[id]
             }
         }
@@ -1156,43 +1122,12 @@ object Profiler {
         if (logging) retiredLogs.add(s)
     }
 
-    /** Folds one departing thread's tree into [retiredCoarse], and the thread into [retiredCoarseThreads]. */
+    /** Folds one departing thread's tree into [retiredCoarse]. */
     private fun retire(s: OpSlot) {
-        synchronized(retiredLock) {
-            val ran = typesRan(s)
-            for (t in 0 until MAX_COARSE_TYPES) if (ran and (1L shl t) != 0L) retiredCoarseThreads[t]++
-            s.coarseSeen = ran
-            s.coarseRetired = true
-            s.coarseRoot?.let { retiredCoarse.mergeFrom(it) }
-        }
-    }
-
-    /**
-     * The sampler saw the thread of [s] do own work of coarse type [t]: the thread ran it, whichever thread
-     * closes the execution. Takes the lock at the first sight of a type on a thread only. A thread that retired
-     * since the sampler reached it is counted here, once.
-     */
-    internal fun seenInCoarse(s: OpSlot, t: Int) {
-        val bit = 1L shl t
-        if (s.coarseSeen and bit != 0L) return
-        synchronized(retiredLock) {
-            if (s.coarseSeen and bit != 0L) return
-            s.coarseSeen = s.coarseSeen or bit
-            if (s.coarseRetired) retiredCoarseThreads[t]++
-        }
+        synchronized(retiredLock) { s.coarseRoot?.let { retiredCoarse.mergeFrom(it) } }
     }
 
     private val retiredLock = Any()
-
-    /** The coarse types the thread of [s] ran, a bit each: it closed an execution, or was seen in one. */
-    private fun typesRan(s: OpSlot): Long = s.coarseSeen or (s.coarseRoot?.let { typesClosed(it) } ?: 0L)
-
-    /** Every type with a completed execution anywhere under [node], a bit each. */
-    private fun typesClosed(node: CoarsePath): Long {
-        var types = if (node.type >= 0 && node.count > 0) 1L shl node.type else 0L
-        for (c in node.below()) types = types or typesClosed(c)
-        return types
-    }
 
     /**
      * Every thread's tree and the retired one, merged by path. Taken once, when the report is.
@@ -1243,30 +1178,9 @@ object Profiler {
      * session would be counted into every coarse figure.
      */
     internal fun resetCoarse() {
-        synchronized(retiredLock) {
-            retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null)
-            for (t in 0 until MAX_COARSE_TYPES) retiredCoarseThreads[t] = 0
-        }
-        forEachSlot { s ->
-            s.coarseRoot?.reset()
-            s.coarseSeen = 0L
-        }
+        synchronized(retiredLock) { retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null) }
+        forEachSlot { s -> s.coarseRoot?.reset() }
     }
-
-    /**
-     * Distinct threads that ran an execution of coarse type [t]: live ones plus those that exited.
-     *
-     * The `Pool` column for a coarse row: every thread that closed an execution, and every one the sampler saw
-     * do its own work. Exact for an op that stays on its thread. An execution in a strand can move: a thread that
-     * had it only between two ticks, and did not close it, is not counted, so there this is a lower bound - never
-     * below `Peak threads`, which counts threads the sampler saw.
-     */
-    internal fun coarseThreadsOf(t: Int): Int =
-        synchronized(retiredLock) { retiredCoarseThreads[t] }.let { retired ->
-            var live = 0
-            forEachSlot { s -> if (typesRan(s) and (1L shl t) != 0L) live++ }
-            retired + live
-        }
 
     /**
      * Strands with a coarse execution open right now, which at the end of a session is a leak: each thread inside
@@ -1839,22 +1753,6 @@ object Profiler {
      */
     internal fun slots(): List<OpSlot> = buildList { forEachSlot { add(it) } }
 
-    /**
-     * Distinct threads that have called an operation: live ones plus those that have exited.
-     *
-     * The denominator of the `Concurrency / Threads` column, and the reason it is a count of
-     * *callers* rather than of samples: a thread that entered the operation once and was never
-     * caught by the sampler still ran it, and an operation that only ever runs on one thread is a
-     * fact about the code rather than about the run. Free, because the per-operation call counters
-     * it reads are written by the hook anyway - nothing here is on the hot path.
-     */
-    internal fun threadsOf(id: Int): Int =
-        synchronized(retiredCounts) { retiredThreads[id] }.let { retired ->
-            var live = 0
-            forEachSlot { if (it.countOf(id) > 0) live++ }
-            retired + live
-        }
-
     /** Calls of an operation counted beyond one by batch labels, live threads and exited ones. See [OpSlot.batchExcess]. */
     internal fun batchExcessOf(id: Int): Long =
         synchronized(retiredCounts) { retiredBatchExcess[id] }.let { retired ->
@@ -1984,7 +1882,7 @@ object Profiler {
         val stats = (0 until registeredCount()).map { id ->
             OperationStat(
                 id, nameOf(id), s.counters[id], s.sessionCalls(id), s.stuckHits[id], s.stuckInstances[id],
-                s.waitingHits[id], s.stuckWaitingHits[id], s.activeTicks[id], s.sessionThreads(id),
+                s.waitingHits[id], s.stuckWaitingHits[id], s.activeTicks[id],
                 s.peakInside[id],
                 entries = s.sessionCalls(id) - s.sessionBatchExcess(id),
                 longestStuckTicks = s.longestStuckTicks[id],
@@ -2013,7 +1911,6 @@ object Profiler {
                 selfRunningHits = s.coarseSelfRunningHits[t],
                 selfActiveTicks = s.coarseSelfActiveTicks[t],
                 selfPeak = s.coarseSelfPeak[t],
-                threads = coarseThreadsOf(t),
                 runningHits = s.coarseRunningHits[t],
                 inclusiveHits = s.coarseInclusiveHits[t],
                 runningInclusiveHits = s.coarseRunningInclusiveHits[t],

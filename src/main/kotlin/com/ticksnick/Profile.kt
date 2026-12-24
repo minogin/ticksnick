@@ -142,33 +142,18 @@ internal class Estimate(val values: List<Double>) {
  * A duration with its interval, as a line outside the tables quotes it, by [sureness]: `6.34s ±5.0%`, `6.02..6.66s`,
  * `?`. The brief [view] leaves out a certain one's interval, as it does every figure's in the report: `6.34s`. Every
  * duration with an interval outside the tables goes through here - the header lines of a report and a diff, the own
- * table's active time - so the rule holds everywhere.
+ * table's active time - so the rule holds everywhere. A part of a [whole] is small first, as in a table: `<13ms`.
  */
-internal fun durationWithInterval(e: Estimate, view: View = View.FULL): String = when (if (e.n < 2) Sure.PLAIN else sureness(e.mean, e.half)) {
+internal fun durationWithInterval(e: Estimate, view: View = View.FULL, whole: Double = Double.NaN): String = if (e.smallAgainst(whole)) sym.less + smallLimitText(Form.TIME, SMALL_FIGURE * whole)
+else when (if (e.n < 2) Sure.PLAIN else sureness(e.mean, e.half)) {
     Sure.PLAIN -> duration(e.mean)
     Sure.CERTAIN -> if (view == View.BRIEF) duration(e.mean) else durationCertain(e.mean, e.half)
     Sure.UNKNOWN -> UNKNOWN
     Sure.LOOSE -> durationRange(maxOf(0.0, e.mean - e.half), e.mean + e.half)
 }
 
-/**
- * **The keys to a brief table's forms**, the first of its notes: to its figures, and in a diff to its
- * changes. None in the full view, which writes every interval, nor where the one-run line is shown: there plain does not
- * mean certain, and a change has no interval. [changes] for a diff's tables.
- */
-internal fun briefKeys(view: View, runs: Int, changes: Boolean = false): List<String> {
-    if (view != View.BRIEF || runs < 2) return emptyList()
-    val certain = "${Math.round(CERTAIN * 100)}%"
-    val figures = "  A plain figure (3.4) has its 95% interval within $certain of it. Otherwise a range (2.2..7.0) shows the " +
-            "two ends of the interval. $UNKNOWN is unknown and needs more runs"
-    if (!changes) return listOf(figures)
-    return listOf(
-        figures,
-        "  A change written as one value (-40%) is certain, its interval within $certain of it, or small, within " +
-                "${Math.round(SMALL_CHANGE * 100)}% of before. A range shows the two ends of the change's interval. = means it did not move. " +
-                "$UNKNOWN means it is unknown: the change is within the noise between runs, and more runs would show it",
-    )
-}
+/** Why long calls under the floor are unknown: the end of `Long time`'s line. */
+internal const val LONG_CALLS_NOISE = "preemption and GC pauses alone could make that"
 
 /**
  * **The line right under a table's heading when a side has too few runs**, none otherwise. A figure of one run has
@@ -408,9 +393,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             mapOf(
                 EXECUTIONS to overAll { _, n -> n.count.toDouble() },
                 PER_PARENT to overAll { i, n -> parents[i]?.takeIf { it.count > 0 }?.let { n.count.toDouble() / it.count } ?: Double.NaN },
-                WORKING to overAll { _, n -> n.working * 100 },
                 WAITING to overAll { _, n -> (1 - n.working) * 100 },
-                SEQUENTIAL to overAll { _, n -> n.sequential * 100 },
+                WAIT_EFFICIENCY to overAll { _, n -> n.waitEfficiency * 100 },
                 IN_FLIGHT to overAll { _, n -> parallelFigure(n.parallel) },
                 THREADS to overAll { _, n -> n.threads },
                 RUNNING to overAll { i, n -> if (runs[i].stateSampled) n.running else Double.NaN },
@@ -431,12 +415,15 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             ).filterKeys { it != PARENT_SHARE && it != PER_PARENT || parents.any { p -> p != null } }  // a root has no parent op
                 // A fork runs beside its parent op, and no part of its time is the parent's: the share does not apply.
                 .filterKeys { it != PARENT_SHARE || !m.forked }
-                // Sequential applies to a row whose forks waited; on any other it is blank, and `?` only in a run saved without it.
-                .filterKeys { it != SEQUENTIAL || nodes.any { i -> m.nodes[i]!!.forkWaitTicks != 0L } },
+                // Wait efficiency applies to a row whose forks waited; on any other it is blank, and `?` only in a run saved without it.
+                .filterKeys { it != WAIT_EFFICIENCY || nodes.any { i -> m.nodes[i]!!.forkWaitTicks != 0L } },
             nodes.size,
             children = (children + drawn).sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 },
             slowest = m.nodes.flatMap { it?.slowest.orEmpty() }.sortedByDescending { it.nanos }.take(m.nodes.maxOf { it?.slowest?.size ?: 0 }),
             forked = m.forked,
+            // An op's bytes are in its parent op's, a fork's in its origin's too.
+            wholes = mapOf(ALLOCATED to runs.indices.filter { runs[it].allocations && parents[it] != null }
+                .map { runs[it].allocatedTotal(parents[it]!!).toDouble() }.average()),
         )
     }
 
@@ -481,9 +468,9 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     when (name) {
                         UNLABELLED_ROW -> it - listOf(EXECUTIONS, PER_PARENT, MEAN)  // no label: nothing called
                         OFF_THREAD_ROW, PAUSED_ROW -> it.filterKeys { c -> c == WALL || c == PARENT_SHARE }  // no label and no thread
-                        else -> if (ofForks) it - PARENT_SHARE else it
+                        else -> it
                     }
-                },
+                }.let { if (ofForks) it - PARENT_SHARE else it },
                 nodes.count { of[it] != null },
                 own = true,
                 forked = ofForks,
@@ -634,6 +621,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
      */
     internal val ownTable: Table by lazy {
         val rows = runs.map { r -> r.tableRows().associateBy { it.label } }
+        val active = runs.map { it.activeNanos.toDouble() }.average()
+        val activeShare = active * 100 / runs.map { it.allHits * it.sampleNanos }.average()
         val table = rows.flatMap { it.keys }.distinct().map { label ->
             // A label called but never sampled in a run is in it, at 0: a draw of a sampled count like
             // any other. Left out, only the runs it was lucky in remain, and the mean reads high.
@@ -661,8 +650,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     OWN_RUNNING to of { p, r -> if (p.stateSampled) r.running else Double.NaN },
                     OWN_BLOCKED to of { p, r -> if (p.stateSampled) r.concurrency - r.running else Double.NaN },
                     PEAK_THREADS to of { _, r -> r.peakThreads },
-                    POOL to of { _, r -> r.pool },
-                    // Time outside every operation was not called and has no peak or pool: its time, its clock time, and
+                    // Time outside every operation was not called and has no peak: its time, its clock time, and
                     // how many threads were in it at once while any was, running or blocked. A coarse op's executions are
                     // timed in the wall table, so the long calls of a fine op do not apply to it.
                 ).let {
@@ -684,6 +672,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 },
                 present.size,
                 coarse = rows[present.first()][label]!!.coarse,
+                // One thread for the whole run: its active time, and that time as a share of all threads' time.
+                wholes = listOf(THREAD_TIME, OWN_OFF_THREAD, WALL_TIME, LONG_TIME).associateWith { active } + (THREAD_SHARE to activeShare),
             )
         }
         Table(
@@ -759,95 +749,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             appendLine(SHARED_HEADING)
             with(text) { shared() }
         }
-        briefKeys(view, runs.size).forEach { appendLine(it) }
         if (filtered?.context == true) appendLine(FILTER_CONTEXT_NOTE)
-        coarseKeys(view, lenses).forEach { appendLine(it) }
-    }
-
-    /**
-     * What the wall table's rows need explained, each once and next to them. The brief view keeps only the keys to
-     * what it shows: a closed lens's not, nor a `±` it does not print.
-     */
-    internal fun coarseKeys(view: View = View.FULL, lenses: Set<Lens> = emptySet()): List<String> = buildList {
-        val full = view == View.FULL
-        val latency = view.shows(Lens.LATENCY, lenses)
-        val all = buildList {
-            fun walk(r: Row) {
-                add(r)
-                r.children.forEach { walk(it) }
-            }
-            wallTable.rows.forEach { walk(it) }
-        }
-        val anyOwn = all.any { it.own && !it.forked }
-        val parallelism = view.shows(Lens.PARALLELISM, lenses)
-        val concurrency = view.shows(Lens.CONCURRENCY, lenses)
-        if (concurrency) add(
-            "  Working is the share of an op's time when something under it ran on a thread; Waiting is the rest, when nothing did." +
-                    " Sequential is how much shorter its forks' waiting on no thread could be, at most, had they all waited together"
-        )
-        // A sum across the two kinds holds only on a row with no child ops, so the line comes with the first parent.
-        if (all.any { r -> !r.own && r.children.any { !it.own || it.forked } }) add(
-            "  ${if (concurrency) "Concurrent, Executions" else "Executions"} and Per parent count the row's own executions;" +
-                    " every other column includes its child ops" + (if (all.any { it.forked }) " and forks" else "") +
-                    // A row's figures are its whole work; what the op did itself is in its rows marked -, the place a
-                    // reader puzzled by a parent's figures looks for, so the line says where it is.
-                    if (anyOwn) ", and the rows marked $SPLIT_MARK under it show its own part" else ""
-        )
-        if (wallTable.splitLeaves && anyOwn) add(
-            "  Rows marked $SPLIT_MARK split their parent op's time by the innermost fine op. Each sample counts once, so they add up" +
-                    " to 100%. A fine op with child ops shows only its own time"
-        )
-        if (!wallTable.splitLeaves && anyOwn) {
-            // Each kind of - row this table has, and only those: a run with no fine op is told of none.
-            val fine = all.any { it.own && !it.forked && it.name !in SAMPLED_ROWS }
-            val kinds = listOfNotNull(
-                "a fine op".takeIf { fine },
-                "$SPLIT_MARK $UNLABELLED_ROW (on a thread, in no fine op)".takeIf { all.any { it.own && it.name == UNLABELLED_ROW } },
-                "$SPLIT_MARK $OFF_THREAD_ROW (on no thread)".takeIf { all.any { it.own && it.name == OFF_THREAD_ROW } },
-                "$SPLIT_MARK $PAUSED_ROW (every thread stopped, as by GC)".takeIf { all.any { it.own && it.name == PAUSED_ROW } },
-            )
-            add(
-                "  A row marked $SPLIT_MARK is part of its parent op's own time, outside the parent op's coarse child ops: " +
-                        (if (kinds.size == 1) kinds[0] else kinds.dropLast(1).joinToString() + " or " + kinds.last()) +
-                        (if (parallelism) ". Its Threads counts the threads that ran it at once in one execution of the parent op" else "") +
-                        (if (fine) ". A fine op with child ops shows only its own time" else "")
-            )
-        }
-        if (all.any { it.forked }) add(
-            "  A row marked $FORK_MARK is a fork: an op that runs beside the op it sits under, its origin, not inside it: the first" +
-                    " op of a strand made under the origin. No part of its time is the origin's, so it has no ${PARENT_SHARE.name}"
-        )
-        if (all.any { it.own && it.name == OFF_THREAD_ROW }) add(
-            "  $SPLIT_MARK $OFF_THREAD_ROW is the parent op's own time on no thread: an execution waiting for a reply or for a free" +
-                    " thread. Its forks do not change it, since they run beside it"
-        )
-        if (all.any { it.own && (it.figures[EXECUTIONS]?.n ?: 0) != 0 }) add(
-            "  On a fine op's row, Executions is the op's calls at that place in the tree, and Per parent is its calls per" +
-                    " execution of its parent op; both are counted. Mean is its thread-time per call, which is sampled. $UNKNOWN means" +
-                    " the op was called there but never sampled"
-        )
-        if (allocations && view.shows(Lens.MEMORY, lenses)) add(
-            "  Allocated is the bytes an op allocated, with its coarse child ops and every thread that worked under it, in all and" +
-                    " per execution. The bytes are counted, not sampled. They are what the collector has to clear, not memory held" +
-                    if (runs.size > 1) ". Over several runs, each figure is the mean of the runs that counted them" else ""
-        )
-        if (all.any { it.parents > 1 }) add(
-            "  (N parents): the op has N parent ops and a row under each, with its part there. Its whole is in \"Under multiple parents\""
-        )
-        // Only where the block shows the column: past a fork no op has a share of its root op.
-        if (wallTable.shared.any { it.figures[PARENT_SHARE] != null }) add(
-            "  $ROOT_SHARE in \"Under multiple parents\" is the op's share of the Wall of " +
-                    (wallTable.rows.map { it.name }.distinct().singleOrNull()?.let { "its root op, $it" } ?: "all root ops together") +
-                    ", taken in each run" + if (runs.size > 1 && full) "; its interval is in percentage points" else ""
-        )
-        if (runs.size > 1) {
-            add(
-                "  % parent is the op's share of its parent op's Wall, taken in each run, so the speed of a run cancels out" +
-                        if (full) "; its interval is in percentage points" else ""
-            )
-            if (latency) add("  Max is the mean of each run's longest execution, and a percentile is the mean of that percentile over the runs")
-        }
-        if (latency && all.any { r -> listOf(P50, P90, P99).any { r.figures[it]?.n == 0 } }) add("  ${percentilesNeedText()}")
+        wallKeys(filtered?.let { wallTable.with(it) } ?: wallTable, view, lenses).forEach { appendLine(it) }
     }
 
     /**
@@ -887,32 +790,16 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 else "  Nothing was sampled"
             )
         }
-        if (fine.rows.isNotEmpty()) briefKeys(view, runs.size).forEach { appendLine(it) }
-        fineNotes(view, lenses).forEach { appendLine(it) }
+        ownKeys(filtered?.let { fine.with(it) } ?: fine, view, lenses, longCallsNoise()).forEach { appendLine(it) }
     }
 
-    /** What is under the own table: the line on the Latency columns' threshold only where they are shown. */
-    internal fun fineNotes(view: View = View.FULL, lenses: Set<Lens> = emptySet()): List<String> = buildList {
-        val fine = ownTable
-        // The marker, explained once and next to the rows that carry it. Not in the legend
-        // alone: a star with no key is the reader's problem, and the key is one line.
-        if (fine.rows.any { it.coarse }) {
-            add("  * marks a coarse op. Here it shows only its own time; its whole time is in the wall table above")
-        }
-        // A note and not a warning: it is the threshold `Long calls`, `Long time` and `Longest` are printed
-        // against, so it belongs under the table that has those columns rather than in the warning section. The
-        // floor stays over wall time on purpose: a pause inside a call stretches it past a tick, so GC
-        // is a cause of a long call even though it is out of active time.
-        if (view.shows(Lens.LATENCY, lenses)) add(
-            String.format(
-                Locale.ROOT,
-                "  Long calls are calls longer than a tick. They hold %s of all thread-time in this run. Preemption and GC pauses alone" +
-                        " could make that %s, so where an op's share is %s or less its long calls show $UNKNOWN: they cannot be told from the noise",
-                percent(runs.map { it.stuckBaseline }.average() * 100), percent(runs.map { it.machineFloor }.average() * 100),
-                percent(runs.map { it.machineFloor }.average() * 100)
-            )
-        )
-    }
+    /** What the own table's long calls are told from, and how much they are in all: the end of `Long time`'s line. */
+    private fun longCallsNoise(): String =
+        ", ${longCallsShare()} of all thread-time in this profile. $UNKNOWN where they hold ${longCallsFloor()} of the op's or less: $LONG_CALLS_NOISE"
+
+    /** The long calls' share of all thread-time, and the share of an op's that noise alone could make, both as text. */
+    internal fun longCallsShare(): String = percent(runs.map { it.stuckBaseline }.average() * 100)
+    internal fun longCallsFloor(): String = percent(runs.map { it.machineFloor }.average() * 100)
 
     /** Each run's tags, one map per run. */
     internal val tagMaps: List<Map<String, String>> get() = runs.map { it.tags }

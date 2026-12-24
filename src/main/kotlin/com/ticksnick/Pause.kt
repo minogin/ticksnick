@@ -298,5 +298,7 @@ internal fun wallLine(wall: Estimate, active: Estimate, paused: Estimate, pauses
     val head = "${durationWithInterval(wall, view)} = ${durationWithInterval(active, view)} active + "
     if (paused.mean == 0.0) return head + "0 paused"
     val counts = if (longestNanos <= paused.mean) ", in ${Run.plural(pauses, "pause")}, the longest ${duration(longestNanos.toDouble())}" else ""
-    return "$head${durationWithInterval(paused, view)} paused (${percent(paused.mean * 100 / wall.mean)} of the wall time$counts)"
+    // One rule for the time and its share of the wall time: small together.
+    val share = if (paused.smallAgainst(wall.mean)) "${sym.less}1%" else percent(paused.mean * 100 / wall.mean)
+    return "$head${durationWithInterval(paused, view, whole = wall.mean)} paused ($share of the wall time$counts)"
 }

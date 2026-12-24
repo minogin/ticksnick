@@ -386,10 +386,12 @@ internal fun coarseFloorNanos(share: Double, flatFloorNanos: Double, executionNa
     maxOf(flatFloorNanos, executionNanos / COARSE_MAX_RUN_SHARE * share)
 
 /**
- * Where a failure says a coroutine is the cause, the remedy: a block runs on one thread, and a suspension
- * inside it can move the coroutine to another thread, or run another coroutine on this one.
+ * Where a failure says a coroutine suspended in an `op` block, the remedy: core alone sees the threads, and a
+ * suspension can move the coroutine to another thread, or run another coroutine on this one. Followed, the coroutine
+ * takes its strand along. Then nothing needs mounting by hand, which is the remedy for a `mount` block.
  */
-internal const val SUSPEND_REMEDY = "keep suspend calls out of `op { }` and `mount { }`, and `open` and `close` the op on a strand around them"
+internal const val SUSPEND_REMEDY = "put `TickSnick`, from ticksnick-co, in the context of the scope that starts it"
+internal const val MOUNT_SUSPEND_REMEDY = "instead of `mount { }`, put `TickSnick`, from ticksnick-co, in the context of the scope that starts it"
 
 // A label closed wrong (`closed-wrong`): it was not the last one open in its own context, so time
 // went to the wrong label. One sentence per cause, since each wants a different fix. Every one names
@@ -504,7 +506,7 @@ internal fun runsElsewhereMessage(label: String, opened: Boolean, context: Strin
 /** A `mount { }` block that began in one thread and ended in another, or an `unmount()` on another thread. */
 internal fun blockMovedMessage(began: String, ended: String): String =
     "`mount { }` began in $began and ended in $ended, so time went to the wrong label${sym.dash}" +
-            "a coroutine suspended inside it; $SUSPEND_REMEDY"
+            "a coroutine suspended inside it; $MOUNT_SUSPEND_REMEDY"
 
 /** A `mount { }` block, or an `unmount()`, that ended with a strand a `mount()` inside it left on the thread. */
 internal fun blockMountLeftMessage(stillOn: String): String =
@@ -583,6 +585,21 @@ internal fun durationRange(lo: Double, hi: Double): String {
     val unit = intervalUnitOf(maxOf(kotlin.math.abs(lo), kotlin.math.abs(hi)))
     fun one(v: Double) = (if (v < 0) "-" else "") + intervalEnd(kotlin.math.abs(v) / unit.scale)
     return intervalRange(one(lo), one(hi), unit.text)
+}
+
+/**
+ * The limit a small figure is written under ([smallText]), in its column's form: `1%`, `0.01`, `13ms`, `0.027%`. Two digits,
+ * as an interval's end, rounded up, so that the figure is under what is written.
+ */
+internal fun smallLimitText(form: Form, limit: Double): String {
+    val up = java.math.BigDecimal(limit).round(java.math.MathContext(6)).round(java.math.MathContext(2, java.math.RoundingMode.CEILING)).toDouble()
+    fun two(v: Double) = java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
+    return when (form) {
+        Form.TIME -> intervalUnitOf(up).let { unit -> intervalEnd(up / unit.scale) + unit.text }
+        Form.BYTES -> bytesRange(up, up)
+        Form.PARENT_SHARE, Form.SHARE -> two(up) + "%"
+        else -> two(up)
+    }
 }
 
 /** A change in time as [changeRange] writes it, both ends in the larger one's unit: `-3.7..-5.7s`. */
@@ -690,8 +707,6 @@ internal class OperationStat internal constructor(
     val stuckWaitingHits: Long = 0,
     /** Ticks at which at least one thread was inside this operation. */
     val activeTicks: Long = 0,
-    /** Distinct threads that called this operation during the session. See [Profiler.threadsOf]. */
-    val threads: Int = 0,
     /** The most threads seen inside it at one tick. See [Sampler.peakInside]. */
     val peakInside: Int = 0,
     /**
@@ -720,11 +735,6 @@ internal class OperationStat internal constructor(
 
 /** How many executions a run needs for the percentile [p] to mean something: p50 2, p90 10, p99 100. */
 internal fun executionsNeeded(p: Double): Long = if (p >= 1.0) 1L else Math.round(1.0 / (1.0 - p))
-
-/** Why a percentile reads [UNKNOWN], and what gives it: the key under the wall table says it where one does. */
-internal fun percentilesNeedText(): String =
-    "p50, p90 and p99 need ${executionsNeeded(0.50)}, ${executionsNeeded(0.90)} and ${executionsNeeded(0.99)} executions in a run;" +
-            " with fewer they show $UNKNOWN"
 
 /**
  * The [p]-th percentile of [count] executions' [spans], or NaN when there are **fewer than
@@ -838,7 +848,7 @@ internal class CoarseNode internal constructor(
     val parallel: Double get() = if (coveredTicks == 0L) Double.NaN else instanceTicks.toDouble() / coveredTicks
 
     /**
-     * **`Threads`: how many threads were inside this path's executions at once,** over the same ticks as
+     * **`Thread load`: how many threads were inside this path's executions at once,** over the same ticks as
      * [parallel] - while the parent execution had one of them open: child ops' and forks' threads included, and a
      * caller waiting on its workers, which holds its own thread. NaN for a path never caught open.
      */
@@ -848,21 +858,21 @@ internal class CoarseNode internal constructor(
     val running: Double get() = if (coveredTicks == 0L) Double.NaN else runningInclusiveHits.toDouble() / coveredTicks
 
     /**
-     * **`Working`: the share of this path's execution time when something under an execution ran on a thread** -
-     * its own strand, its child ops or its forks. `Waiting` is the rest, when nothing did. NaN for a path never
+     * **The share of this path's execution time when something under an execution ran on a thread** - its own
+     * strand, its child ops or its forks. Not shown itself: the column `Waiting` is the rest, when nothing did. NaN for a path never
      * caught open, or a run saved without it.
      */
     val working: Double get() = if (instanceTicks == 0L || workingTicks < 0) Double.NaN else workingTicks.toDouble() / instanceTicks
 
     /**
-     * **`Sequential`: how much shorter its forks' waiting on no thread could be, at most, had they all waited
-     * together** - the time any of them waited, less the most one of them waited, over the time any waited. 0 when
-     * they all waited together, 50% for two waiting one after the other. It names no cause: forks started apart, or
-     * queued for a free thread. An upper bound: a fork that needs another's result cannot wait with it. NaN where no
-     * fork waited, or in a run saved without it.
+     * **`Wait efficiency`: the shortest its forks' waiting on no thread could be, had they all waited together, over what
+     * it was** - the most one of them waited, over the time any of them waited. 100% when they all waited together, 50% for
+     * two waiting one after the other. It names no cause: forks started apart, or queued for a free thread. 100% may be out
+     * of reach: a fork that needs another's result cannot wait with it. NaN where no fork waited, or in a run saved
+     * without it.
      */
-    val sequential: Double get() =
-        if (forkWaitTicks <= 0L || forkWaitRemovableTicks < 0) Double.NaN else forkWaitRemovableTicks.toDouble() / forkWaitTicks
+    val waitEfficiency: Double get() =
+        if (forkWaitTicks <= 0L || forkWaitRemovableTicks < 0) Double.NaN else 1 - forkWaitRemovableTicks.toDouble() / forkWaitTicks
 
     /** As [CoarseStat.percentileNanos]. */
     fun percentileNanos(p: Double): Double = spanPercentile(spans, count, spanMinNanos, spanMaxNanos, p)
@@ -923,8 +933,6 @@ internal class CoarseStat internal constructor(
     val selfActiveTicks: Long = 0,
     /** The most threads doing this operation's own work at one tick. */
     val selfPeak: Int = 0,
-    /** Distinct threads that ran an execution of this operation. See [Profiler.coarseThreadsOf]. */
-    val threads: Int = 0,
 ) {
     /** Mean measured duration of one execution. Exact, not sampled. */
     val meanSpanNanos: Double get() = if (count == 0L) Double.NaN else spanSumNanos.toDouble() / count
@@ -1467,7 +1475,7 @@ class Run internal constructor(
     }
 
     /**
-     * **The fine ops of [n]'s forks that opened no coarse op of their own**, heaviest first: each a fork's work, beside
+     * **The fine ops of [n]'s forks, and their work in no op, while they had no coarse op of their own open**, heaviest first: each a fork's work, beside
      * the row and not in it, so with no share of it and not capped by it. Its wall is the time an execution of the row
      * had one running, as an own row's is, and its calls are the forks'.
      */
@@ -1627,15 +1635,12 @@ class Run internal constructor(
     }
 
     /**
-     * The four lines under every report: the four things that make a reader draw the wrong conclusion,
-     * and nothing else. Every column is explained in docs/output.md, which the last line names.
+     * The foot of every report and diff: what the lists under its tables ([wallKeys]) do not say. Every column is explained
+     * in docs/output.md, which the last line names.
      */
     internal fun StringBuilder.renderLegend() {
         appendLine()
         appendLine("HOW TO READ THIS")
-        appendLine("  thread-time is sampled and summed over all known threads, in ACTIVE time; it is NOT CPU time")
-        appendLine("  concurrent counts executions, NOT threads: an execution waiting off thread holds none")
-        appendLine("  threads counts the threads INSIDE an op at once, its forks' too in the wall table, running or blocked; it is NOT a speedup")
         appendLine("  a share is where time went, NOT what removing the op would save")
         appendLine("  every column explained: docs/output.md")
     }
@@ -1667,7 +1672,6 @@ class Run internal constructor(
         val runningHits: Long,
         val activeTicks: Long,
         val peakInside: Int,
-        val threads: Int,
         val calls: Long,
         /** Null for a coarse row: the long-execution detector is a fine-tier instrument. */
         val stuckShare: Double?,
@@ -1722,13 +1726,6 @@ class Run internal constructor(
          * NaN when never seen.
          */
         val peakThreads: Double get() = if (peakInside <= 0) Double.NaN else peakInside.toDouble()
-
-        /**
-         * `Pool`: the distinct threads that ran the operation. A fine one's callers, counted by the hook, so
-         * exact: a thread that entered once and was never sampled still ran it. For a coarse one see
-         * [Profiler.coarseThreadsOf]. NaN when none.
-         */
-        val pool: Double get() = if (threads <= 0) Double.NaN else threads.toDouble()
     }
 
     /**
@@ -1741,14 +1738,14 @@ class Run internal constructor(
         operations.map {
             OperationRow(
                 it.name, coarse = false, hits = it.hits, inclusiveHits = it.hits, runningHits = it.hits - it.waitingHits,
-                activeTicks = it.activeTicks, peakInside = it.peakInside, threads = it.threads,
+                activeTicks = it.activeTicks, peakInside = it.peakInside,
                 calls = it.calls, stuckShare = it.stuckShare,
                 stuckInstances = it.stuckInstances, stuckHits = it.stuckHits, longestStuckTicks = it.longestStuckTicks,
             )
         } + coarse.map {
             OperationRow(
                 it.name, coarse = true, hits = it.selfHits, inclusiveHits = it.inclusiveHits, runningHits = it.selfRunningHits,
-                activeTicks = it.selfActiveTicks, peakInside = it.selfPeak, threads = it.threads,
+                activeTicks = it.selfActiveTicks, peakInside = it.selfPeak,
                 calls = it.count, stuckShare = null, offOwnTicks = offOwnByName[it.name] ?: 0L,
             )
         }
@@ -1774,7 +1771,7 @@ class Run internal constructor(
         OperationRow(
             NO_OPERATION, coarse = false, hits = unlabelledHits, inclusiveHits = unlabelledHits,
             runningHits = if (stateSampled) unlabelledHits - unlabelledWaitingHits else unlabelledHits,
-            activeTicks = noOpActiveTicks, peakInside = 0, threads = 0, calls = 0, stuckShare = null,
+            activeTicks = noOpActiveTicks, peakInside = 0, calls = 0, stuckShare = null,
         )
     ) else emptyList()
 

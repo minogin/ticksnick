@@ -210,9 +210,12 @@ internal fun OpSlot.takeOff(c: Strand) {
     setContextOpaque(below)
 }
 
-/** Lets this strand go from [slot]'s thread: the mark comes off if it is that thread's. */
+/**
+ * Lets this strand go from [slot]'s thread: the mark comes off if it is that thread's. In one step: another thread may
+ * take the strand meanwhile, and its mark, wiped, would leave an op open on that thread reading as one on no thread.
+ */
 private fun Strand.letGo(slot: OpSlot) {
-    if (Strand.ON.getAcquire(this) === slot) Strand.ON.setRelease(this, null)
+    Strand.ON.compareAndSet(this, slot, null)
 }
 
 /** Saves this thread's fine depth, and the fine label it showed, as [c] comes on. */

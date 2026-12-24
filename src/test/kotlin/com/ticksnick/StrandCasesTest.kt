@@ -302,6 +302,13 @@ class StrandCasesTest {
         }
     }
 
+    private fun `fork with no op`() {
+        op(batch) {
+            val s = strand()
+            thread { s.mount { work(WORK_MS) } }.join()
+        }
+    }
+
     private fun `fork with a coarse op`() {
         op(batch) {
             val s = strand()
@@ -425,7 +432,7 @@ class StrandCasesTest {
         val q2 = p.wall("case-batch", "case-query2")
         near(100.0, q2.of(WAITING), 5.0, "query2 waiting")
         near(QUERY_MS.toDouble(), q2.ms(), 30.0, "query2")
-        near(100.0, p.wall("case-batch").of(WORKING), 5.0, "batch working")
+        near(0.0, p.wall("case-batch").of(WAITING), 5.0, "batch waiting")
     }
 
     /** Two queries left open on no thread while the batch works: each waited the whole time. */
@@ -437,7 +444,7 @@ class StrandCasesTest {
             near(100.0, p.wall("case-batch", q).of(WAITING), 5.0, "$q waiting")
             near(100.0, p.wall("case-batch", q, OFF_THREAD_ROW).of(PARENT_SHARE), 5.0, "$q off thread")
         }
-        near(100.0, p.wall("case-batch").of(WORKING), 5.0, "batch working")
+        near(0.0, p.wall("case-batch").of(WAITING), 5.0, "batch waiting")
     }
 
     /** A query put on a thread for half its time: half working, half waiting. */
@@ -445,7 +452,6 @@ class StrandCasesTest {
     fun `off thread halved - a query working half its time`() {
         val p = profile { `off thread halved`() }
         val q = p.wall("case-batch", "case-query")
-        near(50.0, q.of(WORKING), 12.0, "query working")
         near(50.0, q.of(WAITING), 12.0, "query waiting")
         near(1.5, p.wall("case-batch").of(THREADS), 0.25, "batch's threads")
     }
@@ -454,7 +460,7 @@ class StrandCasesTest {
     @Test
     fun `non blocking query, batch works - the batch works while its queries wait`() {
         val p = profile { `non blocking query, batch works`() }
-        near(100.0, p.wall("case-batch").of(WORKING), 5.0, "batch working")
+        near(0.0, p.wall("case-batch").of(WAITING), 5.0, "batch waiting")
         for (q in listOf("case-query1", "case-query2")) near(100.0, p.wall("case-batch", q).of(WAITING), 5.0, "$q waiting")
     }
 
@@ -470,20 +476,20 @@ class StrandCasesTest {
 
     /** Two queries awaited one after the other: the batch is both, and their waiting could be half as long. */
     @Test
-    fun `awaits in a loop - sequential waits read 50 percent`() {
+    fun `awaits in a loop - waits in a row are 50 percent efficient`() {
         val p = profile { `awaits in a loop`() }
         val batch = p.wall("case-batch")
         near(p.wall("case-batch", "case-query1").ms() + p.wall("case-batch", "case-query2").ms(), batch.ms(), 30.0, "batch, both queries")
-        near(50.0, batch.of(SEQUENTIAL), 10.0, "Sequential")
+        near(50.0, batch.of(WAIT_EFFICIENCY), 10.0, "Wait efficiency")
     }
 
     /** Two queries awaited together: the batch is one of them, nothing to gain by moving their waits. */
     @Test
-    fun `awaits together - overlapping waits read 0 percent`() {
+    fun `awaits together - overlapping waits are 100 percent efficient`() {
         val p = profile { `awaits together`() }
         val batch = p.wall("case-batch")
         near(p.wall("case-batch", "case-query1").ms(), batch.ms(), 30.0, "batch, one query")
-        near(0.0, batch.of(SEQUENTIAL), 10.0, "Sequential")
+        near(100.0, batch.of(WAIT_EFFICIENCY), 10.0, "Wait efficiency")
     }
 
     /** A query whose reply is worked on in its strand: half waiting, then half working. */
@@ -491,9 +497,8 @@ class StrandCasesTest {
     fun `awaits half time - a query waits, then works on its reply`() {
         val p = profile { `awaits half time`() }
         val q = p.wall("case-batch", "case-query")
-        near(50.0, q.of(WORKING), 12.0, "query working")
         near(50.0, q.of(WAITING), 12.0, "query waiting")
-        near(50.0, p.wall("case-batch").of(WORKING), 12.0, "batch working, through its fork")
+        near(50.0, p.wall("case-batch").of(WAITING), 12.0, "batch waiting, through its fork")
     }
 
     /** Two executions of one op out at once: one row, two at a time. */
@@ -508,9 +513,9 @@ class StrandCasesTest {
 
     /** Five queries awaited one by one: their waiting could be a fifth as long. */
     @Test
-    fun `fan out in a loop - five sequential waits read 80 percent`() {
+    fun `fan out in a loop - five waits in a row are 20 percent efficient`() {
         val p = profile { `fan out in a loop`() }
-        near(80.0, p.wall("case-batch").of(SEQUENTIAL), 8.0, "Sequential")
+        near(20.0, p.wall("case-batch").of(WAIT_EFFICIENCY), 8.0, "Wait efficiency")
         val q = p.wall("case-batch", "case-query")
         near(5.0, q.of(EXECUTIONS), 0.0, "executions")
         near(1.0, q.of(IN_FLIGHT), 0.2, "one at a time")
@@ -518,23 +523,23 @@ class StrandCasesTest {
 
     /** Five queries awaited together: five at once, the batch as long as one. */
     @Test
-    fun `fan out together - five waits together read 0 percent, five at once`() {
+    fun `fan out together - five waits together are 100 percent efficient, five at once`() {
         val p = profile { `fan out together`() }
         val batch = p.wall("case-batch")
-        near(0.0, batch.of(SEQUENTIAL), 10.0, "Sequential")
+        near(100.0, batch.of(WAIT_EFFICIENCY), 10.0, "Wait efficiency")
         near(5.0, p.wall("case-batch", "case-query").of(IN_FLIGHT), 0.5, "five at once")
         near(p.wall("case-batch", "case-query").ms(), batch.ms(), 15.0, "batch, one query")
     }
 
     /** Three strands taking turns on one thread: the two waiting for it read waiting, a quarter of it removable. */
     @Test
-    fun `coroutine split - strands waiting for the one thread read 25 percent`() {
+    fun `coroutine split - strands waiting for the one thread are 75 percent efficient`() {
         val p = profile { `coroutine split`() }
-        near(25.0, p.wall("case-batch").of(SEQUENTIAL), 10.0, "Sequential")
+        near(75.0, p.wall("case-batch").of(WAIT_EFFICIENCY), 10.0, "Wait efficiency")
         near(WORK_MS.toDouble(), p.wall("case-batch", "case-coroutine1").ms(), 30.0, "coroutine1")
         for (c in listOf("case-coroutine2", "case-coroutine3")) {
             near(2.0 * WORK_MS, p.wall("case-batch", c).ms(), 40.0, c)
-            near(25.0, p.wall("case-batch", c).of(WORKING), 8.0, "$c working")
+            near(75.0, p.wall("case-batch", c).of(WAITING), 8.0, "$c waiting")
         }
     }
 
@@ -549,6 +554,19 @@ class StrandCasesTest {
         assertTrue(PARENT_SHARE !in step.figures, "a fork's row has no share of its origin")
         near(WORK_MS.toDouble(), p.own("case-step").ms(THREAD_TIME), 30.0, "step's thread-time")
         near(2.0, p.wall("case-batch").of(THREADS), 0.25, "batch's threads, the fork's included")
+    }
+
+    /** A fork that opens no op: its work is a > row under the batch, beside the batch's own thread blocked in the join. */
+    @Test
+    fun `fork with no op - its work is a fork row under the batch`() {
+        val p = profile { `fork with no op`() }
+        val rows = p.wall("case-batch").children.filter { it.name == UNLABELLED_ROW }
+        val fork = rows.single { it.forked }
+        near(WORK_MS.toDouble(), fork.ms(), 30.0, "the fork's work")
+        near(1.0, fork.of(RUNNING), 0.15, "running")
+        assertTrue(listOf(PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN).none { it in fork.figures }, "no share, and nothing called")
+        near(1.0, rows.single { !it.forked }.of(BLOCKED), 0.15, "the batch's own thread, blocked")
+        near(2.0, p.wall("case-batch").of(THREADS), 0.25, "batch's threads: the two rows'")
     }
 
     /** A fork that opens a coarse op: a > row under the batch, the batch's own peak its own thread alone. */
@@ -567,10 +585,10 @@ class StrandCasesTest {
         val p = profile { `fork with a fine op under two ops`() }
         val text = p.render(view = View.FULL)
         val keys = text.substringAfter("NESTED WALL TIME").substringBefore("OWN THREAD-TIME")
-        assertTrue("A row marked $FORK_MARK is a fork: an op that runs beside the op it sits under, its origin" in keys, keys)
+        assertTrue(Regex("""$FORK_MARK op\s+a fork: it runs beside the op above it""") in keys, keys)
         assertTrue(SHARED_HEADING in keys, "step has two parent ops: $keys")
         // Past a fork no op has a share of its root op, so the block names no % root and no line explains it.
-        assertTrue(keys.lines().none { "$ROOT_SHARE in \"Under multiple parents\"" in it }, keys)
+        assertTrue(keys.lines().none { it.trim().startsWith("$ROOT_SHARE ") }, keys)
         val lines = keys.lines()
         val heading = lines[lines.indexOf(SHARED_HEADING) + 1]
         assertTrue(ROOT_SHARE !in heading, heading)
@@ -596,12 +614,10 @@ class StrandCasesTest {
     }
 
     @Test
-    fun `Pool counts every thread an op ran on, not only the one that closed it`() {
+    fun `an op that moves across threads is on one at a time`() {
         for (case in listOf(::`one op moves across three threads`, ::`one op moves across a pool`)) {
             val p = profile { case() }
-            assertEquals(3.0, p.own("case-work").of(POOL), "${case.name}: threads that ran the op")
             assertEquals(1.0, p.own("case-work").of(PEAK_THREADS), "${case.name}: at once")
-            assertEquals(1.0, p.own("case-batch").of(POOL), "${case.name}: the batch's own thread")
         }
     }
 }

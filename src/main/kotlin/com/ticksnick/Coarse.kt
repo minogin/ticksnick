@@ -6,8 +6,7 @@ import java.lang.invoke.VarHandle
 /**
  * Ceiling on distinct coarse types. Same reasoning as [MAX_OPERATIONS] and a much smaller number:
  * coarse labels go on logical operations — serving a query, expanding a frontier — and fifty is
- * already a large application's worth. The sampler indexes flat arrays by this, and a thread keeps a bit
- * for each type in one long ([OpSlot.coarseSeen]), so 64 is the most.
+ * already a large application's worth. The sampler indexes flat arrays by this.
  */
 internal const val MAX_COARSE_TYPES = 64
 
@@ -181,14 +180,14 @@ internal class OffMark(@JvmField val by: Any) {
 
     /**
      * The child types with an execution held, [kidCounts] of each, [kidNodes] the node credited for it. Empty until
-     * the first child is held, since a fork waiting carries a mark of its own for `Sequential` and has no child.
+     * the first child is held, since a fork waiting carries a mark of its own for `Wait efficiency` and has no child.
      */
     @JvmField var kidTypes = NO_INTS
     @JvmField var kidCounts = NO_INTS
     @JvmField var kidNodes = NO_NODES
 
     /**
-     * As a fork waiting on no thread, for its parent's `Sequential`: the tick it started to wait, the ticks it waited
+     * As a fork waiting on no thread, for its parent's `Wait efficiency`: the tick it started to wait, the ticks it waited
      * in all, and its place in the sampler's list of forks waiting now, -1 when it is not.
      */
     @JvmField var waitSince = 0L
@@ -196,7 +195,7 @@ internal class OffMark(@JvmField val by: Any) {
     @JvmField var waitIndex = -1
 
     /**
-     * As a parent, for `Sequential`: its forks waiting on no thread now, the tick the first of them started, the ticks
+     * As a parent, for `Wait efficiency`: its forks waiting on no thread now, the tick the first of them started, the ticks
      * any of them waited, the most one of them waited, and the ticks their waiting all together would have removed, as
      * last credited to its path.
      */
@@ -495,13 +494,13 @@ internal class CoarsePath(
      */
     @JvmField var offOwnTicks: Long = 0
     /**
-     * Ticks something under an execution on this path ran on a thread, one per execution per tick: `Working`.
+     * Ticks something under an execution on this path ran on a thread, one per execution per tick.
      * Against [instanceTicks]; the rest is `Waiting`.
      */
     @JvmField var workingTicks: Long = 0
     /**
      * Ticks any fork of an execution on this path waited on no thread, and of those, the ticks its forks waiting all
-     * together would have removed: that time less the most one fork waited. `Sequential` is the second over the first.
+     * together would have removed: that time less the most one fork waited. `Wait efficiency` is 1 less the second over the first.
      */
     @JvmField var forkWaitTicks: Long = 0
     @JvmField var forkWaitRemovableTicks: Long = 0
@@ -529,7 +528,7 @@ internal class CoarsePath(
     /** Of [ownFine], the samples whose thread was runnable. */
     @JvmField var ownFineRunning: LongArray? = null
     /**
-     * Fine ops of forks of an execution on this path that have no coarse op of their own open: their samples, one per
+     * Fine ops, and last work in no op, of forks of an execution on this path that have no coarse op of their own open: their samples, one per
      * execution per tick of those, the runnable ones, and their calls. They run beside the execution, not in it, so
      * none of it is in [ownFine]. See `Run.forkRowsOf`.
      */

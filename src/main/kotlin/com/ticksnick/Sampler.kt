@@ -357,6 +357,9 @@ internal class Sampler(
     /** The time this tick's samples stand for: `w` in [loop]. */
     private var tickW = 0L
 
+    /** When this tick was: `now` in [loop]. */
+    private var tickAt = 0L
+
     /**
      * Makes a late tick stand for [due], the moment it waited for, the grid points the schedule skips after it, and
      * [now], the walk. Each moment weighs the time since the one before, the first since [prev]; a pause comes off
@@ -410,18 +413,17 @@ internal class Sampler(
 
     /**
      * Counts [q] of [p]'s time as its own, [p] the innermost execution on this thread then: by type, and on its
-     * path by fine label [fine] if its work is its own, on [strand]; the thread of [s] ran it then. Returns [q] if it was its own work under no
+     * path by fine label [fine] if its work is its own, on [strand]. Returns [q] if it was its own work under no
      * fine label, the time it takes out of no op; else 0.
      */
-    private fun ownTime(s: OpSlot, p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
+    private fun ownTime(p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
         val t = p.type
         coarseHits[t] += q
         if (!waiting) coarseRunningHits[t] += q
         val mine = p.ownsWorkOn(strand)
-        if (mine) Profiler.seenInCoarse(s, t)
         val node = p.path
         if (node != null) {
-            if (mine) countOwn(p, node, fine, !waiting, q) else if (!noFine) countFork(p, node, fine, !waiting, q)
+            if (mine) countOwn(p, node, fine, !waiting, q) else countFork(p, node, fine, !waiting, q)
         }
         if (!noFine || !mine) return 0
         coarseSelfHits[t] += q
@@ -637,7 +639,7 @@ internal class Sampler(
             val node = x.path
             if (clOn[i]) {
                 val own = cx - closedUnder(x, k, true, clS[i])
-                if (own > 0) closedMine += ownTime(s, x, x.context, fine, true, waiting, own)
+                if (own > 0) closedMine += ownTime(x, x.context, fine, true, waiting, own)
                 if (node != null) {
                     node.inclusiveHits += cx
                     if (!waiting) node.runningInclusiveHits += cx
@@ -689,7 +691,7 @@ internal class Sampler(
     }
 
     /**
-     * One sample of fine label [f] on a fork of [ctx] with no coarse op of its own open, its thread [running] or not:
+     * One sample of fine label [f], or of no op, on a fork of [ctx] with no coarse op of its own open, its thread [running] or not:
      * beside [ctx], on its path [node]. See `CoarsePath.forkFine`.
      */
     private fun countFork(ctx: Execution, node: CoarsePath, f: Int, running: Boolean, w: Long) {
@@ -920,7 +922,11 @@ internal class Sampler(
     /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
     private fun waitingIn(c: Strand): Execution? {
         if (Strand.ON.getOpaque(c) != null) return null
+        VarHandle.loadLoadFence()
         val x = Strand.INNERMOST.getOpaque(c) as Execution? ?: return null
+        // Taken up between the two reads, it may have opened [x] on its thread since.
+        VarHandle.loadLoadFence()
+        if (Strand.ON.getOpaque(c) != null) return null
         return if (x !== c.bottom && !x.isClosed()) x else null
     }
 
@@ -982,7 +988,7 @@ internal class Sampler(
     }
 
     /**
-     * Keeps [parent]'s `Sequential` up to date as its fork [fork] starts ([delta] 1) or stops (-1) waiting on no
+     * Keeps [parent]'s `Wait efficiency` up to date as its fork [fork] starts ([delta] 1) or stops (-1) waiting on no
      * thread: the time any of its forks waited, and the most one of them waited. Each time the last of them stops,
      * the parent's path is credited with that time, and with what the forks waiting all together would have removed
      * of it: that time less the most one fork waited. A few writes per change, nothing per tick.
@@ -1155,7 +1161,8 @@ internal class Sampler(
     /**
      * Counts, on no thread, the strands the walk missed this tick: each one whose thread wrote a line since the tables
      * were read, whose innermost execution the walk did not find and the tables do not hold. Reads the lines and
-     * leaves them, for the next tick's [followOff].
+     * leaves them, for the next tick's [followOff]. An execution opened after the tick is none of its: a strand that
+     * waited at the tick and was taken up since may have opened one on its thread, which the walk had passed.
      */
     private fun catchMoves(w: Long) {
         val ceiling = Profiler.slotCeiling()
@@ -1176,8 +1183,9 @@ internal class Sampler(
 
     /** Counts [c]'s open executions on no thread this tick, if neither the walk nor the tables counted them. See [catchMoves]. */
     private fun catchMissed(c: Strand, w: Long) {
-        val top = Strand.INNERMOST.getOpaque(c) as Execution? ?: return
         val bottom = c.bottom
+        var top = Strand.INNERMOST.getOpaque(c) as Execution? ?: return
+        while (top !== bottom && top.startNanos > tickAt) top = top.parent ?: return
         if (top === bottom || top.isClosed() || top.nodeStamp == ticks || held(top)) return
         var e: Execution? = top
         var d = 0
@@ -1419,24 +1427,6 @@ internal class Sampler(
     /** Calls counted beyond one by batch labels since this session began. */
     internal fun sessionBatchExcess(id: Int): Long = (Profiler.batchExcessOf(id) - batchExcessAtStart[id]).coerceAtLeast(0)
 
-    /**
-     * Threads that had already called each operation when this session started, for the same reason
-     * as [callsAtStart]: a warm-up on workers that exit before the measured run would otherwise
-     * report a thread count for work no sample could cover.
-     */
-    private val threadsAtStart = IntArray(MAX_OPERATIONS)
-
-    /**
-     * Distinct threads that have called an operation since this session began.
-     *
-     * A scalar difference, like [sessionCalls], which costs one failure mode worth naming: a thread
-     * that called the operation *before* sampling started and goes on calling it during the session
-     * is subtracted out and not counted again. Threads created after `start()`, the ordinary case,
-     * are exact.
-     */
-    internal fun sessionThreads(id: Int): Int =
-        (Profiler.threadsOf(id) - threadsAtStart[id]).coerceAtLeast(0)
-
     init {
         isDaemon = true
         priority = MAX_PRIORITY
@@ -1468,11 +1458,13 @@ internal class Sampler(
         }
     }
 
+    /** Made with the sampler: a lambda made in [loop] defines its class at the first tick after start, in the session. */
+    private val pauseClock: () -> Long = { GcPauseClock.pauseNanos() }
+
     private fun loop() {
         // Before the first tick, so that no call is counted whose sample could not have been taken.
         for (id in 0 until MAX_OPERATIONS) callsAtStart[id] = Profiler.callsOf(id)
         for (id in 0 until MAX_OPERATIONS) batchExcessAtStart[id] = Profiler.batchExcessOf(id)
-        for (id in 0 until MAX_OPERATIONS) threadsAtStart[id] = Profiler.threadsOf(id)
         // Tick 0 at once, and the grid starts there.
         var next = 0L
         var prev = 0L
@@ -1493,11 +1485,12 @@ internal class Sampler(
             // node this walk finds open, once per node. It is the span that was interrupted, not
             // the span that caused the collection; the report says so. Only what the JVM confirms
             // is a pause: see PauseTracker.pausedAt.
-            val pausedNanos = if (ticks == 0L) 0L else pause.pausedAt(next, ready, now) { GcPauseClock.pauseNanos() }
+            val pausedNanos = if (ticks == 0L) 0L else pause.pausedAt(next, ready, now, pauseClock)
             val lateNanos = if (ticks == 0L) 0L else pause.lastLateNanos
             // The time this tick's samples stand for: since the previous tick, less the pause in it,
             // which is no thread's time. Tick 0 stands for none: no tick came before it.
             val w = if (ticks == 0L) 0L else (now - prev - pausedNanos).coerceAtLeast(0L)
+            tickAt = now
             duty.everyTick(now, lateNanos)
             // Half a step past due is late: the tick stands for the moments due in its gap. See [moments].
             momN = 0
@@ -1637,13 +1630,13 @@ internal class Sampler(
                         val wq = if (from <= p.startNanos) wp else covOpen(from, w)
                         // Its own work on its own strand, running or waiting - a caller parked on a join waits there,
                         // and that is its own time. A fork with no execution of its own open is beside it, not in it,
-                        // and none of its time: that work is in no op, `(no op)` in the own table.
+                        // and none of its time: that work is the fork's, `> unlabelled` under it, and `(no op)` in the own table.
                         val own = wq - below - (if (closes > 0) closedUnder(p, closes, true, from) else 0L)
                         // The fine label read is the innermost's: a parent's own part of a late tick, the moments
                         // none of its children was open, goes under no label (see creditClosed).
                         if (own > 0 && !stale) {
-                            mineSelf += if (p === ctx) ownTime(s, p, pairedContext, fine, c < 0, waiting, own)
-                            else ownTime(s, p, pairedContext, NO_OP_INDEX, true, waiting, own)
+                            mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, c < 0, waiting, own)
+                            else ownTime(p, pairedContext, NO_OP_INDEX, true, waiting, own)
                         }
                         below = wq
                         inCoarse = wq

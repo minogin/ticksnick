@@ -16,7 +16,7 @@ private const val REQUEST = "sampler-outer"
 private const val STATEMENT = "sampler-inner"
 
 /**
- * **The Parallelism lens of the wall table**: `In flight` and `Threads [Running Blocked]`, and the `- off thread`
+ * **The Parallelism lens of the wall table**: `In flight` and `Thread load [Running Blocked]`, and the `- off thread`
  * row, on plain non-blocking work - requests and statements in contexts of their own, set down off
  * their thread while they wait, as a non-blocking server holds them. No coroutines: the lens is core's.
  *
@@ -106,13 +106,16 @@ class ParallelismLensTest {
 
         val text = p.render()
         val head = text.lines().first { it.startsWith("Op ") }
-        assertTrue(Regex("""Concurrent\s+Working\s+Waiting\s+Sequential \|\s+Threads\s+\[Running\s+Blocked]""").containsMatchIn(head), head)
+        assertTrue(Regex("""Concurrent\s+Waiting\s+Wait efficiency \|\s+Thread load\s+\[Running\s+Blocked]""").containsMatchIn(head), head)
         assertFalse("Off thread" in head, "the Off thread column, dropped: $head")
-        assertTrue(
-            "  Concurrent, Executions and Per parent count the row's own executions; every other column includes its child ops" in text,
-            text,
-        )
-        assertTrue("  - off thread is the parent op's own time on no thread" in text, text)
+        // The list under the table: each column under whose work it holds, and the - row's own line.
+        fun at(line: String) = text.indexOf("\n$line").also { assertTrue(it >= 0, "no '$line': $text") }
+        val order = listOf(
+            "  Columns, the op's own executions", "    Concurrent ", "  Columns, with its child ops\n", "    Wall ",
+            "  Columns, with its child ops and forks", "    Waiting ", "    Thread load ",
+        ).map { at(it) }
+        assertEquals(order.sorted(), order, text)
+        at("    - off thread ")
 
         // The own table's Off thread: each op's `- off thread` time summed, so an op that only waited is a row.
         val statementsOff = p.rows().first { it.name == STATEMENT }.offOwnTicks * p.sampleNanos / 1e9
@@ -122,11 +125,11 @@ class ParallelismLensTest {
     }
 
     /**
-     * `Sequential`: a request whose two statements wait on no thread one after the other could have waited half as
-     * long, had they waited together - 50%; waiting together, 0. A row with no forks waiting has none.
+     * `Wait efficiency`: a request whose two statements wait on no thread one after the other could have waited half as
+     * long, had they waited together - 50%; waiting together, 100%. A row with no forks waiting has none.
      */
     @Test
-    fun `forks waiting one after the other read how much shorter their waiting could be`() {
+    fun `forks waiting one after the other read half the wait efficiency of forks waiting together`() {
         fun requests(together: Boolean): Run {
             Profiler.start()
             repeat(3) {
@@ -154,11 +157,11 @@ class ParallelismLensTest {
         val inARow = requests(together = false)
         val together = requests(together = true)
 
-        assertNear(0.5, nodeOf(inARow, REQUEST).sequential, 0.1, "two statements waiting one after the other")
-        assertNear(0.0, nodeOf(together, REQUEST).sequential, 0.1, "two statements waiting together")
-        assertTrue(nodeOf(inARow, STATEMENT).sequential.isNaN(), "a statement has no forks")
+        assertNear(0.5, nodeOf(inARow, REQUEST).waitEfficiency, 0.1, "two statements waiting one after the other")
+        assertNear(1.0, nodeOf(together, REQUEST).waitEfficiency, 0.1, "two statements waiting together")
+        assertTrue(nodeOf(inARow, STATEMENT).waitEfficiency.isNaN(), "a statement has no forks")
         val text = inARow.render()
-        assertTrue("Sequential" in text.lines().first { it.startsWith("Op ") }, text)
+        assertTrue("Wait efficiency" in text.lines().first { it.startsWith("Op ") }, text)
     }
 
     /**
@@ -265,7 +268,7 @@ class ParallelismLensTest {
 
     /**
      * A batch whose thread waits on its join while two workers run under it reads 1.0 in flight and 3 threads, 2
-     * running and 1 blocked: Threads nests what is inside, the caller holding its own thread; In flight counts the
+     * running and 1 blocked: Thread load nests what is inside, the caller holding its own thread; In flight counts the
      * row's own executions.
      */
     @Test

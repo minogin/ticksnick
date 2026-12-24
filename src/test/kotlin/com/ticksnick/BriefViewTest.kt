@@ -52,9 +52,9 @@ class BriefViewTest {
         assertEquals(2, heads.size, lines.joinToString("\n"))
         val (wall, own) = heads
         for (name in listOf("Executions", "Per parent", "Wall v", "% parent", "Mean")) assertTrue(name in wall, wall)
-        for (name in listOf("Concurrent", "Threads", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
+        for (name in listOf("Concurrent", "Thread load", "Paused", "Waiting", "p50", "p90", "p99", "Max", "Allocated")) assertFalse(name in wall, wall)
         for (name in listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call")) assertTrue(name in own, own)
-        for (name in listOf("Long calls", "Longest", "Wall-time", "Threads", "Running", "Peak threads", "Pool")) assertFalse(name in own, own)
+        for (name in listOf("Long calls", "Longest", "Wall-time", "Thread load", "Running", "Peak threads")) assertFalse(name in own, own)
         fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
         val full = "--view full shows every lens and every interval"
         assertEquals("Lenses not shown: Concurrency, Parallelism, Memory, Latency - open one with --lens; $full", after("NESTED WALL TIME"))
@@ -76,7 +76,7 @@ class BriefViewTest {
             fun after(heading: String) = lines[lines.indexOfFirst { it.startsWith(heading) } + 1]
             val (wall, own) = lines.filter { it.startsWith("Op ") }
             for (name in listOf("p50", "p90", "p99", "Max")) assertTrue(name in wall, wall)
-            for (name in listOf("Concurrent", "Threads", "Paused", "Waiting")) assertFalse(name in wall, wall)
+            for (name in listOf("Concurrent", "Thread load", "Paused", "Waiting")) assertFalse(name in wall, wall)
             for (name in listOf("Long calls", "Long time", "Longest")) assertTrue(name in own, own)
             assertEquals("Lenses not shown: Concurrency, Parallelism, Memory - open one with --lens; $full", after("NESTED WALL TIME"))
             assertEquals("Lenses not shown: Concurrency, Parallelism - open one with --lens; $full", after("OWN THREAD-TIME"))
@@ -172,13 +172,15 @@ class BriefViewTest {
         val b = Profile.load(before)
         val a = Profile.load(after)
         for (text in listOf(b.render(), Profile.diff(b, a))) {
+            assertFalse("the longest execution of a run" in text, text)
+            assertFalse("  how many calls were longer than a tick" in text, text)
             assertFalse("Max is the mean of each run's longest execution" in text, text)
             assertFalse("  Long calls are calls longer than a tick" in text, text)
             assertFalse("+- in percentage points" in text, text)
         }
         // A lens opened brings the keys to its own columns.
         for (text in listOf(b.render(view = View.FULL), b.render(lenses = setOf(Lens.LATENCY)))) {
-            assertTrue("Max is the mean of each run's longest execution" in text && "  Long calls are calls longer than a tick" in text, text)
+            assertTrue("  the longest execution of a run" in text && "  how many calls were longer than a tick" in text, text)
         }
     }
 
@@ -196,9 +198,9 @@ class BriefViewTest {
         for (view in View.entries) {
             val full = view == View.FULL
             val wallHeads = listOf("Wall v", "% parent", "Executions", "Per parent", "Mean") +
-                    if (full) listOf("Concurrent", "Threads", "[Running", "Blocked]", "Paused", "p50", "p90", "p99", "Max") else emptyList()
+                    if (full) listOf("Concurrent", "Thread load", "[Running", "Blocked]", "Paused", "p50", "p90", "p99", "Max") else emptyList()
             val ownHeads = listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call") +
-                    if (full) listOf("Wall-time", "Threads", "[Running", "Blocked]", "Peak threads", "Pool", "Long calls", "Long time", "Longest") else emptyList()
+                    if (full) listOf("Wall-time", "Thread load", "[Running", "Blocked]", "Peak threads", "Long calls", "Long time", "Longest") else emptyList()
             val wallBand = basis + if (full) listOf("Parallelism", "Memory", "Latency") else emptyList()
             val ownBand = basis + if (full) listOf("Parallelism", "Latency") else emptyList()
             for (text in listOf(b.render(view = view), Profile.diff(b, a, view = view))) {
@@ -239,23 +241,18 @@ class BriefViewTest {
         }
     }
 
-    /** Each brief table ends with the key to its forms; a diff's with one to its changes too; the full view has none. */
+    /** Each table ends with its list, right after its closing rule: a report's and a diff's, which has a block on its changes too. */
     @Test
-    fun `each brief table ends with the key to its forms`() = folders { before, after ->
-        val figures = "  A plain figure (3.4) has its 95% interval within 20% of it. Otherwise a range (2.2..7.0) shows the two ends of the interval. ? is unknown and needs more runs"
-        val changes = "  A change written as one value (-40%) is certain, its interval within 20% of it, or small, within 5% of before. A range shows the two ends of the change's interval. = means it did not move. ? means it is unknown: the change is within the noise between runs, and more runs would show it"
+    fun `each table ends with its list, and a diff's explains its changes`() = folders { before, after ->
         val b = Profile.load(before)
         val a = Profile.load(after)
-        val report = b.render().lines()
-        assertEquals(2, report.count { it == figures }, "one under each table")
-        assertTrue(report.none { it == changes })
-        // The first of the notes: right after the table's closing rule.
-        report.indices.filter { report[it] == figures }.forEach { assertTrue(report[it - 1].startsWith("----"), report[it - 1]) }
-        val diff = Profile.diff(b, a, unicode = true).lines()
-        assertEquals(2, diff.count { it == figures })
-        assertEquals(2, diff.count { it == changes }, "the example stays (-40%) in Unicode too")
-        assertEquals(diff.indexOf(figures) + 1, diff.indexOf(changes))
-        assertTrue(figures !in b.render(view = View.FULL).lines() && changes !in Profile.diff(b, a, view = View.FULL).lines())
+        for (view in View.entries) for ((text, diff) in listOf(b.render(view = view) to false, Profile.diff(b, a, view = view) to true)) {
+            val lines = text.lines()
+            val lists = lines.indices.filter { lines[it] == "  Figures" }
+            assertEquals(2, lists.size, "one under each table:\n$text")
+            lists.forEach { assertTrue(lines[it - 1].startsWith("----"), lines[it - 1]) }
+            assertEquals(if (diff) 2 else 0, lines.count { it == "  Changes" }, text)
+        }
     }
 
     /** Where the one-run line is, plain does not mean certain: no key. With two runs it does, and the key stays. */
@@ -276,8 +273,8 @@ class BriefViewTest {
                 assertEquals("2 runs: the intervals from two runs are too wide to say much - run at least 3 times", under(pair, heading)[0], pair)
                 assertTrue(under(pair, heading)[1].startsWith("Lenses not shown: "), pair)
             }
-            assertFalse("A plain figure" in single, single)
-            assertTrue("A plain figure" in pair, pair)
+            assertFalse("certain: its 95% interval" in single, single)
+            assertTrue("certain: its 95% interval" in pair, pair)
             val mixed = Profile.diff(Profile.load(one), Profile.load(two))
             val lines = under(mixed, "NESTED WALL TIME")
             // One line: with a side of one run no change has an interval, and the advice is the same.

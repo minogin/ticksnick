@@ -156,16 +156,22 @@ follow a strand to another thread: code that hands work over reads it before the
 into the callback. Every op follows one rule: **an op closes as the last one open in
 its own line of work**. An op closed anywhere else fails the run, and one left open at `stop()` is named there.
 
-**Coroutines:** `op { }` and `mount { }` run on one thread, so keep suspend calls out of them. Put
-`s.open` and `s.close` around a suspend call instead:
+**Coroutines:** add the module `com.ticksnick:ticksnick-co`, in the same version, and put `TickSnick` in the
+scope's context. Each coroutine started in that scope is then a strand of its own, and an op may hold suspend calls:
 
 ```kotlin
-val s = strand()
-s.open(FETCH)
-val page = client.get(url)               // suspends, and may resume on another thread
-s.close(FETCH)
-s.mount { parse(page) }                  // no suspend call inside
+import com.ticksnick.co.TickSnick
+
+runBlocking(Dispatchers.Default + TickSnick) {
+    op(BATCH) {
+        urls.map { url -> launch { op(FETCH) { client.get(url) } } }.joinAll()   // each FETCH a fork of BATCH
+    }
+}
 ```
+
+While a coroutine is suspended its op waits on no thread, and the report shows that time as `- off thread`.
+Without `TickSnick` in the context, keep suspend calls out of `op { }`. Keep them out of `mount { }` always: its
+block begins and ends on one thread.
 
 A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
 
@@ -327,6 +333,8 @@ On a fast current machine, where a body (TickSnick's unit of CPU work) takes abo
   `Allocated` adds about 30 ns, and each registered fine label about 0.5 ns.
 - **A strand:** `strand()` makes one object, and `s.mount { }` costs about 10 ns. An op opened with
   `s.open` and closed with `s.close` costs about 65 ns, about 20 ns more than in `op { }`.
+- **A coroutine:** with `TickSnick` in its context, about 20 ns more for each suspension and resume, about 40 ns with a
+  coarse op open; about 60 ns more to launch one, and about 110 bytes while it waits.
 - **In the background:** a body timed once a second, under 0.1% of a core; the CPU clock read from the
   OS once a second, on Windows by a `typeperf` process; and a few ms at `stop()`.
 - **On your program** the cost is per label entered, not per second of work: a fine label on a 50 ns
@@ -371,9 +379,9 @@ any order.
 - **A share is not a saving.** An op that takes 40% of the time can be worth far more than
   40% if removing it would also remove work it causes elsewhere. It can also be worth less, if the
   work moves somewhere else.
-- **It does not follow coroutines by itself.** Mark them with strands (see Threads). A suspend call inside
-  `op { }` or `mount { }` that resumes on another thread fails the run; resumed on the same thread, after
-  other coroutines ran there, their time can go to the wrong op unnoticed.
+- **It follows coroutines only with `TickSnick` in their scope's context** (see Threads). Without it, a suspend call
+  inside `op { }` that resumes on another thread fails the run; resumed on the same thread, after other coroutines
+  ran there, their time can go to the wrong op unnoticed.
 - **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
   there are many.
 - Up to 256 fine and 64 coarse ops, and up to 1024 threads at once. A thread past that is not sampled, and the
@@ -472,6 +480,8 @@ The words the report and the API use, each with one meaning. Every column is exp
 - **certain, loose, unknown** - how sure a figure is, by the width of its interval against the figure:
   up to 20% it is certain and written plain, `6.34s`; up to 100% it is loose and written as its range,
   `370..560ms`; past that it is unknown, `?`.
+- **small** - a figure all of which is under 1% of the whole it is a part of. It is practically 0, however well it is
+  known, and is written as its limit: `<1%`, `<0.01`, `<13ms`.
 
 **The report**
 - **view** - what a report shows: **brief**, the default, shows the basis and the lenses you open;

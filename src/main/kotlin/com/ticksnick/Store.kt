@@ -170,7 +170,6 @@ internal object RunStore {
             line(k + "waitingHits", o.waitingHits)
             line(k + "stuckWaitingHits", o.stuckWaitingHits)
             line(k + "activeTicks", o.activeTicks)
-            line(k + "threads", o.threads)
             line(k + "peakInside", o.peakInside)
             line(k + "longestStuckTicks", o.longestStuckTicks)
             sparse(k + "stuckRuns", o.stuckRuns)
@@ -198,7 +197,6 @@ internal object RunStore {
             line(k + "selfRunningHits", c.selfRunningHits)
             line(k + "selfActiveTicks", c.selfActiveTicks)
             line(k + "selfPeak", c.selfPeak)
-            line(k + "threads", c.threads)
         }
 
         // The tree in pre-order, each node with the index of its parent, -1 for a root.
@@ -346,7 +344,7 @@ internal object RunStore {
             OperationStat(
                 int(k + "id"), text(k + "name") ?: "", long(k + "hits"), long(k + "calls"),
                 long(k + "stuckHits"), long(k + "stuckInstances"), long(k + "waitingHits"),
-                long(k + "stuckWaitingHits"), long(k + "activeTicks"), int(k + "threads"), int(k + "peakInside"),
+                long(k + "stuckWaitingHits"), long(k + "activeTicks"), int(k + "peakInside"),
                 longestStuckTicks = long(k + "longestStuckTicks"),
                 entries = m[k + "entries"]?.toLong() ?: -1,
                 stuckRuns = sparse(k + "stuckRuns", STUCK_BUCKETS),
@@ -361,7 +359,7 @@ internal object RunStore {
                 long(k + "instanceTicks"), long(k + "activeTicks"), sparse(k + "fine", MAX_OPERATIONS + 1),
                 staleHits = long(k + "staleHits"), selfHits = long(k + "selfHits"),
                 selfRunningHits = long(k + "selfRunningHits"), selfActiveTicks = long(k + "selfActiveTicks"),
-                selfPeak = int(k + "selfPeak"), threads = int(k + "threads"),
+                selfPeak = int(k + "selfPeak"),
             )
         }
         // The tree: read every node flat, then build from the leaves up, since a node's children
@@ -388,9 +386,9 @@ internal object RunStore {
                 ownFineRunning = if (k + "ownFineRunning" in m) sparse(k + "ownFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
                 // A run saved with offThreadTicks, for the Off thread column since dropped, loads without it.
                 offOwnTicks = m[k + "offOwnTicks"]?.toLong() ?: -1L,
-                // Optional: without it Working and Waiting are unknown.
+                // Optional: without it Waiting is unknown.
                 workingTicks = m[k + "workingTicks"]?.toLong() ?: -1L,
-                // Optional: without them Sequential is unknown.
+                // Optional: without them Wait efficiency is unknown.
                 forkWaitTicks = m[k + "forkWaitTicks"]?.toLong() ?: -1L,
                 forkWaitRemovableTicks = m[k + "forkWaitRemovableTicks"]?.toLong() ?: -1L,
                 // Optional: without them a fine row under a coarse one has no calls (see Run.ownRowsOf).

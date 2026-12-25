@@ -49,6 +49,23 @@ class RegistryTest {
         thrown?.let { throw it }
     }
 
+    // ---------------------------------------------------------------- the session
+
+    /** The arguments and the order of calls a session refuses, each before it changes anything. */
+    @Test
+    fun `a session refuses bad arguments, a second start, and a stop without one`() {
+        for (bad in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            assertFailsWith<IllegalArgumentException>("tickMillis $bad") { Profiler.start(tickMillis = bad) }
+        }
+        for (bad in listOf(-0.1, 1.0, Double.NaN)) {
+            assertFailsWith<IllegalArgumentException>("jitter $bad") { Profiler.start(jitter = bad) }
+        }
+        assertFailsWith<IllegalStateException> { Profiler.stop() }
+        Profiler.start()
+        assertFailsWith<IllegalStateException> { Profiler.start() }
+        assertNull(Profiler.stop().failure, "a refused start failed the session that ran")
+    }
+
     // ---------------------------------------------------------------- the slot
 
     /** Registration is idempotent, so a `val` in an object is a safe place to keep an id. */

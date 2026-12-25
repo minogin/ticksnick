@@ -86,7 +86,7 @@ class ProfileDiffTest {
 
     /**
      * Every op is a row of the own table: one called and never sampled in any run with its calls and `?` for its
-     * time, one never called with 0 calls and 0 time. More than four of them, since the line they replaced named four.
+     * time, one never called with 0 calls and 0 time. More than four of them, so that none is left out.
      */
     @Test
     fun `an op never sampled and an op never called are rows of the own table, under the sampled ones`() {
@@ -111,6 +111,26 @@ class ProfileDiffTest {
 
             val diff = ProfileDiff(profile, profile).render()
             assertTrue("NaN" !in diff && brief.all { diffRow(diff, it).isNotEmpty() }, diff)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /** Every op is a row, so an op the new code no longer calls has 0 calls there, and not a side without it. */
+    @Test
+    fun `an op no longer called reads minus 100 percent in its calls`() {
+        val dir = Files.createTempDirectory("ticksnick")
+        try {
+            val before = dir.resolve("before").also { Files.createDirectories(it) }
+            val after = dir.resolve("after").also { Files.createDirectories(it) }
+            val tree = listOf(node("runBatch", listOf(1_000_000_000L)))
+            for (i in 0..2) {
+                save(before, i, tree, listOf(stat("dropped", 10L + i, 100), stat("work", 10, 10)))
+                save(after, i, tree, listOf(stat("dropped", 0, 0), stat("work", 10, 10)))
+            }
+            val text = Profile.diff(Profile.load(before), Profile.load(after))
+            val row = text.lines().single { it.startsWith("dropped ") }
+            assertTrue("-100%" in row.split("|")[3], text)
         } finally {
             dir.toFile().deleteRecursively()
         }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -341,5 +342,76 @@ class TickSnickTest {
         val failure = run(followed = false).failure ?: throw AssertionError("the run passed")
         assertTrue("a coroutine suspended inside it; put `TickSnick`, from ticksnick-co, in the context of the scope that starts it" in failure, failure)
         assertNull(run(followed = true).failure)
+    }
+
+    /**
+     * A suspend call inside a fine op: the thread would run other coroutines with the op still set, so the run fails, and
+     * the failure says what the program did, not that an `exitFine` was missed.
+     */
+    @Test
+    fun `a fine op around a suspension fails the run, and the failure says so`() {
+        val parse = Profiler.registerFine("co-parse")
+        Profiler.start()
+        runBlocking(TickSnick) { op(parse) { delay(5) } }
+        assertEquals(
+            "`co-parse` was still open when its strand left the thread, so time went to the wrong label - " +
+                    "a fine op cannot hold a suspend call or an `unmount()`; keep it out, or make `co-parse` coarse",
+            Profiler.stop().failure,
+        )
+    }
+
+    /** `withContext` goes on in the same coroutine, on other threads: its op is nested in the op around it, no fork. */
+    @Test
+    fun `an op inside withContext is nested in the op around it`() {
+        Profiler.start()
+        runBlocking(TickSnick) { op(batch) { withContext(Dispatchers.IO) { op(work) { delay(5) } } } }
+        val p = Profiler.stop()
+        assertNull(p.failure)
+        val w = p.coarseTree.single { it.name == "co-batch" }.children.single { it.name == "co-work" }
+        assertTrue(!w.forked, "nested, not a fork")
+        assertEquals(1L, w.count)
+    }
+
+    /** An exception and a cancellation leave the ops they pass through closed, each execution counted, wherever they resume. */
+    @Test
+    fun `an exception and a cancellation inside an op close it`() {
+        Profiler.start()
+        runBlocking(TickSnick) {
+            op(batch) {
+                try {
+                    withContext(Dispatchers.Default) { op(work) { delay(5); error("no rows") } }
+                } catch (_: IllegalStateException) {
+                }
+                val waiting = launch(Dispatchers.Default) { op(wait) { delay(60_000) } }
+                delay(20)
+                waiting.cancelAndJoin()
+            }
+        }
+        val p = Profiler.stop()
+        assertNull(p.failure)
+        val b = p.coarseTree.single { it.name == "co-batch" }
+        assertEquals(1L, b.count)
+        assertEquals(1L, b.children.single { it.name == "co-work" }.count, "the execution the exception left")
+        assertEquals(1L, b.children.single { it.name == "co-wait" }.count, "the execution cancelled")
+    }
+
+    /**
+     * [TickSnick] brought in where the coroutine already runs, as code called by a framework can: from there on the
+     * coroutine is followed, and giving [TickSnick] a second time breaks nothing.
+     */
+    @Test
+    fun `withContext with TickSnick follows a coroutine started without it, and again changes nothing`() {
+        Profiler.start()
+        runBlocking(Dispatchers.Default) {
+            List(MANY) {
+                launch { withContext(TickSnick) { op(batch) { delay(2); withContext(TickSnick) { op(work) { delay(2) } } } } }
+            }.joinAll()
+        }
+        val p = Profiler.stop()
+        assertNull(p.failure)
+        val b = p.coarseTree.single { it.name == "co-batch" }
+        assertEquals(MANY.toLong(), b.count)
+        assertEquals(MANY.toLong(), b.children.single { it.name == "co-work" }.count, "each under its own batch")
+        assertTrue(p.warnings().none { it.kind == Kind.COROUTINES_UNFOLLOWED }, "no coroutine unfollowed")
     }
 }

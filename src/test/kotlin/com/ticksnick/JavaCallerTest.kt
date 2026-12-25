@@ -40,6 +40,16 @@ class JavaCallerTest {
     }
 
     @Test
+    fun `a Java block names its execution by a key`() {
+        val profile = JavaCaller.keyed()
+        assertNull(profile.failure, profile.failure)
+        val plan = profile.coarseTree.single { it.name == "java:plan" }
+        assertEquals(3, plan.count)
+        assertEquals(setOf("request-0", "request-1", "request-2"), plan.slowest.map { it.key }.toSet())
+        assertTrue(profile.coarseTree.single { it.name == "java:level[0]" }.slowest.isEmpty(), "a null key was kept")
+    }
+
+    @Test
     fun `allocations can be asked for from Java`() {
         JavaCaller.allocating(1)
         val profile = JavaCaller.allocating(5)
@@ -56,6 +66,24 @@ class JavaCallerTest {
         assertEquals(1, level.count, "the task's op was not placed under the plan")
         assertEquals(1, profile.coarse.single { it.name == "java:phase[PARSE]" }.count, "the request entered and exited across threads was not recorded")
         assertEquals(1, profile.coarse.single { it.name == "java:phase[CHECK]" }.count, "the call timed by opAsync was not recorded")
+    }
+
+    @Test
+    fun `Java mounts, opens and closes by hand, and names an end by a key`() {
+        val run = JavaCaller.primitives()
+        assertNull(run.failure, run.failure)
+        fun root(name: String) = run.coarseTree.single { it.name == name }
+        assertEquals(listOf("by exit"), root("java:level[0]").slowest.map { it.key })
+        assertEquals(listOf("by close"), root("java:level[1]").slowest.map { it.key })
+        assertEquals(1, root("java:plan").count, "the op of a thread that released its place was lost")
+    }
+
+    @Test
+    fun `Java gives a report and a diff their arguments`() {
+        val text = JavaCaller.reportWithArguments(JavaCaller.run(1), Files.createTempDirectory("java-caller"))
+        val heads = text.lines().filter { it.startsWith("Op ") }
+        assertEquals(4, heads.size, text)
+        assertTrue("p50" in heads[0] && "p50" in heads[2], text)
     }
 
     @Test

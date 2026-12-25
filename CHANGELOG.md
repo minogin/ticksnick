@@ -2,10 +2,16 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
-## Unreleased
+## 0.10.0 - 2026-12-25
 
+- **The README is written anew,** for Java as well as Kotlin: labels, the report, threads, async calls and coroutines, runs and
+  comparison, and what to do about what you find.
+- **`docs/output.md` is now `docs/report.md`,** a reference to look things up in: every row, column and warning, each with what it
+  means. The last line of a report names it.
 - **`ticksnick-co`, a module that follows coroutines:** `TickSnick` in a scope's context makes each coroutine started there
-  a strand of its own, so an op may hold suspend calls; its time suspended is `- off thread`.
+  a strand of its own, so a coarse op may hold suspend calls; its time suspended is `- off thread`. A fine op may not: a
+  coroutine that suspends inside one fails the run, and so does a strand unmounted inside a fine `op { }`. The failure says
+  so, where it blamed a missed `exitFine`.
 - **The own table has no `Pool` column.** It counted every thread that ever ran the op, and read as the size of a pool: on
   a coroutine dispatcher limited to 4 it read 36, since a coroutine may run on any of the shared threads. `Peak threads` stays:
   the most at once.
@@ -23,7 +29,7 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **A small figure is written as its limit,** `<1%`, `<0.01`, `<13ms`: one all of which is under 1% of the whole it is a
   part of - the parent op's Wall, the op's own time, one thread, or the run's active time. One rule for every column, the
   header's pauses and a diff's sides. Such a figure read `?` or a loose range whenever its runs differed, though each of
-  them had it at about 0. `Threads`, `Running` and `Blocked` of the wall table have a second place under 0.1. Changes in a
+  them had it at about 0. `Thread load`, `Running` and `Blocked` of the wall table have a second place under 0.1. Changes in a
   diff are judged as before.
 - **The Concurrency lens has no `Working` column.** It was 100% less `Waiting`, and it read as the op's own work,
   though it only said that something under the op ran. `Waiting` stays: the share of an op's time when nothing
@@ -54,6 +60,15 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   once, and so a fork's `Wall`, its time over that count, read longer than the op it ran in. Now the sampler reads
   the threads' new lines once more after the walk and counts a strand it missed as waiting, and one it found on a
   thread is not counted waiting too.
+- **A registered fine label costs a coarse execution almost nothing,** where it cost about 0.6 ns: with 20 labels an execution
+  is about 10 ns cheaper. At each start and end of a coarse op every registered label was gone through; now only when a fine op
+  was called since the last.
+- **`Allocated` raises the coarse floor by 29 bodies,** not 25.6: it adds up to 1.45 bodies to a coarse execution, about 36 ns.
+- **An op keeps its own time while its forks work.** A strand that moved while the sampler read the threads was taken for
+  counted when a fork of it had been found on a thread, and the op lost its own time for that tick: 8 queries, each with a
+  fork at work, handed between 2 threads in turns of 50 us read 6% short, on a thread and `- off thread` together.
+- **A session that stops while its sampler is late counts the time since its last tick.** That time was dropped, so the
+  last op of a short program could read short by as long as the sampler was kept off a core.
 - **An op that never suspends no longer reads time off thread.** A coroutine could wait at the tick, be resumed while the
   sampler was still reading the threads, and open its next op: that op was counted as waiting for the whole tick. An op opened
   after the tick is not counted in it now. And a thread that let a coroutine go just as another took it up could wipe the
@@ -76,11 +91,13 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   that long in the middle of a tick, and what the program opened meanwhile read as open for the whole tick: a
   hundred coroutines on a pool read up to 1.7% over their time in the first session of a fresh JVM. Now none
   of ten runs stalls, and they read within 0.05%.
-- **A fine op's start and end in two places take `enterFine` and `exitFine`**, in Kotlin as in Java: the fine
+- **A fine op's start and end in two places take `enterFine` and `exitFine`**, in Kotlin as in Java. Breaking: the fine
   `enter` and `exit` are renamed, and their KDoc says they are not for normal use. They keep a stack per thread
   and look the thread up twice; a fine op that is one block takes `op { }`, or `try (var f = Profiler.fine(op))`
   in Java. The stack is one array, a long a level, and `exitFine` checks that the last `enterFine` opened its op:
   an `exitFine(X)` inside `op(X) { }`, or inside a scope of `X`, fails the run.
+- **Java's block takes a key:** `try (var r = Profiler.coarse(REQUEST, request.id()))` names the execution in the report if it is
+  among the slowest, as Kotlin's `op(REQUEST, key = { request.id })` does. It took `enterCoarse` and `exitCoarse` before.
 - **Java's `fine(op)` costs what Kotlin's block costs.** It closed through `exitFine`, with its stack and a second
   look-up of the thread. Now its scope keeps what the thread was inside, as Kotlin's block keeps it in a local,
   and `close()` puts it back. A scope is made for each call, and the JIT removes it where the `try` is compiled.
@@ -89,16 +106,10 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **Each table's name stands in its top-left corner**, over `Op`: `NESTED WALL TIME` or `OWN THREAD-TIME`, in a
   report and in a diff. The two tables share their groups of columns, and the name only stood in the line above.
   A rule above the header sets each table off from its notice.
-- **The line under the wall table says where an op's own part is**: every column but `Concurrent`, `Executions`
-  and `Per parent` includes its child ops and forks, and the rows marked `-` under it show its own part. A parent that
-  waited on no thread for its forks reads their threads and their working; its own wait is its `- off thread` row.
-- **The line on rows marked `-` names the kinds the table has**: a fine op, `- unlabelled` (on a thread, in no fine
-  op) or `- off thread` (on no thread). It spoke of a fine op only, in a table that might have none. HOW TO READ
-  THIS says a thread count in the wall table includes the forks' threads.
 - **A row marked `-` read up to 2% over its parent op's Wall shows that Wall, 100%.** The row is sampled and the
   Wall timed; executions that begin and end together keep their ends' error in the sum, and a hundred waits of
   200 ms read 101%. Further over, the row shows what was read.
-- **The own table's heading says "summed over all known threads"**, and HOW TO READ THIS the same: a thread
+- **The own table's heading says "summed over all known threads":** a thread
   counts from its first call to TickSnick for as long as it lives, and a thread that never calls it does not count.
   It said "all threads".
 

@@ -31,10 +31,10 @@ import java.util.function.Supplier
  * strand made by `strand()` that another thread has takes it over, and the thread it left goes on in what it ran
  * below it. **An op
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
- * went to the wrong op. An op left open at `stop()` is named there.
+ * went to the wrong op. A close in a strand with nothing open is ignored and counted. An op left open at `stop()` is named there.
  *
  * **Coroutines:** `TickSnick`, from ticksnick-co, in a scope's context makes each coroutine a strand, taken off its
- * thread when it suspends, so `op { }` may hold suspend calls. Without it, keep them out of `op { }`: a coroutine can
+ * thread when it suspends, so a coarse `op { }` may hold suspend calls; a fine one may not, and fails the run. Without it, keep them out of `op { }`: a coroutine can
  * resume on another thread, and another coroutine can run on this one meanwhile. Out of `mount { }` always.
  */
 class Strand @PublishedApi internal constructor(
@@ -72,6 +72,13 @@ class Strand @PublishedApi internal constructor(
     @JvmField @field:JvmSynthetic internal var countedTop: Execution? = null
     @JvmField @field:JvmSynthetic internal var countedBy: Any? = null
 
+    /**
+     * The tick at which the sampler last counted this strand's own time apart from its tables: found on a thread, or
+     * missed by the walk. An execution's stamp does not say it, since a fork of it stamps it too. Written by the
+     * sampler alone; an `Int`, as only a tick against the same tick matters.
+     */
+    @JvmField @field:JvmSynthetic internal var walkedAt: Int = -1
+
     /** What [mount] returns, made on the first. */
     private var scope: StrandScope? = null
 
@@ -102,7 +109,8 @@ class Strand @PublishedApi internal constructor(
 
     /**
      * Takes this strand off this thread, keeping what it has open, and puts back what the thread ran before
-     * [mount]. Called on another thread than the one it was mounted on, it fails the run.
+     * [mount]. Called on another thread than the one it was mounted on, it fails the run, and so it does with
+     * another strand mounted on top, which comes off too. On no thread, it is ignored.
      */
     fun unmount() = Profiler.slot().takeOff(this)
 
@@ -135,8 +143,9 @@ class Strand @PublishedApi internal constructor(
      * `exit(op, key)`.
      *
      * Checked against [op], as `exit` is: with nothing open in the strand it is ignored and counted, and the
-     * run fails at `stop()` if [op] is still open somewhere then - except the op the strand was made under,
-     * which fails the run at once; any other mismatch fails the run at once. A failure is never thrown.
+     * run fails at `stop()` if a thread is still inside [op] then; [op] still open in a strand on no thread is a
+     * warning - except the op the strand was made under, which fails the run at once; any other mismatch fails
+     * the run at once. A failure is never thrown.
      */
     @JvmName("close")
     @JvmOverloads

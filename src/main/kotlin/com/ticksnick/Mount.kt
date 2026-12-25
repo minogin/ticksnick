@@ -184,8 +184,8 @@ internal fun OpSlot.takeOff(c: Strand) {
     if (f < top) Profiler.failMountLeftOn(c, context)
     if (depth > frame.savedDepth || getOpaque() != frame.savedCurrent) {
         // Closed here, on the thread that opened it; its `exit` elsewhere finds nothing open, and is ignored.
-        val left = Profiler.nameOf(if (depth > frame.savedDepth) enteredAt(depth - 1) else getOpaque())
-        Profiler.failLeftOpen(left, "`unmount()`", "exitFine")
+        if (depth > frame.savedDepth) Profiler.failLeftOpen(Profiler.nameOf(enteredAt(depth - 1)), "`unmount()`", "exitFine")
+        else Profiler.failFineLeft(Profiler.nameOf(getOpaque()))
         setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
     }

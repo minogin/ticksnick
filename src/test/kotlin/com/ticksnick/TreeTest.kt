@@ -264,18 +264,25 @@ class TreeTest {
         val outer = Profiler.registerCoarse("tree-keyed-outer")
         val keyed = Profiler.registerCoarse("tree-keyed")
         val order = listOf(7, 19, 2, 13, 0, 16, 9, 18, 4, 11, 15, 1, 17, 6, 14, 3, 12, 8, 10, 5)
+        val ran = HashMap<String, Long>()
         start()
         op(outer) {
-            for (i in order) op(keyed, key = { "k$i" }) { spinFor((i + 1) * 1_000_000L) }
+            for (i in order) op(keyed, key = { "k$i" }) {
+                val from = System.nanoTime()
+                spinFor((i + 1) * 1_000_000L)
+                ran["k$i"] = System.nanoTime() - from
+            }
         }
         val p = Profiler.stop()
 
         val node = assertNotNull(assertNotNull(p.root("tree-keyed-outer")).child("tree-keyed"))
         assertEquals(SLOWEST_KEPT, node.slowest.size)
         assertEquals(node.slowest.sortedByDescending { it.nanos }, node.slowest, "not longest first")
-        // A preemption can swap two neighbours a millisecond apart; it cannot bring up a short one.
-        val top = (13..19).map { "k$it" }.toSet()
-        assertTrue(node.slowest.all { it.key in top }, "not the slowest: ${node.slowest}")
+        // Against the time each took inside its op, not the time asked for: a preemption can make a short one the slowest.
+        val kept = node.slowest.map { it.key }.toSet()
+        assertTrue(node.slowest.all { it.nanos >= ran.getValue(it.key) }, "a key with another's time: ${node.slowest}, ran $ran")
+        val left = ran.filterKeys { it !in kept }.values.max()
+        assertTrue(node.slowest.last().nanos >= left, "not the slowest: ${node.slowest}, ran $ran")
         assertTrue(node.slowest.first().nanos >= 20_000_000, "the longest is shorter than it ran: ${node.slowest.first()}")
         assertTrue(assertNotNull(p.root("tree-keyed-outer")).slowest.isEmpty(), "an operation without a key kept some")
 

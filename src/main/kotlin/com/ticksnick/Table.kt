@@ -141,7 +141,7 @@ internal val BLOCKED = Column(
 )
 internal val WALL = Column(
     "Wall", Form.TIME, measures = MeasureGroup.TIME, covers = Covers.CHILDREN,
-    meaning = "how long at least one execution of the op was open",
+    meaning = "the op's part of its root op's wall time; executions at the same time share that time",
 )
 internal val PARENT_SHARE = Column(
     "% parent", Form.PARENT_SHARE, measures = MeasureGroup.SHARE, covers = Covers.CHILDREN,
@@ -339,7 +339,7 @@ private fun Estimate.agreed(): Boolean = values.distinct().size == 1
  * **What a cell shows: a figure, [UNKNOWN] or blank**, the one rule for every table of every report and diff.
  * No figure on the row: the column does not apply to it, blank - `Per parent` on a root op. A figure that exists
  * and no run could give: [UNKNOWN]. Every figure a run gave prints, a 0 too - `Paused` 0, `Blocked` 0.0 - and the
- * usual one: `Per parent` 1, `In flight` 1.0. A time of 0 is `0`, not `0.00ns`.
+ * usual one: `Per parent` 1, `Concurrent` 1.0. A time of 0 is `0`, not `0.00ns`.
  */
 internal fun figureText(c: Column, f: Estimate?): String {
     if (f == null) return ""
@@ -422,7 +422,7 @@ internal enum class Verdict { MOVED, STILL, UNKNOWN }
 
 /**
  * **A change judged on its own interval: the one rule** for every change with an interval a diff writes, in its tables
- * and its header (docs/output.md, "The diff"). [middle] is the change, [half] its 95% interval's half-width,
+ * and its header (docs/report.md, "The diff"). [middle] is the change, [half] its 95% interval's half-width,
  * [before] the figure it is against - all in one unit, and on the real interval, before any cut at -100%:
  * - its **direction** is certain when at most [CERTAIN] of its interval lies on the other side of zero, so zero is not
  *   a sharp line: `0.1..1.7pp` and `-0.1..1.5pp` are the same measurement, both up;

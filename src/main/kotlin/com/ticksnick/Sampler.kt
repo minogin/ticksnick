@@ -23,9 +23,9 @@ internal var holdTick: ((Long) -> Long)? = null
 /**
  * How the sampler waits for its next tick.
  *
- * PARK and SLEEP depend on the scheduler: on a busy machine they overshoot the step and fall behind,
- * and after falling behind PARK fires several ticks in quick succession - bunched samples are
- * correlated samples, which more samples will not fix. SPIN holds the step, at the price of a core.
+ * PARK and SLEEP depend on the scheduler: on a busy machine they overshoot the step, and skip the
+ * ticks they missed, so there are fewer samples, and they do not measure pauses. SPIN holds the step, at the
+ * price of a core.
  *
  * SPIN is the default from 4 processors, PARK below that, where a spinning sampler would hold a large
  * share of the machine.
@@ -749,7 +749,7 @@ internal class Sampler(
     // this thread keeps, not read again each tick: the threads log each context that leaves them waiting
     // or comes back (`OpSlot.note`), and the tables follow the lines. Each tick then adds what they hold,
     // once per execution and once per parent with one, as the walk counts what a thread is inside - so
-    // `In flight` counts a request waiting, and the tick costs the contexts that moved, not those waiting.
+    // `Concurrent` counts a request waiting, and the tick costs the contexts that moved, not those waiting.
 
     /**
      * What this session marks the contexts, executions and nodes its tables touch with: not the sampler
@@ -1186,19 +1186,21 @@ internal class Sampler(
         val bottom = c.bottom
         var top = Strand.INNERMOST.getOpaque(c) as Execution? ?: return
         while (top !== bottom && top.startNanos > tickAt) top = top.parent ?: return
-        if (top === bottom || top.isClosed() || top.nodeStamp == ticks || held(top)) return
+        if (top === bottom || top.isClosed() || c.walkedAt == ticks.toInt() || held(top)) return
+        c.walkedAt = ticks.toInt()
         var e: Execution? = top
         var d = 0
         while (e != null && e !== bottom && d < MAX_COARSE_DEPTH) {
             val node = e.path
+            val we = if (momN == 0) w else covOpen(e.startNanos, w)
+            // Its own time, though a fork of it, on a thread, has stamped it: that says it is open, not where its strand is.
+            if (node != null && e === top) {
+                node.offOwnTicks += we
+                if (tickPaused > 0 && e.startNanos <= pausedFrom) node.ownPausedNanos += tickPaused
+            }
             if (node != null && e.nodeStamp != ticks && !held(e)) {
                 e.nodeStamp = ticks
-                val we = if (momN == 0) w else covOpen(e.startNanos, w)
                 node.instanceTicks += we
-                if (e === top) {
-                    node.offOwnTicks += we
-                    if (tickPaused > 0 && e.startNanos <= pausedFrom) node.ownPausedNanos += tickPaused
-                }
                 val more = widen(e.parent ?: ROOT, e.type, we)
                 if (more > 0 && !kidsHeld(e.parent, e.type)) node.coveredTicks += more
             }
@@ -1404,6 +1406,9 @@ internal class Sampler(
 
     @Volatile private var running = true
 
+    /** The thread in [shutdown], waiting for the last tick; null until then. Written before [running], which publishes it. */
+    private var stopping: Thread? = null
+
     /**
      * Call counts as they stood when this session began.
      *
@@ -1477,7 +1482,9 @@ internal class Sampler(
                 ready = System.nanoTime()
                 waitUntil(next + (holdTick?.invoke(ticks) ?: 0L))
             }
-            if (!running) break
+            // Stopped while this sampler was behind: the time since the tick before, which may be a whole lateness, is
+            // this last tick's, as a late tick's gap is. Stopped on time, less than a step or so is left out.
+            if (!running && (failure != null || System.nanoTime() - next <= stepNanos / 2)) break
             val now = System.nanoTime()
             // The pause, charged: a tick that ran late found every thread stopped for that long,
             // and the spans open now were open through it - a span can only have ended in the
@@ -1555,7 +1562,8 @@ internal class Sampler(
                 // the larger half of some runs — most of the thread-time on an event loop — and
                 // "waiting or working" is exactly as worth knowing there. A field read on the Thread
                 // object: no handshake, no safepoint.
-                val waiting = sampleState && owner.state != State.RUNNABLE
+                // The thread stopping the session waits here for this last tick: it ran until it asked.
+                val waiting = sampleState && owner !== stopping && owner.state != State.RUNNABLE
                 if (c >= 0) {
                     // Once per operation per tick, not once per slot: this counts the operation's
                     // wall-clock footprint, which is the same whether one thread was inside it or
@@ -1579,6 +1587,9 @@ internal class Sampler(
                 // nothing at all when nobody has placed a coarse label: the field is null and the
                 // branch is perfectly predicted.
                 val ctx = if (paired) pairedExecution else null
+                // Once a tick for a strand, though one that moves from thread to thread may be found on two.
+                val strandFirst = paired && pairedContext != null && pairedContext.walkedAt != ticks.toInt()
+                if (strandFirst) pairedContext!!.walkedAt = ticks.toInt()
                 val fine = if (c < 0) NO_OP_INDEX else c
                 // On a late tick, what this thread closed in its gap, which the chain no longer shows: see [moments].
                 val closes = drainLate(s, pairedBefore, offOnly = false)
@@ -1646,7 +1657,7 @@ internal class Sampler(
                         if (node != null && !stale) {
                             node.inclusiveHits += wq
                             if (!waiting) node.runningInclusiveHits += wq
-                            // Working: once per execution per tick that something under it ran.
+                            // For Waiting: once per execution per tick that something under it ran.
                             if (!waiting && p.runStamp != ticks) {
                                 p.runStamp = ticks
                                 node.workingTicks += wq
@@ -1657,15 +1668,18 @@ internal class Sampler(
                                 p.nodeStamp = ticks
                                 // One the tables count, on no thread when last they heard, is theirs this tick; and so
                                 // is a parent they hold a child of this path under.
-                                // Taken up after the tables were read, which count it waiting this tick: on a thread instead.
-                                if (p === ctx && pairedContext != null && counted(pairedContext) === p) node.offOwnTicks -= wp
                                 if (!held(p)) {
                                     node.instanceTicks += wp
                                     val more = widen(p.parent ?: ROOT, pt, wp)
                                     if (more > 0 && !kidsHeld(p.parent, pt)) node.coveredTicks += more
-                                    // Before its turn on this thread, the innermost of its strand waited on no thread.
-                                    if (p === ctx && wq < wp && p.ownsWorkOn(pairedContext)) node.offOwnTicks += wp - wq
                                 }
+                            }
+                            // The innermost's own time on no thread, whoever stamped it: a fork of it may have, earlier
+                            // in the walk. Taken up after the tables were read, which count it waiting this tick, it is
+                            // on a thread instead. And before its turn on this thread it waited on none.
+                            if (p === ctx && strandFirst && p.ownsWorkOn(pairedContext)) {
+                                if (counted(pairedContext!!) === p) node.offOwnTicks -= wq
+                                else if (wq < wp) node.offOwnTicks += wp - wq
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                             f[fine] += wq
@@ -1908,6 +1922,7 @@ internal class Sampler(
     }
 
     internal fun shutdown() {
+        stopping = Thread.currentThread()
         running = false
         LockSupport.unpark(this)
         // Waited for whatever the caller's interrupt status, as [start] waits: throwing here would

@@ -44,7 +44,7 @@ internal fun codeList(names: List<String>): String = names.joinToString(", ") { 
 
 /**
  * **Every kind of warning**, each one wording, in the order the `WARNINGS` section prints them, worst
- * first. `docs/warnings.md` of the project is their authority. [text] puts the gaps, already written,
+ * first. `docs/report.md` explains each. [text] puts the gaps, already written,
  * into the sentence; an empty gap is a part not printed. A second line is under the first.
  */
 internal enum class Kind(val text: (List<String>) -> String) {

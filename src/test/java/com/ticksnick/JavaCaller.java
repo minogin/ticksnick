@@ -1,6 +1,7 @@
 package com.ticksnick;
 
 import java.nio.file.Path;
+import java.util.Set;
 
 /**
  * The public API as a Java caller writes it. It is here to compile: a Kotlin change that makes a call
@@ -60,6 +61,23 @@ public final class JavaCaller {
         return Profiler.stop();
     }
 
+    /** Three plans named by a key, one of which throws, and one with a null key, which names none. */
+    static Run keyed() throws Exception {
+        Profiler.start(1.0, WaitStrategy.PARK);
+        for (int i = 0; i < 3; i++) {
+            try (var plan = Profiler.coarse(PLAN, "request-" + i)) {
+                Thread.sleep(2);
+                if (i == 1) throw new IllegalStateException("a failed request");
+            } catch (IllegalStateException e) {
+                sink++;
+            }
+        }
+        try (var level = Profiler.coarse(LEVEL.get(0), null)) {
+            Thread.sleep(2);
+        }
+        return Profiler.stop();
+    }
+
     /** The setting from Java, through a scope and a pair: 1 MB in the plan and 2 MB in a level inside it. */
     static Run allocating(int plans) {
         Profiler.start(1.0, WaitStrategy.PARK, 0.25, true, true);
@@ -102,6 +120,40 @@ public final class JavaCaller {
             pool.shutdown();
         }
         return Profiler.stop();
+    }
+
+    /** The calls with no block: a strand under nothing, put on and taken off by hand, and an end with a key in each form. */
+    static Run primitives() throws Exception {
+        Profiler.start();
+        Strand s = Profiler.strand(null);
+        s.mount();
+        if (Profiler.currentStrand() != s) throw new AssertionError("the strand mounted is not the current one");
+        Profiler.enterCoarse(LEVEL.get(0));
+        Thread.sleep(2);
+        Profiler.exitCoarse(LEVEL.get(0), "by exit");
+        s.unmount();
+        if (Profiler.currentStrand() != null) throw new AssertionError("a strand is still mounted");
+        s.open(LEVEL.get(1));
+        Thread.sleep(2);
+        s.close(LEVEL.get(1), "by close");
+        var worker = new Thread(() -> {
+            try (var plan = Profiler.coarse(PLAN)) {
+                sink++;
+            }
+            Profiler.release();
+        });
+        worker.start();
+        worker.join();
+        return Profiler.stop();
+    }
+
+    /** The folder's report and its diff against itself with every argument given. */
+    static String reportWithArguments(Run run, Path folder) {
+        run.save(folder);
+        Profile runs = Profile.load(folder);
+        Filter filter = Filter.of("wall >= 1ns");
+        return runs.render(false, View.BRIEF, Set.of(Lens.LATENCY), filter)
+            + Profile.diff(runs, runs, false, View.BRIEF, Set.of(Lens.LATENCY), filter);
     }
 
     /** Saves {@code profile} into {@code folder} and renders the folder, alone and against itself. */

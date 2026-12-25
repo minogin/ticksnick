@@ -460,6 +460,20 @@ class ContextTest {
         assertFails(failure, "`ctx:using-fine` was still open at `unmount()`")
     }
 
+    @Test
+    fun `a strand unmounted inside a fine block fails, and blames no missed exitFine`() {
+        val parse = Profiler.registerFine("ctx:block-left")
+        val failure = session {
+            val ctx = strand(null)
+            worker("w-bl").run {
+                ctx.mount()
+                op(parse) { ctx.unmount() }
+            }
+        }
+        assertFails(failure, "`ctx:block-left` was still open when its strand left the thread", "make `ctx:block-left` coarse")
+        assertTrue("exitFine" !in failure!!, failure)
+    }
+
     // ---------------------------------------------------------------- a fine op stays in one strand
 
     @Test

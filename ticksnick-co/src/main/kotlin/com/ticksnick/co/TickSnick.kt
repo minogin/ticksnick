@@ -10,7 +10,8 @@ import kotlin.coroutines.CoroutineContext
  * Follows coroutines: put it in a scope's context, `runBlocking(TickSnick) { }` or
  * `CoroutineScope(Dispatchers.Default + TickSnick)`, and each coroutine started in that scope is a strand of its own,
  * made under the op open where it starts. The strand is mounted on whatever thread the coroutine runs on and taken
- * off when it suspends, so an op open across a suspend call waits on no thread meanwhile.
+ * off when it suspends, so a coarse op open across a suspend call waits on no thread meanwhile. A fine op must not be open across one:
+ * the run fails.
  */
 val TickSnick: CoroutineContext.Element = CoroutineStrand(null)
 

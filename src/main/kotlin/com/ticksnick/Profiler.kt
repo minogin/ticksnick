@@ -201,6 +201,14 @@ internal class OpSlot(
     @JvmField
     val counts = LongArray(MAX_OPERATIONS + 2 * COUNT_PAD)
 
+    /**
+     * Whether a fine op was called on this thread since its last coarse boundary: when none was, [flushCounts] has nothing
+     * to move and does not look at the labels. One field and a store of a constant, never read by the hook: a mark an op,
+     * in an array, makes each fine call dearer by half.
+     */
+    @JvmField
+    var fineCalled = false
+
     /** [counts] as they stood at this thread's last coarse boundary. See [flushCounts]. */
     @JvmField
     val countsAtBoundary = LongArray(MAX_OPERATIONS)
@@ -213,35 +221,34 @@ internal class OpSlot(
      * fork's allocation counts for its origin.
      *
      * Called at every change of the innermost coarse execution, so each call lands on exactly one
-     * path and the fine hook itself does nothing more. The cost is a pass over the registered fine
-     * labels at each boundary, which is why the coarse floor rises with their number.
+     * path and the fine hook only notes that there was one ([fineCalled]). The cost is a pass over the registered
+     * fine labels at each boundary with a fine call since the last, which is why the coarse floor rises with their number.
      *
      * Calls made before a session starts, inside an execution still open when it does, are counted
      * with it: the same bargain the span makes. See `Profiler.resetCoarse`.
      */
     @PublishedApi
     internal fun flushCounts(ctx: Execution?) {
+        val session = Profiler.allocationSession
+        // Read before the node, which may be made here: its bytes are not the operation's.
+        if (session != 0) flushAllocated(ctx, session, AllocationClock.currentBytes())
+        if (!fineCalled) return
+        fineCalled = false
+        moveCounts(ctx)
+    }
+
+    /** Moves the calls onto the node of [ctx], or drops them where there is none. See [flushCounts]. */
+    private fun moveCounts(ctx: Execution?) {
         val n = Profiler.registeredCount()
         val counts = counts
         val last = countsAtBoundary
-        // Read before the node, which may be made here: its bytes are not the operation's.
-        val session = Profiler.allocationSession
-        val allocated = if (session != 0) AllocationClock.currentBytes() else 0L
         val node = if (ctx == null) null else nodeOf(ctx)
-        if (session != 0) flushAllocated(node, session, allocated)
         if (node == null) {
             System.arraycopy(counts, COUNT_PAD, last, 0, n)
             return
         }
         val calls = if (ctx!!.ownsWorkOn(context)) node.calls ?: LongArray(MAX_OPERATIONS).also { node.calls = it }
-        else {
-            // A strand is mounted and let go far more often than it runs a fine op under no coarse op of its own:
-            // nothing is made for one that ran none.
-            var changed = 0L
-            for (id in 0 until n) changed = changed or (counts[id + COUNT_PAD] xor last[id])
-            if (changed == 0L) return
-            node.forkCalls ?: LongArray(MAX_OPERATIONS).also { node.forkCalls = it }
-        }
+        else node.forkCalls ?: LongArray(MAX_OPERATIONS).also { node.forkCalls = it }
         // No branch in the loop, so the JIT can vectorize it.
         for (id in 0 until n) {
             val c = counts[id + COUNT_PAD]
@@ -256,8 +263,9 @@ internal class OpSlot(
     /** The session [allocatedAtBoundary] was read in, so a new one starts from there and not from the thread's birth. */
     private var allocatedSession = 0
 
-    /** Moves the bytes this thread allocated since its last coarse boundary onto [node]. See [flushCounts]. */
-    private fun flushAllocated(node: CoarsePath?, session: Int, now: Long) {
+    /** Moves the bytes this thread allocated since its last coarse boundary onto the node of [ctx]. See [flushCounts]. */
+    private fun flushAllocated(ctx: Execution?, session: Int, now: Long) {
+        val node = if (ctx == null) null else nodeOf(ctx)
         if (allocatedSession == session) {
             // -1, on a virtual thread: no count, and the path says so rather than reading 0.
             if (node != null) {
@@ -272,11 +280,13 @@ internal class OpSlot(
 
     fun count(id: Int) {
         counts[id + COUNT_PAD]++
+        fineCalled = true
     }
 
     /** For a label placed around [n] units of work rather than one. See `op(id, times)`. */
     fun count(id: Int, n: Int) {
         counts[id + COUNT_PAD] += n
+        fineCalled = true
         batchExcess[id] += n - 1
     }
 
@@ -973,7 +983,8 @@ object Profiler {
      * A family of [arity] fine operations under one name, indexed on the hot path: `level[depth]`.
      *
      * The ids are consecutive, reserved here in one step, and the rows in the report are
-     * `name[0]` to `name[arity - 1]`. The index is a small number known at registration - a depth,
+     * `name[0]` to `name[arity - 1]`; a family of one is just `name`, and an [arity] below 1 throws
+     * [IllegalArgumentException]. The index is a small number known at registration - a depth,
      * a type, a size bucket - and not a value: the family comes out of the same 256 fine ops as
      * everything else. Idempotent for the same name and arity; the same name with a
      * different arity is an error, since the ids were already handed out.
@@ -1273,7 +1284,7 @@ object Profiler {
     @JvmOverloads
     fun strand(parent: Execution? = currentExecution()): Strand = com.ticksnick.strand(parent)
 
-    /** One coarse scope per operation, made once, so opening one allocates nothing. */
+    /** One coarse scope per operation, made once, so opening one without a key allocates nothing. */
     private val coarseScopes = Array(MAX_COARSE_TYPES) { CoarseScope(it) }
 
     /**
@@ -1303,11 +1314,15 @@ object Profiler {
     /**
      * Derivable, Java's form: `try (var c = Profiler.coarse(QUERY)) { query(); }` is `enterCoarse(QUERY)`, then
      * `exitCoarse(QUERY)` in a `finally`. Kotlin's is `op(QUERY) { }`.
+     *
+     * `Profiler.coarse(QUERY, request.id())` names the execution: [key] is kept under its `toString()` when the execution is
+     * among the 5 slowest on its row so far, as `exitCoarse(QUERY, key)` keeps it. Null, the default, keeps none.
      */
     @JvmStatic
     @JvmName("coarse")
-    fun coarse(op: CoarseOp): CoarseScope {
-        val scope = coarseScopes[op.id]
+    @JvmOverloads
+    fun coarse(op: CoarseOp, key: Any? = null): CoarseScope {
+        val scope = if (key == null) coarseScopes[op.id] else CoarseScope(op.id, key)
         enter(op)
         return scope
     }
@@ -1495,10 +1510,10 @@ object Profiler {
     /** Fails the run for [label] still open at [place], where its context ended. */
     internal fun failLeftOpen(label: String, place: String, exit: String = "exit") = fail(leftOpenMessage(label, place, exit))
 
-    /**
-     * Fails the run for a fine op left open across a switch of strands on its thread: [label] still open
-     * when [context] [suspended], or when [context] came onto the thread.
-     */
+    /** Fails the run for a fine op whose block was open as its strand left the thread: a suspension inside it. */
+    internal fun failFineLeft(label: String) = fail(fineLeftMessage(label))
+
+    /** Fails the run for a fine op, [label], still open as another strand, [context], came onto its thread. */
     internal fun failFineSwitch(label: String, context: String) = fail(fineCameOnMessage(label, context))
 
     /**
@@ -1530,8 +1545,8 @@ object Profiler {
     internal fun depth(): Int = local.get().depth
 
     /**
-     * Checks that this thread has closed every op it opened with `enter` in the strand on it now, and returns
-     * whether it had. An `op { }` block around the call is open by design and is not a leak.
+     * Checks that this thread has closed every op opened with `enter` or `enterFine`, or with `s.open` in a strand
+     * mounted here, and returns whether it had. An `op { }` block around the call is open by design and is not a leak.
      *
      * Call it wherever the thread should be quiescent - between requests, between iterations, at the end of
      * a task - and a leak surfaces there instead of quietly contaminating everything that follows. A leak
@@ -1773,15 +1788,16 @@ object Profiler {
      * Starts a session. One at a time: a second throws [IllegalStateException], and a [tickMillis] not above
      * 0 or a [jitter] outside 0 to under 1 throws [IllegalArgumentException].
      *
-     * A label left open or closed out of order fails the run, and so does work billed to closed coarse
-     * executions: each bills samples to the wrong op, and a run whose figures are false fails rather than
-     * reports. Sampling stops there; call [stop] still, which returns the failed run: its report says why
-     * and shows no figures, and a profile leaves it out. There is no switch to profile anyway.
+     * An op closed out of order, or found open by [expectBalanced], fails the run: samples went to the wrong op,
+     * and a run whose figures are false fails rather than reports. Sampling stops there; call [stop] still,
+     * which returns the failed run: its report says why and shows no figures, and a profile leaves it out.
+     * There is no switch to profile anyway. An op still open at [stop] is a warning, and so is work that went
+     * on in an op after it ended, which is left out.
      *
      * [tickMillis] is the time between ticks, a tick being one wake-up of the sampler: 1 ms by default.
      *
      * [wait] is how the sampler waits between ticks: [WaitStrategy.SPIN] from 4 processors and
-     * [WaitStrategy.PARK] below, unless given.
+     * [WaitStrategy.PARK] below, unless given. Only SPIN measures pauses: with the others they stay in the times.
      *
      * [jitter] moves each tick at random by up to this share of a tick either way, so sampling does not fall
      * in step with a loop in the program: 0.5 by default, at which a tick can fall anywhere in its step.

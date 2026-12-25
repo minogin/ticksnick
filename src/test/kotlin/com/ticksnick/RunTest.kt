@@ -50,6 +50,7 @@ class RunTest {
         // Every kind of warning, its gaps filled with words, ASCII outside them.
         for (kind in Kind.entries) check(kind.name, kind.text(List(6) { "x" }))
         check("leak", leftOpenMessage("op", "`expectBalanced()` on thread `worker-1`"))
+        check("fine left", fineLeftMessage("op"))
         check("missed exit", missedExitMessage("a", "b"))
         check("overlap", overlapMessage("a", "b", "the strand made by `strand()`"))
         check("suspended", suspendedMessage("a", "b"))

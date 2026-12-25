@@ -1,5 +1,6 @@
 import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.KotlinJvm
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
 
 plugins {
@@ -8,7 +9,7 @@ plugins {
 }
 
 group = "com.ticksnick"
-version = "0.9.0"
+version = "0.10.0"
 
 repositories {
     mavenCentral()
@@ -63,19 +64,30 @@ tasks.test {
 // `./gradlew publishToMavenCentral` uploads a signed deployment; "Publish" on
 // central.sonatype.com/publishing/deployments releases it. Credentials and the signing key live in
 // ~/.gradle/gradle.properties: mavenCentralUsername, mavenCentralPassword, signingInMemoryKey,
-// signingInMemoryKeyPassword.
+// signingInMemoryKeyPassword. Both modules go up in one deployment, in one version. What they share is here; each
+// has its coordinates, name and description in its own build file.
+allprojects {
+    plugins.withId("com.vanniktech.maven.publish") {
+        extensions.configure<MavenPublishBaseExtension> { publishAsOurs(this) }
+    }
+}
+
 mavenPublishing {
-    configure(KotlinJvm(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources()))
-    publishToMavenCentral()
-    if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()
     coordinates("com.ticksnick", "ticksnick", version.toString())
     pom {
         name.set("ticksnick")
         description.set(
-            "A sampling profiler for operations too short for a stack profiler to see: " +
-                    "labels written to a thread-local slot, read by a sampling thread, with a " +
-                    "measured bound on the error of every share."
+            "A profiler for Kotlin and Java: label your own operations, short or long, and see which one " +
+                    "takes the time, and whether it works or waits."
         )
+    }
+}
+
+fun Project.publishAsOurs(publishing: MavenPublishBaseExtension) = with(publishing) {
+    configure(KotlinJvm(javadocJar = JavadocJar.Empty(), sourcesJar = SourcesJar.Sources()))
+    publishToMavenCentral()
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) signAllPublications()
+    pom {
         inceptionYear.set("2026")
         url.set("https://github.com/minogin/ticksnick")
         licenses {

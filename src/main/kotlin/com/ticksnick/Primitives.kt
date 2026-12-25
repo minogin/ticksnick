@@ -71,8 +71,8 @@ fun enter(op: CoarseOp) {
  * Closes the innermost execution of what this thread runs now - the strand mounted on it, or its own work -
  * the one [enter] opened, and records its time; keeps [key] when it is not null and the execution is among
  * the 5 slowest on its row so far. [key] defaults to null, which keeps none. Checked against [op]: with
- * nothing open it is ignored and counted, and the run fails at `stop()` if [op] is still open somewhere then -
- * except, in a strand, the op the strand was made under, which fails the run at once; any other mismatch fails
+ * nothing open it is ignored and counted, and the run fails at `stop()` if a thread is still inside [op] then;
+ * [op] still open in a strand on no thread is a warning - except, in a strand, the op the strand was made under, which fails the run at once; any other mismatch fails
  * the run at once. A failure is never thrown. Java: `Profiler.exitCoarse(op)`,
  * `Profiler.exitCoarse(op, key)`.
  */

@@ -87,9 +87,9 @@ class SetupTest {
     @Test
     fun `a diff line says what differs and, when asked, what does not`() {
         val before = listOf(mapOf("step" to "naive", "batches" to "3"))
-        val after = listOf(mapOf("step" to "centralEdges", "batches" to "3"))
-        assertEquals("step: naive -> centralEdges; batches: 3 =", factsDiffLine(before, after, all = true))
-        assertEquals("step: naive -> centralEdges", factsDiffLine(before, after, all = false))
+        val after = listOf(mapOf("step" to "indexed", "batches" to "3"))
+        assertEquals("step: naive -> indexed; batches: 3 =", factsDiffLine(before, after, all = true))
+        assertEquals("step: naive -> indexed", factsDiffLine(before, after, all = false))
     }
 
     @Test
@@ -293,10 +293,10 @@ class SetupTest {
         val after = dir.resolve("after")
         for (name in listOf("a", "b")) {
             save(before, name, run(tags = mapOf("step" to "naive", "batches" to "3"), setup = setup("12 GB", "1$name")))
-            save(after, name, run(tags = mapOf("step" to "centralEdges", "batches" to "3"), setup = setup("18 GB", "2$name")))
+            save(after, name, run(tags = mapOf("step" to "indexed", "batches" to "3"), setup = setup("18 GB", "2$name")))
         }
         val text = Profile.diff(Profile.load(before), Profile.load(after))
-        assertTrue(text.lines().any { it.startsWith("Tags") && it.endsWith("step: naive -> centralEdges; batches: 3 =") }, text)
+        assertTrue(text.lines().any { it.startsWith("Tags") && it.endsWith("step: naive -> indexed; batches: 3 =") }, text)
         assertTrue(text.lines().any { it.startsWith("Setup") && it.endsWith("Heap: 12 GB -> 18 GB") }, text)
         assertFalse("they differ in" in text, text)
     }

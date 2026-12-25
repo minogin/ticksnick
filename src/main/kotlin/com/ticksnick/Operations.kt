@@ -91,6 +91,7 @@ class CoarseOps internal constructor(internal val base: Int, internal val arity:
  * compile. See [Profiler.registerFine].
  */
 class FineEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val base: Int) {
+    /** The member for the constant [e]. */
     @JvmName("get")
     operator fun get(e: E): FineOp = FineOp(base + e.ordinal)
 
@@ -99,6 +100,7 @@ class FineEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val b
 
 /** A family of coarse operations indexed by an enum. The coarse twin of [FineEnumOps]. */
 class CoarseEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val base: Int) {
+    /** The member for the constant [e]. */
     @JvmName("get")
     operator fun get(e: E): CoarseOp = CoarseOp(base + e.ordinal)
 
@@ -140,10 +142,11 @@ class FineScope internal constructor(private val slot: OpSlot, private val id: I
 }
 
 /**
- * An open coarse execution, closed by try-with-resources: `try (var c = Profiler.coarse(QUERY)) { ... }`. It holds no
- * state of its own: [Profiler.coarse] hands out the same one for an op every time, on every thread.
+ * An open coarse execution, closed by try-with-resources: `try (var c = Profiler.coarse(QUERY)) { ... }`. Without a key
+ * it holds no state of its own: [Profiler.coarse] hands out the same one for an op every time, on every thread. With a
+ * key one is made for each call.
  */
-class CoarseScope internal constructor(private val id: Int) : AutoCloseable {
-    /** Closes the execution, as `Profiler.exitCoarse` does. */
-    override fun close() = Profiler.exit(CoarseOp(id))
+class CoarseScope internal constructor(private val id: Int, private val key: Any? = null) : AutoCloseable {
+    /** Closes the execution, as `Profiler.exitCoarse` does, with the key it was opened with. */
+    override fun close() = Profiler.exit(CoarseOp(id), key)
 }

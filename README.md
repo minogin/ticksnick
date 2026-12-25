@@ -5,495 +5,1375 @@
 
 # TickSnick
 
-A profiler for the JVM that measures ops you name, down to a few nanoseconds each, and says how
-much each one costs and where its parent's time went.
+**Make your JVM application fast.** TickSnick is a profiler that shows which of your operations takes the time, and why.
 
-You wrap the code you care about in a label. A labelled op can be a 100 ns hash lookup called
-half a billion times, or a 30-second batch. TickSnick reports, per label:
+> I had an in-memory graph: operations of tens of nanoseconds, run millions of times, inside coroutines. My profiler
+> could not tell me which of them made it slow. So I wrote TickSnick.
 
-- **its share of the time and its cost per call**, by sampling, not by timing each call. A label costs
-  about 2 ns, so the cheapest ops can carry one.
-- **for longer ops, every execution timed**: counts, percentiles, the slowest executions, and
-  a tree of which op ran inside which, across threads.
-- **how far to trust each number**: how much the runs differ, GC pauses, the CPU clock, threads that
-  waited rather than ran.
+## Why TickSnick
 
-Apache-2.0. Java 21 or later. Its only dependency is the Kotlin standard library.
+- **Your operations, not methods.** You see `parse` or `load user`, the names you gave, not `HashMap.get`.
+- **Nanosecond operations, every call counted.** An operation can be as short as 50 ns. The count is exact, and marking
+  a call costs about 1 ns.
+- **Concurrency.** You see what ran in parallel, what waited, and for which operation: with threads, callbacks or
+  coroutines.
+- **Figures you can act on.** Compare two versions, and TickSnick says whether the change is real or just noise. If
+  TickSnick finds that a mistake in the labels made the figures false, the run fails instead of showing them.
 
+## How you use it
+
+An **op** is an operation in your program that you gave a label.
+
+1. Label the big steps of your program.
+2. Run it and read the report: which step takes the time, and is it working or waiting?
+3. Label inside the heavy step. Repeat until you see what to fix.
+4. Fix it, run again and compare: did it get faster?
+
+**What a report can tell you:**
+
+| you see | so you |
+|---|---|
+| a cheap op called 5 million times | call it less often |
+| an op that is slow every time | look inside it, with more labels |
+| an op that is fast, but sometimes very slow | look at those few executions |
+| threads that wait for a lock | hold the lock for a shorter time |
+| requests that wait one after the other | send them together |
+| long pauses for garbage collection | allocate less |
+
+How to find each of these is in [Making your application fast](#making-your-application-fast).
+
+**What if I can't change the code?** Then you can't make it faster either. But if it's a library you call, you can
+change how you use it: put the label around your call, or in the callbacks the library offers.
+
+## How it works
+
+- **Short operations are counted and sampled.** The label counts the call and notes what the thread is doing. A separate
+  thread looks at all of them once per millisecond. With 4 or more processors, it keeps one of them busy while you
+  profile.
+- **Long operations, from about 2.5 µs, are timed one by one,** so you also see percentiles and the slowest ones.
+- **An operation belongs to a line of work, not to a thread.** A request or a coroutine can wait, or move to another
+  thread. You mark such work, or `ticksnick-co` does it for coroutines, and its time goes to the right place.
+
+## Contents
+
+- [Installation](#installation) and [Quick start](#quick-start)
+- [Labels](#labels): coarse or fine, ops inside ops, families, naming the slowest executions
+- [The report](#the-report): the two tables, warnings, lenses, filtering
+- [Parallelism](#parallelism): many threads, tasks in a pool
+- [Concurrency](#concurrency): strands, async calls, coroutines
+- [Runs and comparison](#runs-and-comparison): in short, why several runs, a good measurement, saving runs, comparing
+  two versions
+- [Making your application fast](#making-your-application-fast): what to look for, one round from start to end
+- [Good to know](#good-to-know): what it costs, what it does not do
+- [Reference](#reference): settings, Java, command line, API, words
+
+## Installation
+
+TickSnick is one library for Kotlin and Java, on Maven Central. It needs Java 21 or later. The Kotlin standard library
+comes with it automatically, so a Java project needs nothing else from Kotlin.
+
+**Gradle**
 ```kotlin
-dependencies { implementation("com.ticksnick:ticksnick:0.9.0") }
+implementation("com.ticksnick:ticksnick:0.10.0")
+```
+
+**Maven**
+```xml
+<dependency>
+    <groupId>com.ticksnick</groupId>
+    <artifactId>ticksnick</artifactId>
+    <version>0.10.0</version>
+</dependency>
+```
+
+Java has its own form of every call: see [From Java](#from-java).
+
+### Kotlin coroutines
+
+If your code uses coroutines, take `ticksnick-co` instead: it brings `ticksnick` with it. It needs kotlinx-coroutines
+1.7.0 or later.
+
+**Gradle**
+```kotlin
+implementation("com.ticksnick:ticksnick-co:0.10.0")
 ```
 
 ## Quick start
 
+A long operation is called **coarse**, a short one **fine**. Here one coarse `batch` parses the lines of a text, and
+each line is a fine `parse`. `lines` and `parse` stand for your own data and your own code.
+
+**Kotlin**
 ```kotlin
-import com.ticksnick.Profiler
 import com.ticksnick.Profile
+import com.ticksnick.Profiler
 import com.ticksnick.op
 import java.nio.file.Path
 
 // Once, at startup: register each op and keep the handle.
 val BATCH = Profiler.registerCoarse("batch")   // long: every execution timed
-val PARSE = Profiler.registerFine("parse")     // short: sampled
+val PARSE = Profiler.registerFine("parse")     // short: counted and sampled
 
 fun main() {
-    Profiler.start()
-    repeat(3) {
-        op(BATCH) {
-            for (line in input) op(PARSE) { parse(line) }
+    Profiler.start()                              // start measuring
+    op(BATCH) {                                   // the whole batch is one coarse op
+        for (line in lines) {
+            op(PARSE) {                           // each line is one call of the fine op
+                parse(line)
+            }
         }
     }
-    Profiler.stop().save(Path.of("profiles", "baseline"))   // a new run in the folder
+    val run = Profiler.stop()                     // stop measuring
+    run.save(Path.of("profiles", "baseline"))     // write the run to a new file in this folder
 
+    // Read the folder and print the report.
     println(Profile.load(Path.of("profiles", "baseline")).render())
 }
 ```
 
+**Java**
+```java
+import com.ticksnick.Profile;
+import com.ticksnick.Profiler;
+import java.nio.file.Path;
+
+// Once, at startup: register each op and keep the handle.
+static final int BATCH = Profiler.registerCoarse("batch");   // long: every execution timed
+static final int PARSE = Profiler.registerFine("parse");     // short: counted and sampled
+
+public static void main(String[] args) {
+    Profiler.start();                                 // start measuring
+    try (var b = Profiler.coarse(BATCH)) {            // the whole batch is one coarse op
+        for (var line : lines) {
+            try (var p = Profiler.fine(PARSE)) {      // each line is one call of the fine op
+                parse(line);
+            }
+        }
+    }
+    var run = Profiler.stop();                        // stop measuring
+    run.save(Path.of("profiles", "baseline"));        // write the run to a new file in this folder
+
+    // Read the folder and print the report.
+    System.out.println(Profile.load(Path.of("profiles", "baseline")).render());
+}
+```
+
+The heart of the report, for 5 million lines:
+
+```text
+-------------------------------+--------+----------+-------------------------+-------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost
+Op                             | Wall v | % parent | Executions   Per parent |   Mean
+-------------------------------+--------+----------+-------------------------+-------
+batch                          |  702ms |          |          1              |  702ms
+  - parse                      |  403ms |      57% |  5,000,000    5,000,000 | 80.6ns
+  - unlabelled                 |  293ms |      42% |                         |
+  - paused                     | <7.1ms |      <1% |                         |
+-------------------------------+--------+----------+-------------------------+-------
+```
+
+- `parse` takes 57% of the batch: 5 million calls, 80.6 ns each.
+- `unlabelled` is the batch's own time outside `parse`. Here it is the loop that splits the text into lines, and it
+  takes 42%: worth a label too.
+- `paused` is the time garbage collection stopped the program.
+
+This is only a first look. For figures you can trust, let the program warm up and run longer, see [A good
+measurement](#a-good-measurement).
+
+This is also only one run, and the next one may be faster or slower. Make at least three, each in a JVM of its own,
+saved into the same folder: each figure is then their mean, and the report shows how far to trust it.
+
 After a change, save the next runs into a new folder, then compare the two folders:
 
+**Kotlin**
 ```kotlin
 val before = Profile.load(Path.of("profiles", "baseline"))
-val after = Profile.load(Path.of("profiles", "presized"))
+val after = Profile.load(Path.of("profiles", "faster-parser"))
 println(Profile.diff(before, after))
 ```
 
-[docs/output.md](docs/output.md) explains every part of the report.
-
-## Fine and coarse labels
-
-There are two kinds of label, and you choose one when you register the op. Wrapping code looks
-the same for both: `op(X) { ... }`.
-
-**Fine** (`registerFine`) is for short ops, from about 50 ns up on a fast machine. Entering a fine label writes
-its id to a slot of the current thread. A sampling thread reads every thread's slot once a
-millisecond and counts what it finds. The share of samples is the share of time. Per call cost comes
-from the time and an exact call count. No call is timed, so the label costs about as much as a field
-write.
-
-**Coarse** (`registerCoarse`) is for ops of a few microseconds or more: a request, a batch, a
-phase of an algorithm. Each execution is timed at both ends, about 50 ns. You get exact counts,
-percentiles and a tree of which op ran inside which. A coarse op also shows which fine
-labels its own time went to, and how many times each was called per execution.
-
-Below its floor a fine label is a visible part of what it measures. The report says so and names the
-label. The floors are counted in bodies, a fixed piece of CPU work that TickSnick times once a second
-during the run, so they follow the machine and its clock: a fine label needs 2 bodies, about 50 ns on a
-fast machine, and a coarse one 100 bodies, about 2.5 us, a little more for each registered fine label and
-with `Allocated`. Label the enclosing loop instead, and pass the number of ops inside:
-
-```kotlin
-op(LOOKUP, times = keys.size) { for (k in keys) table.find(k) }
+**Java**
+```java
+var before = Profile.load(Path.of("profiles", "baseline"));
+var after = Profile.load(Path.of("profiles", "faster-parser"));
+System.out.println(Profile.diff(before, after));
 ```
 
-### Families and keys
+[docs/report.md](docs/report.md) explains every part of the report.
 
+## Labels
+
+From here on, the examples leave out what the quick start already showed: the imports, all from `com.ticksnick`, and how
+an op is registered. An op is coarse unless the text says that it is fine.
+
+### Fine or coarse?
+
+Start with coarse labels on the big steps. Then put fine labels on the short ops inside the heavy ones. You choose the
+kind when you register the op, `registerCoarse` or `registerFine`. Wrapping code looks the same for both: `op(X) { ...
+}`. The block returns its value, so you can write `val user = op(LOAD_USER) { loadUser(id) }`.
+
+| | coarse | fine |
+|---|---|---|
+| for | a request, a batch, a phase of an algorithm | a lookup, a check, parsing a line |
+| recommended length | from about 2.5 µs * | from about 50 ns * |
+| how it is measured | each execution is timed | calls are counted, time is sampled |
+| what you get | percentiles, the slowest executions, which ops ran inside | the number of calls, the cost of one |
+| what a label costs | about 50 ns | about 1 ns |
+
+\* On a recent CPU with turbo on. With turbo off, the same one needs about 125 ns and 6 µs. You do not have to work this
+out: TickSnick measures how fast your CPU is during the run, and warns you about ops that are too short for it. See [The
+recommended limits](docs/report.md#the-recommended-limits).
+
+If an op is shorter than that, its label is a visible part of its time. The report then names the op and the limit on
+your machine. Label the loop around it instead, and say how many ops it holds:
+
+**Kotlin**
 ```kotlin
-// One row per index, or per enum constant.
-val LEVEL = Profiler.registerCoarse("level", arity = 6)
-for (depth in 0..5) op(LEVEL[depth]) { expand(depth) }
-
-val RESOLVE = Profiler.registerCoarse<Kind>("resolve")
-op(RESOLVE[kind]) { resolve(root, kind) }
-
-// Keep the slowest executions with a key, so the report can name them (with the Latency lens open).
-op(REQUEST, key = { request.id }) { handle(request) }
-
-// In the middle of a chain, with Kotlin's `let`: only the block is labelled.
-list.let { xs -> op(FILTER) { xs.filter { it.valid } } }
-    .let { xs -> op(SORT) { xs.sorted() } }
-```
-
-### Threads
-
-A thread does work. Work that runs on another thread, or waits for a reply on none, gets a **strand** of its
-own: one line of work, made where it starts, under the op the thread is inside. A thread's work goes to a
-strand only while the strand is mounted on it, from `s.mount()` to `s.unmount()`; outside any strand it is
-the thread's own. A task handed to a pool runs in its strand with `mount`:
-
-```kotlin
-op(BATCH) {
-    roots.map { root ->
-        val s = strand()                                   // under BATCH, made on this thread
-        pool.submit(Callable { s.mount { op(RESOLVE) { resolve(root) } } })
-    }.forEach { it.get() }
-}
-```
-
-The op waits for its tasks inside its block. The first op a strand opens is a **fork** of the op the strand was
-made under: it runs beside that op, not in it, so the report shows it under that op, marked `>`, with no
-share of its time. A strand that opens no coarse op of its own has a row
-for each fine op it ran, marked `>` too.
-
-A strand is on one thread at a time, so each part of work in parallel needs a strand of its own. A thread that
-mounts a strand made by `strand()` that another thread has takes it over: a reply's callback may run before the
-block that sent the request has ended. The thread it left goes on in what it ran below the strand, and an op it
-opens or closes in the strand while the other thread has it fails the run.
-
-A request that waits for its reply marks its ops from any thread:
-
-```kotlin
-val request = strand()                   // under the op this thread is inside
-request.open(QUERY)                      // the query is out; this thread goes on with its own work
-client.send(query).whenComplete { rows, _ ->
-    request.close(QUERY)                 // on whatever thread runs the callback
-    request.mount { toJson(rows) }       // the ops inside toJson go to the request
-}
-```
-
-`s.open` and `s.close` take coarse ops only. They mark a step of the strand from any thread and put it on no
-thread, so the calling thread goes on with its own work; a thread that has the strand mounted, and waits there
-for the reply, is in the op until the close. `s.mount { }` mounts the strand for the block, for code with
-ops inside it: without it, the ops in `toJson` would go to the callback thread's own work. `s.op(QUERY) { }`
-is `op(QUERY) { }` inside `s.mount { }`. `s.opAsync(QUERY) { client.send(query) }` is the open, the call and
-the close when the reply comes, and returns a future that completes after the close; the work in the callbacks
-is not in the op, so a callback mounts the strand for it.
-`strand()` reads the op the calling thread is inside, so call it there; `strand(parent)` takes a parent
-from `currentExecution()` read elsewhere, and `strand(null)` places the strand under nothing.
-
-A bare `op`, `enter` or `exit` acts on the line of work on the thread now: the strand mounted there, or the
-thread's own work. `currentStrand()` is the strand mounted, or null. It reads this thread only, so it does not
-follow a strand to another thread: code that hands work over reads it before the hand-over and carries the strand
-into the callback. Every op follows one rule: **an op closes as the last one open in
-its own line of work**. An op closed anywhere else fails the run, and one left open at `stop()` is named there.
-
-**Coroutines:** add the module `com.ticksnick:ticksnick-co`, in the same version, and put `TickSnick` in the
-scope's context. Each coroutine started in that scope is then a strand of its own, and an op may hold suspend calls:
-
-```kotlin
-import com.ticksnick.co.TickSnick
-
-runBlocking(Dispatchers.Default + TickSnick) {
-    op(BATCH) {
-        urls.map { url -> launch { op(FETCH) { client.get(url) } } }.joinAll()   // each FETCH a fork of BATCH
+// One label around the whole loop. It counts as keys.size lookups.
+op(LOOKUP, times = keys.size) {
+    for (key in keys) {
+        table.find(key)
     }
 }
 ```
 
-While a coroutine is suspended its op waits on no thread, and the report shows that time as `- off thread`.
-Without `TickSnick` in the context, keep suspend calls out of `op { }`. Keep them out of `mount { }` always: its
-block begins and ends on one thread.
-
-A thread's slot is freed when the thread ends. `Profiler.release()` frees it at once.
-
-A fine op stays in one strand: no other strand may come onto its thread while it is open, by `mount`, and
-the run fails if one does.
-
-### A boundary that is not a block
-
-Where an op starts in one place and ends in another - a library's "before" and "after" callbacks, or two
-methods of your own - `enter` and `exit` mark a coarse op, and `enterFine` and `exitFine` a fine one:
-
-```kotlin
-override fun ruleAttempted(event: RuleAttemptedEvent) {
-    if (event.isBefore) enterFine(RULE) else exitFine(RULE)
+**Java**
+```java
+// One label around the whole loop. It counts as keys.size() lookups.
+try (var l = Profiler.fine(LOOKUP, keys.size())) {
+    for (var key : keys) {
+        table.find(key);
+    }
 }
-
-Profiler.expectBalanced()   // where no label should be open
 ```
 
-**`enterFine` and `exitFine` are not for normal use.** They keep a stack per thread, look the thread up twice
-and check the close, so they cost about three times `op(RULE) { }`: nothing beside a library's callback, which
-costs more itself, but a fine op that is one block takes `op { }`.
+### Ops inside ops
 
-`enter` and `exit` have no `finally`, nor have `enterFine` and `exitFine`, so an exception between them leaves
-the label set. TickSnick finds such a leak when a label around it closes, at an `exit` that names another label,
-at the end of a `unmount()` for a fine label, and at `expectBalanced()`. It stops
-the session there: every sample after it would be charged to the wrong op. An `exit` with nothing open
-is ignored, as a library's "after" callback without its "before" is harmless; but when its label is
-still open in another thread at `stop()`, it was entered in one thread and exited in another, and the run
-fails: across threads, `open` and `close` it on a strand. The run has failed: its report says why and shows no figures, and a profile
-leaves it out. TickSnick never reports figures it knows are false, so there is no switch to profile
-anyway. A label still open at `stop()` is a warning instead. Where the labels are in code you cannot
-fix, label one level up, where a `finally` fits.
+Ops can be nested. An op that runs inside another one is its **child op**, and the report shows the tree:
+
+```text
+request
+  load user
+  render
+    - template
+```
+
+- The time of a child op is part of its parent's time. So `% parent` says which part of `request` went to `render`.
+- What is left is the parent's own time, most of it in the row `- unlabelled`.
+- The same op can run inside different parents. It then has a row under each of them.
+- A fine op, marked `-`, has no rows under it. If one fine op runs inside another, the time goes to the inner one.
+- Do not put a coarse op inside a fine one: it does not appear under it, and its time goes to the fine op too.
+- The tree is followed 16 levels deep.
+
+An op that runs beside another one, as a task on another thread, is not its child but its **fork**: see [Child ops and
+forks](#child-ops-and-forks).
+
+### Families of labels
+
+Sometimes one op has several kinds, and you want a row for each: one per HTTP method, or one per database shard.
+Register a family, and pick the member by an enum constant or a number.
+
+**Kotlin**
+```kotlin
+// By an enum: the rows are request[GET], request[POST] and so on.
+enum class Method { GET, POST, DELETE }
+val REQUEST = Profiler.registerCoarse<Method>("request")
+
+op(REQUEST[request.method]) {
+    handle(request)
+}
+
+// By a number: the rows are shard[0] to shard[3].
+val SHARD = Profiler.registerCoarse("shard", arity = 4)
+
+op(SHARD[shardNumber]) {
+    queryShard(shardNumber)
+}
+```
+
+**Java**
+```java
+// By an enum: the rows are request[GET], request[POST] and so on.
+enum Method { GET, POST, DELETE }
+static final CoarseEnumOps<Method> REQUEST = Profiler.registerCoarse("request", Method.class);
+
+try (var r = Profiler.coarse(REQUEST.get(request.method()))) {
+    handle(request);
+}
+
+// By a number: the rows are shard[0] to shard[3].
+static final CoarseOps SHARD = Profiler.registerCoarse("shard", 4);
+
+try (var s = Profiler.coarse(SHARD.get(shardNumber))) {
+    queryShard(shardNumber);
+}
+```
+
+### Naming the slowest executions
+
+An op can be fast on average and still have a few very slow executions. Give it a key, such as the request's id, and the
+report names the slowest ones, so you know which requests to look at. They are shown with the Latency lens open: a
+[lens](#lenses) is a group of columns that the report shows only when you ask for it, here with `render(lenses =
+setOf(Lens.LATENCY))`.
+
+**Kotlin**
+```kotlin
+val REQUEST = Profiler.registerCoarse("request")
+
+// The key is any object that tells this request from the others. The report prints it as text.
+op(REQUEST, key = { request.id }) {
+    handle(request)
+}
+```
+
+**Java**
+```java
+static final int REQUEST = Profiler.registerCoarse("request");
+
+// The key is any object that tells this request from the others. The report prints it as text.
+try (var r = Profiler.coarse(REQUEST, request.id())) {
+    handle(request);
+}
+```
+
+A member of a family takes a key in the same way: `op(REQUEST[request.method], key = { request.id })`.
+
+### An op that starts and ends in different places
+
+Where an op starts in one place and ends in another - a library's "before" and "after" callbacks, or two methods of your
+own - `enter` and `exit` mark a coarse op, and `enterFine` and `exitFine` a fine one:
+
+**Kotlin**
+```kotlin
+// A database library calls these two methods before and after each query.
+override fun beforeQuery() {
+    enter(QUERY)
+}
+
+override fun afterQuery() {
+    exit(QUERY)
+}
+
+// Between two requests, where this thread should have no op open: fails the run if it has.
+Profiler.expectBalanced()
+```
+
+**Java**
+```java
+// A database library calls these two methods before and after each query.
+@Override
+public void beforeQuery() {
+    Profiler.enterCoarse(QUERY);
+}
+
+@Override
+public void afterQuery() {
+    Profiler.exitCoarse(QUERY);
+}
+
+// Between two requests, where this thread should have no op open: fails the run if it has.
+Profiler.expectBalanced();
+```
+
+- **Prefer `op { }` wherever the op is one block.** It always closes, even when the code throws, and for a fine op it is
+  about three times cheaper.
+- **Make sure the end is always reached.** If an exception skips the `exit`, the op stays open, and the time after it
+  would go to the wrong op.
+- **Call `Profiler.expectBalanced()`** where no op should be open, for example between two requests. It finds an op left
+  open.
+- **If the end comes on another thread,** use a strand: see [Async calls](#async-calls).
+
+When TickSnick finds such a mistake, it [fails the run](#warnings-and-failed-runs). An op still open at `stop()` only
+gives a warning.
+
+## The report
+
+A report has two tables, and above them the warnings and the run's setup. [docs/report.md](docs/report.md) explains
+every line and every column.
+
+### The two tables
+
+**`NESTED WALL TIME`** is the tree of ops: which op ran inside which, and how long each one took. Start here, and follow
+the largest `Wall` down. This is the table shown in the [Quick start](#quick-start).
+
+- `Wall` is the op's part of the time that passed. Executions that ran at the same time share that time, so they do not
+  add up. `% parent` is its share of the op it ran in.
+- `Executions` is how many times it ran, `Per parent` how many times for each run of the op around it, and `Mean` how
+  long one took on average.
+- A row under another one, moved to the right, is an [op inside that op](#ops-inside-ops).
+- A row marked `-` is a part of the op's own time: a fine op, or `unlabelled`, the time under no label inside it. Pauses
+  and waiting on no thread have such rows too.
+- A row marked `>` is work the op started that runs beside it, as a task on another thread: a
+  [fork](#child-ops-and-forks).
+
+**`OWN THREAD-TIME`** has one row for each op, wherever it ran, without the ops inside it. It answers which op is the
+most expensive over the whole program. For the same run:
+
+```text
+---------------------------+---------------+--------------+-----------+---------------------
+OWN THREAD-TIME            |     Time      |    Share     |   Work    |         Cost
+Op                         | Thread-time v | Thread-time% |     Calls | Thread-time per call
+---------------------------+---------------+--------------+-----------+---------------------
+parse                      |         403ms |        57.9% | 5,000,000 |               80.6ns
+batch *                    |         293ms |        42.1% |         1 |                293ms
+---------------------------+---------------+--------------+-----------+---------------------
+```
+
+- `Thread-time` is summed over threads: 8 threads inside an op for one second make 8 seconds. It includes waiting on a
+  thread, so it is not CPU time.
+- A `*` marks a coarse op. Here it has only its own time; its whole time is in the first table.
+
+### Warnings and failed runs
+
+**A warning** says how to read the figures: one that may be off, a limit on the whole run, a label in the wrong place.
+It comes before the tables and says what to do. The figures are still a result.
+
+**A failed run** has no figures. When a label is closed in the wrong place, time would go to the wrong op, so TickSnick
+stops measuring. Your program goes on. The report opens with `FAILED` and says what went wrong, and the profile leaves
+the run out. There is no switch to show the figures anyway, because they would be false.
+
+**A few mistakes TickSnick cannot find:** see [What it does not do](#what-it-does-not-do).
+
+### Lenses
+
+The tables always show the **basis**, four groups of columns:
+
+| group | the question | first table | second table |
+|---|---|---|---|
+| Time | how long? | `Wall` | `Thread-time` |
+| Share | which part dominates? | `% parent` | `Thread-time%` |
+| Work | how many times? | `Executions`, `Per parent` | `Calls` |
+| Cost | how long does one take? | `Mean` | `Thread-time per call` |
+
+A **lens** adds the columns for one kind of problem. Open it when you have that problem:
+
+- **Concurrency**, for work that waits: how many executions ran at once, and how much of an op's time everything under
+  it only waited, for a reply, a free thread or a lock. [Example](#what-the-concurrency-lens-shows)
+- **Parallelism**, for work spread over threads: how many threads were inside an op, running or blocked.
+  [Example](#what-the-parallelism-lens-shows)
+- **Memory**: what an op allocated, and the garbage collector's pauses in it. What it allocated is counted only with
+  `allocations = true`, see [Settings](#settings). [Example](#what-the-memory-lens-shows)
+- **Latency**: the percentiles, the longest execution, and the keys of the slowest.
+  [Example](#what-the-latency-lens-shows)
+
+**Kotlin**
+```kotlin
+profile.render(lenses = setOf(Lens.LATENCY))
+```
+
+**Java**
+```java
+profile.render(false, View.BRIEF, Set.of(Lens.LATENCY));   // false: plain ASCII, no Unicode
+```
+
+### What the Latency lens shows
+
+A program answers 1,000 requests, one after another. Each request loads its data and renders a page. The key of
+`request` is the customer, see [Naming the slowest executions](#naming-the-slowest-executions):
+
+```text
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |              Latency
+Op                             | Wall v | % parent | Executions   Per parent |   Mean |    p50      p90      p99      Max
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+request                        |  4.25s |          |      1,000              | 4.25ms | 3.56ms   4.55ms   13.6ms   76.2ms
+  slowest:    76.2ms  customer-277
+              69.5ms  customer-877
+              67.6ms  customer-677
+              65.6ms  customer-477
+              62.8ms  customer-77
+  load                         |  2.40s |      56% |      1,000            1 | 2.40ms | 2.00ms   2.01ms   8.06ms   71.6ms
+    - unlabelled               |  2.40s |     100% |                         |        |
+    - paused                   |  <24ms |      <1% |                         |        |
+  render                       |  1.83s |      43% |      1,000            1 | 1.83ms | 1.55ms   2.36ms   6.88ms   15.5ms
+    - unlabelled               |  1.77s |      97% |                         |        |
+    - paused                   |  <19ms |      <1% |                         |        |
+  - unlabelled                 |  <43ms |      <1% |                         |        |
+  - paused                     |  <43ms |      <1% |                         |        |
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+```
+
+- **`p50`, `p90` and `p99`:** half of the requests took no longer than 3.56 ms, 90% no longer than 4.55 ms, and 99% no
+  longer than 13.6 ms. **`Max`** is the longest one.
+- **The average hides the problem.** `Mean` is 4.25 ms, but the longest request took 76.2 ms.
+- **`slowest` says which requests they were.** All five customers have a number ending in 77, so the next question is
+  what is special about them.
+- **`load` is where it happens:** its `Max` is 71.6 ms, that of `render` only 15.5 ms.
+
+### What the Memory lens shows
+
+The same run, with `allocations = true`:
+
+```text
+-------------------------------+--------+----------+-------------------------+--------+-----------------------------------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |               Memory
+Op                             | Wall v | % parent | Executions   Per parent |   Mean | Paused   Allocated   Per execution
+-------------------------------+--------+----------+-------------------------+--------+-----------------------------------
+request                        |  4.25s |          |      1,000              | 4.25ms |  <43ms     7.45 GB         7.63 MB
+  load                         |  2.40s |      56% |      1,000            1 | 2.40ms |  <24ms      <77 MB            17 B
+    - unlabelled               |  2.40s |     100% |                         |        |
+    - paused                   |  <24ms |      <1% |                         |        |
+  render                       |  1.83s |      43% |      1,000            1 | 1.83ms |  <19ms     7.45 GB         7.63 MB
+    - unlabelled               |  1.77s |      97% |                         |        |
+    - paused                   |  <19ms |      <1% |                         |        |
+  - unlabelled                 |  <43ms |      <1% |                         |        |
+  - paused                     |  <43ms |      <1% |                         |        |
+-------------------------------+--------+----------+-------------------------+--------+-----------------------------------
+```
+
+- **`Allocated`** is how many bytes the op allocated in all, and **`Per execution`** how many in one execution. It is
+  not how much memory the program holds: most of it is garbage soon after.
+- **`render` allocates 7.63 MB for each request,** and `load` almost nothing.
+- **`Paused`** is how long garbage collection stopped the program during the op. Here it is under 1% of the time, so the
+  pauses are not the problem in this program. If it were high, `render` would be the op to change.
+
+### Brief and full view
+
+A report is **brief** by default: the basis and the lenses you open, and a diff with one line a row. You look for the
+culprit, and with few columns you find it quickly.
+
+The **full** view has every lens and every interval: `render(view = View.FULL)`, in Java `render(false, View.FULL)`. It
+is very verbose, so it is hard to spot the culprit there. Use it when you already know where to look and want every
+detail.
+
+With several runs, the way a figure is written in the brief view says how sure it is:
+
+- `6.34s`: certain, its interval is within 20% of it.
+- `370..560ms`: loose, the true value is somewhere in this range.
+- `?`: unknown. More runs may tell.
+- `<1%`: small, practically 0.
+
+### Filtering rows
+
+A report shows every op you labelled. For fewer rows, give it a filter:
+
+**Kotlin**
+```kotlin
+profile.render(filter = Filter.of("wall >= 100ms"))
+Profile.diff(before, after, filter = Filter.of("change(wall) <= -5%"))   // ops that may have got faster by 5% or more
+```
+
+**Java**
+```java
+profile.render(false, View.BRIEF, Set.of(), Filter.of("wall >= 100ms"));
+Profile.diff(before, after, false, View.BRIEF, Set.of(), Filter.of("change(wall) <= -5%"));
+```
+
+A condition is a key, a comparison and a bound:
+
+| key | what it compares | bound |
+|---|---|---|
+| `wall` | the `Wall` column | a time, in `ns`, `us`, `ms` or `s` |
+| `change(wall)` | the change of `Wall`, in a diff only | `%` of before |
+
+The comparisons are `>=`, `<=`, `>` and `<`. With several conditions, a row must pass all of them: `Filter.of("wall >=
+100ms", "change(wall) <= -5%")`. More on it is in [docs/report.md](docs/report.md#filters).
+
+A row is shown when it may pass: either end of its interval, or either side of a diff. Every row left out is named under
+its parent op, with the number of rows below it. Both keys are about the first table; the second one keeps all its rows.
+
+## Parallelism
+
+Many threads work at the same time. How many of them are busy, and how many are blocked?
+
+### Ops on several threads
+
+Nothing to do. Label the code as usual, and the report adds up all the threads.
+
+### Tasks started inside an op
+
+An op hands tasks to a pool. The tasks run on other threads, so TickSnick cannot know which op started them, and shows
+them at the top of the report. To see them under their op, make a `strand()` for each task, and run the task inside
+`mount { }`:
+
+**Kotlin**
+```kotlin
+op(BATCH) {
+    val tasks = chunks.map { chunk ->             // the work is cut into chunks, to run in parallel
+        val s = strand()                          // in the caller, not in the task: one strand for each task
+        pool.submit(Callable {
+            s.mount {                             // on the pool's thread: from here on, it works for this strand
+                op(PROCESS_CHUNK) {
+                    process(chunk)
+                }
+            }                                     // and here it no longer does
+        })
+    }
+    for (task in tasks) {                         // wait for all the tasks, still inside BATCH
+        task.get()
+    }
+}
+```
+
+**Java**
+```java
+try (var b = Profiler.coarse(BATCH)) {
+    var tasks = new ArrayList<Future<?>>();
+    for (var chunk : chunks) {                    // the work is cut into chunks, to run in parallel
+        var s = Profiler.strand();                // in the caller, not in the task: one strand for each task
+        tasks.add(pool.submit(() -> {
+            try (var m = s.mount()) {             // on the pool's thread: from here on, it works for this strand
+                try (var p = Profiler.coarse(PROCESS_CHUNK)) {
+                    process(chunk);
+                }
+            }                                     // and here it no longer does
+        }));
+    }
+    for (var task : tasks) {                      // wait for all the tasks, still inside BATCH
+        task.get();
+    }
+}
+```
+
+A **strand** ties the task to the op that started it. Call `strand()` on the thread that is inside that op, and make one
+for each task. That is all you need here. What a strand is, and what else it can do, is in [Concurrency](#concurrency).
+
+### Child ops and forks
+
+A task is not a [child op](#ops-inside-ops) but a **fork**: it runs beside the op that started it, not inside it.
+
+| | child op | fork |
+|---|---|---|
+| runs | inside its parent op, on the same strand | beside the op that started it, on a strand of its own |
+| its time | is part of the parent's time | is not part of it |
+| in the report | under its parent, with `% parent` | under the op that started it, marked `>`, without `% parent` |
+
+### What the Parallelism lens shows
+
+This is the example above, with 1,000 chunks on a pool of 4 threads. Processing a chunk uses a cache behind a lock:
+
+```text
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |            Parallelism
+Op                             | Wall v | % parent | Executions   Per parent |   Mean | Thread load   [Running   Blocked]
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+batch                          |  1.52s |          |          1              |  1.52s |         5.0        3.0        2.0
+  - unlabelled                 |  1.52s |     100% |                         |        |         1.0      <0.01        1.0
+  > process chunk              |  1.52s |          |      1,000        1,000 | 6.06ms |         4.0        3.0        1.0
+    - unlabelled               |  1.52s |     100% |                         |        |         1.0        0.7        0.3
+  > unlabelled                 | 5.41ms |          |                         |        |         1.0        1.0        0.0
+-------------------------------+--------+----------+-------------------------+--------+----------------------------------
+```
+
+- **`Thread load`** is how many threads were inside the op at once, on average, for one execution of the op above it. A
+  row marked `-` counts them for one execution of its own op. `Running` and `Blocked` split it.
+- **`Wall` is 1.52 s for 1,000 chunks of 6.06 ms,** because four of them ran at a time.
+- **`process chunk` has 4.0 threads, but only 3.0 of them run.** One of the four is always blocked: it waits for the
+  lock. A larger pool would not help here, a better cache would.
+- **`batch` has one thread more,** its own. It is blocked the whole time, because it waits for the tasks.
+- **`>` marks the tasks,** the forks of `batch`.
+
+## Concurrency
+
+Work often waits: for a reply from a database, from another service, or for a free thread. With async calls and
+coroutines, thousands of such pieces of work can wait at once, while hardly any thread is busy. What do they wait for,
+and could they wait less?
+
+**A blocking call is different.** While a thread waits in a socket read, as in a blocking database call, the JVM says that
+it runs. So `Waiting` does not show this wait. Label the call, and look at its `Mean`.
+
+### What a strand is
+
+Take a server with two requests. Thread A sends a query for each of them. The replies arrive later, on thread B:
+
+```text
+thread A     [1 sends] [2 sends]
+thread B                                   [1 reply] [2 reply]
+
+request 1    [ sends ]...... waits ........[ reply ]
+request 2              [ sends ]...... waits ........[ reply ]
+```
+
+The threads see four pieces of work that have nothing to do with each other. You see two requests, each with a
+beginning, a wait and an end. TickSnick calls such a line of work a **strand**: things that happen one after another and
+belong together, on whatever thread they run. Some examples:
+
+- **A task in a pool** is a strand. It runs on one thread, beside the code that started it.
+- **An async request** is a strand. It starts on one thread, waits on none, and goes on where the reply arrives.
+- **A coroutine** is a strand. It may suspend many times, and continue on another thread each time.
+
+So a strand is not a thread. One thread works on many strands, one after another, and one strand can move over many
+threads.
+
+TickSnick cannot see strands by itself, except for [coroutines](#coroutines): there `ticksnick-co` makes them for you.
+Everywhere else you mark them:
+
+1. **Make** a strand **in the caller**, before you hand the work over: `val s = strand()`. It remembers the coarse op
+   the caller is in, and the report shows its work under that op. **Do not make it inside the task or the callback:**
+   that code runs on another thread, which is not in your op, so the strand would not know where it belongs.
+2. **Say when a thread works on it:** `s.mount { ... }`. The ops inside the block belong to the strand.
+3. **Or mark an op that waits:** `s.open(QUERY)` when the request goes out, `s.close(QUERY)` when the reply arrives.
+
+The next section shows this in code.
+
+### Async calls
+
+A server sends a query on one thread, and the reply arrives on another. In between, no thread works on the request. Make
+a strand for the request, and mark where its ops start and end. `open` and `close` work from any thread. Here `REQUEST`,
+`QUERY` and `RENDER` are coarse ops:
+
+**Kotlin**
+```kotlin
+val request = strand()                    // in the caller, before sending: one strand for this request
+request.open(REQUEST)                     // the whole request starts
+request.open(QUERY)                       // and in it, the query
+
+client.send(query)                        // returns at once, and this thread goes on with other work
+    .whenComplete { rows, error ->        // later, on another thread: the reply is here
+        request.close(QUERY)              // the query ends
+        try {
+            if (error == null) {
+                request.mount {           // this thread now works for the request
+                    op(RENDER) {          // so this op belongs to the request too
+                        render(rows)
+                    }
+                }
+            }
+        } finally {
+            request.close(REQUEST)        // the whole request ends, also if something failed
+        }
+    }
+```
+
+**Java**
+```java
+var request = Profiler.strand();          // in the caller, before sending: one strand for this request
+request.open(REQUEST);                    // the whole request starts
+request.open(QUERY);                      // and in it, the query
+
+client.send(query)                        // returns at once, and this thread goes on with other work
+    .whenComplete((rows, error) -> {      // later, on another thread: the reply is here
+        request.close(QUERY);             // the query ends
+        try {
+            if (error == null) {
+                try (var m = request.mount()) {               // this thread now works for the request
+                    try (var r = Profiler.coarse(RENDER)) {   // so this op belongs to the request too
+                        render(rows);
+                    }
+                }
+            }
+        } finally {
+            request.close(REQUEST);       // the whole request ends, also if something failed
+        }
+    });
+```
+
+The report shows the request with its two steps, and `- off thread` for the time it waited on no thread:
+
+```text
+request
+  query
+    - off thread
+  render
+```
+
+- Mount the strand in the callback, as here, if the code there has ops of its own. Without `mount`, `render` would not
+  appear under `request`.
+- If you make the strand inside another op, the request appears under that op. If the op ends earlier than the request,
+  the report still shows the whole request, so it can be longer than the op above it.
+- `open` and `close` take coarse ops only.
+
+If the call returns a `CompletableFuture`, there is a shorter form. It opens the op, makes the call, and closes the op
+when the reply arrives:
+
+**Kotlin**
+```kotlin
+request.opAsync(QUERY) { client.send(query) }
+```
+
+**Java**
+```java
+request.opAsync(QUERY, () -> client.send(query));
+```
+
+### Coroutines
+
+This needs `ticksnick-co`, see [Installation](#kotlin-coroutines). Put `TickSnick` in the scope's context, and each
+coroutine started in that scope gets a strand of its own:
+
+```kotlin
+import com.ticksnick.co.TickSnick
+
+runBlocking(Dispatchers.Default + TickSnick) {   // the only change: TickSnick in the context
+    op(BATCH) {
+        val jobs = urls.map { url ->
+            launch {                             // each coroutine is a strand, started inside BATCH
+                op(FETCH) {
+                    client.get(url)              // may suspend, and continue on another thread
+                }
+            }
+        }
+        jobs.joinAll()                           // wait for all of them, still inside BATCH
+    }
+}
+```
+
+- A coarse op may hold suspend calls. While the coroutine is suspended, the report shows the time as `- off thread`.
+- In code that a framework calls, such as a server's handler, put `withContext(TickSnick) { ... }` around the work.
+- A fine op must not hold a suspend call, and neither must `mount { }`. With `TickSnick` in the context, the run fails.
+- Without `TickSnick` in the context, keep suspend calls out of `op { }` altogether. Otherwise the figures can be wrong,
+  and nothing may tell you.
+
+### What the Concurrency lens shows
+
+A page needs two replies, and asks for each when the previous one is there:
+
+**Kotlin**
+```kotlin
+op(PAGE) {
+    // Ask for the user, and wait for the reply.
+    val user = strand().opAsync(USER) { client.send(userQuery) }
+    user.join()
+
+    // Only then ask for the orders, and wait again.
+    val orders = strand().opAsync(ORDERS) { client.send(ordersQuery) }
+    orders.join()
+}
+```
+
+**Java**
+```java
+try (var p = Profiler.coarse(PAGE)) {
+    // Ask for the user, and wait for the reply.
+    var user = Profiler.strand().opAsync(USER, () -> client.send(userQuery));
+    user.join();
+
+    // Only then ask for the orders, and wait again.
+    var orders = Profiler.strand().opAsync(ORDERS, () -> client.send(ordersQuery));
+    orders.join();
+}
+```
+
+The report of 20 pages, where each reply takes about 60 ms:
+
+```text
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |              Concurrency
+Op                             | Wall v | % parent | Executions   Per parent |   Mean | Concurrent   Waiting   Wait efficiency
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------
+page                           |  2.49s |          |         20              |  124ms |        1.0      100%               51%
+  - unlabelled                 |  2.49s |     100% |                         |        |
+  > orders                     |  1.25s |          |         20            1 | 62.3ms |        1.0      100%
+    - off thread               |  1.24s |     100% |                         |        |
+  > user                       |  1.24s |          |         20            1 | 61.9ms |        1.0      100%
+    - off thread               |  1.24s |     100% |                         |        |
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------
+```
+
+- **`Waiting` 100%:** nothing worked for the page, everything only waited. A faster CPU would not help.
+- **`Wait efficiency` 51%:** the two requests waited one after the other. Waiting together, they would take about half
+  the time. So send both, and then wait for both. At 100% there is nothing to gain this way.
+- **`Concurrent`** is how many executions were open at once, on average, under one execution of the op above.
+- **`- off thread`** is the time an op waited on no thread.
+- **`- unlabelled` 100%:** `page` has no labels in its own time, and here it only waits for its two forks. To see what it
+  waits for, look at the rows marked `>`.
+
+A low `Wait efficiency` is a hint, not a proof: one request may need the result of the other.
+
+### The rules of strands
+
+You need these only when something does not fit the examples above.
+
+- **An op closes as the last one open in its own strand.** If another op was opened after it and is still open, or if
+  other ops are open in the strand but not this one, the run fails. If nothing is open in the strand, the close is
+  ignored. An op still open at `stop()` gives a warning.
+- **A strand is on one thread at a time.** If a second thread mounts it, that thread takes it over: a reply may arrive
+  before the block that sent the request has ended. If the first thread then goes on with a coarse `op`, `enter` or
+  `exit` in that strand, the run fails. `s.open` and `s.close` are fine from any thread.
+- **A fine op stays in its strand.** While it is open, no strand may be mounted on its thread or taken off it.
+- **`strand()` looks at the thread that calls it.** To start a strand elsewhere, read `currentExecution()` inside the op
+  and pass it on: `strand(parent)`. `strand(null)` puts the strand under no op.
+- **`currentStrand()`** is the strand mounted on this thread, or null. It does not follow the work to another thread, so
+  read it before you hand the work over.
+- **A strand made under an op, without a coarse op of its own,** has a row for each fine op it ran, marked `>` too.
+- **A thread takes one of 1,024 places** and keeps it until about a second after it ends. `Profiler.release()` frees its
+  place at once.
+
+## Runs and comparison
+
+### In short
+
+1. **Warm up.** In each run, do the work about 3 times before `Profiler.start()`.
+2. **Measure the old code.** Make 3 runs, each in its own JVM, and save them all to one folder, such as
+   `profiles/before`.
+3. **Read the report:** `Profile.load(folder).render()`. Find what takes the time, and why.
+4. **Change one thing** in your code.
+5. **Measure the new code.** Make 3 runs in the same way, and save them to another folder, such as `profiles/after`.
+6. **Compare:** `Profile.diff(before, after)` shows what got faster, what got slower, and what it cannot tell.
+7. **Repeat** from step 3 with the new report.
+
+The rest of this section explains each step.
+
+### Why several runs
+
+**One run gives you a number, but not how far to trust it.** Runs differ even when nothing was changed: the CPU clock,
+the JIT and the heap are never quite the same. If an op took 100 ms in one run, would it take 100 ms again, or 150?
+
+**Several runs answer that.** From how much they differ, TickSnick works out an **interval** for each figure: the range
+where its true value lies, with 95% certainty. For example, with a mean of 100 ms:
+
+- `98..102ms`: the runs agree, and you can rely on the figure.
+- `60..140ms`: the runs differ a lot. Make more of them before you decide anything.
+
+The same goes for a comparison. Only the intervals can tell a real improvement from two runs that happened to differ.
+
+**If an interval stays wide,** first make 5 runs instead of 3, and longer ones. If that does not help, something is
+wrong with the measurement. Look for the cause:
+
+- **The CPU got hot and slowed down.** Compare the `CPU clock` of the runs, at the top of the report. Turning turbo off
+  keeps it steady.
+- **The system moved your threads between fast and slow cores.** Many recent CPUs have both. Bind the program to the
+  fast ones, with `taskset` on Linux or `start /affinity` on Windows.
+- **Something else was running:** a virus scan, an update, a build, your browser.
+- **The power plan changed,** or the computer runs on battery.
+- **The warm-up was too short,** so some runs still include the JIT compiling your code.
+- **The work itself differs from run to run:** other data, a cold cache, a slow server on the other side.
+
+To keep the report easy to read, a figure with a narrow interval is shown as one number, and only a wide one as a range.
+See [Brief and full view](#brief-and-full-view).
+
+A **run** is one measurement. A **profile** is several runs of the same code, with the same workload and the same setup.
+On disk it is a folder with a file for each run.
+
+### A good measurement
+
+**Warm up first.** The JVM starts slowly: it runs your code in a slow mode, and compiles the busy parts while the
+program runs. If you measure from the first second, you measure that too. So run the work a few times before `start()`:
+
+**Kotlin**
+```kotlin
+// Warm up: run the work a few times without measuring.
+repeat(3) {
+    runBatch()
+}
+
+// Then measure.
+Profiler.start(tags = mapOf("warmups" to 3))
+runBatch()
+Profiler.stop().save(Path.of("profiles", "baseline"))
+```
+
+**Java**
+```java
+// Warm up: run the work a few times without measuring.
+for (int i = 0; i < 3; i++) {
+    runBatch();
+}
+
+// Then measure.
+Profiler.start();
+Profiler.tag("warmups", 3);
+runBatch();
+Profiler.stop().save(Path.of("profiles", "baseline"));
+```
+
+If you care about the start of the program itself, do not warm up: then the slow start is what you want to see.
+
+**Measure long enough.** TickSnick looks at each thread once per millisecond, so an op needs time to be seen. Ten
+seconds is a good start. In that time, an op that takes 1% of the time on one thread is seen about 100 times, which
+gives its time to within about 20%. The number of calls is exact in any case.
+
+**Measure on a quiet machine.** Close other heavy programs, and leave one core free for the sampler. A CPU gets slower
+when it gets hot. If its clock moved much during the run, the report warns about it.
+
+A **session** is the time between `Profiler.start()` and `Profiler.stop()`.
+
+**In a server,** start and stop the session while it is under load, for example from two admin endpoints:
+
+1. Send it a steady load, and let it warm up.
+2. Call `Profiler.start()`.
+3. Wait for ten seconds or more.
+4. Call `Profiler.stop()` and save the run.
+5. Restart the server and do the same again, until you have at least three runs.
+
+Requests still open at `stop()` are left out of their ops' figures, and a warning says how many. In a server that is
+normal: a few open requests among thousands change nothing. Only one session can run at a time.
+
+The labels stay in the code. Without a session there is no sampler and no report, but each label still costs up to what
+[What it costs](#what-it-costs) says: about 1 ns for a fine one, about 50 ns for a coarse one.
+
+### Saving runs
+
+- `Profiler.stop()` returns the run, and `save(folder)` writes it to a new `.tsr` file named by the time. It never
+  overwrites another run.
+- **Make at least 3 runs, each in its own JVM.** One run has no intervals, and the report warns about it. More runs
+  usually make the intervals narrower.
+- **Keep one profile in a folder.** If the code, the workload or the setup changed, save to a new folder. To leave a run
+  out, move its file away.
+- `Profile.load(folder).render()` prints the report. Each figure is the mean of the runs.
+
+### Comparing two versions
+
+`Profile.diff(before, after)` prints the times before and after, and the change. For `Mean` and the counts it prints
+only the change, unless you open the full view. There is an example in [One round, from start to
+end](#one-round-from-start-to-end). The change is written like this:
+
+- `-40%`: it went down by about that much.
+- `-8.2..-62%`: it went down, by an amount somewhere in this range. If one end is a little above zero, as in
+  `0.3..-23%`, it went down most likely.
+- `=`: it did not move, or by less than 5% and in no clear direction.
+- `?`: unknown, the change may be only noise. More runs may tell.
+
+With one run on a side there is only the plain change, and nothing says whether it is real.
+
+If the difference is small, make the runs of both versions in turns: before, after, before, after. Then both sides get
+the same conditions.
+
+Change one thing at a time: the code, the workload or the setup. If two of them differ, the diff cannot say which one
+made the change.
+
+### Tags and setup
+
+Each run saves its **setup**: the Java version, the JVM, the OS, the CPU, the heap, the garbage collector, and the most
+common JVM flags that change how it runs. It saves no other flags, so no path or secret gets in.
+
+TickSnick cannot see what your program was asked to do. Say it with **tags**:
+
+**Kotlin**
+```kotlin
+// Known at the start:
+Profiler.start(tags = mapOf("warmups" to 2, "input" to "orders-2026.csv"))
+
+// Known later, while the session runs:
+Profiler.tag("threads", threadCount)
+```
+
+**Java**
+```java
+Profiler.start();
+
+// At any time while the session runs:
+Profiler.tag("warmups", 2);
+Profiler.tag("input", "orders-2026.csv");
+Profiler.tag("threads", threadCount);
+```
+
+The report prints both. If the runs in a folder differ in a tag or in the setup, a warning says so. A diff shows what
+differs between its two sides. Tags are saved in the file, so keep secrets out of them.
+
+## Making your application fast
+
+### What to look for
+
+Follow the largest `Wall` down the first table until you reach an op whose time is mostly its own. Then ask why it takes
+so long:
+
+| what you see | where | what to try | but check first |
+|---|---|---|---|
+| `Executions` is huge, `Mean` is small | always shown | call it less often: skip, cache, or do many at once | does each caller need its own call? |
+| `Mean` is large, and most of it is `- unlabelled` | always shown | label the steps inside it, and run again | is the thread only waiting for work it started, the rows marked `>`? Then look at those rows |
+| `Max` or `p99` is far above `p50` | Latency lens | [name the slowest executions](#naming-the-slowest-executions), and look at what is special about them | a garbage collection may have hit just these |
+| `Blocked` is high | Parallelism lens | hold the lock for a shorter time, or share less between threads | does it wait for a lock at all? It may wait for the tasks it started, for a reply, or for new work |
+| `Running` is far below the number of threads in the pool | Parallelism lens | cut the work into more, equal pieces | is `Blocked` high? Then the threads wait, see the row above. If not: is there enough work at all? |
+| `Wait efficiency` is low | Concurrency lens | send the requests together | does one need the result of another? |
+| `Waiting` is high, `Wait efficiency` too | Concurrency lens | make the other side faster, or ask it less often | the work may be waiting for a free thread, not for a reply |
+| `Paused` is high | Memory lens | allocate less. Run with `allocations = true`, and follow the largest `Allocated` down the tree | a pause stops every op, not only the one that caused it |
+
+**Blocking network calls do not show as waiting,** see [What it does not do](#what-it-does-not-do). If your program
+makes many, label each call and look at its `Mean`.
+
+A large share does not promise a large saving. Removing an op can also remove work it causes elsewhere, or only move
+that work to another op. So always measure again.
+
+### One round, from start to end
+
+**The old code.** A page needs two replies, the user and the user's orders:
+
+**Kotlin**
+```kotlin
+op(PAGE) {
+    // Ask for the user, and wait for the reply.
+    val user = strand().opAsync(USER) { client.send(userQuery) }
+    user.join()
+
+    // Only then ask for the orders, and wait again.
+    val orders = strand().opAsync(ORDERS) { client.send(ordersQuery) }
+    orders.join()
+}
+```
+
+**Java**
+```java
+try (var p = Profiler.coarse(PAGE)) {
+    // Ask for the user, and wait for the reply.
+    var user = Profiler.strand().opAsync(USER, () -> client.send(userQuery));
+    user.join();
+
+    // Only then ask for the orders, and wait again.
+    var orders = Profiler.strand().opAsync(ORDERS, () -> client.send(ordersQuery));
+    orders.join();
+}
+```
+
+**What the report says.** A page takes 124 ms, and its `Wait efficiency` is 51%: the two requests wait one after the
+other. Does the second one need the result of the first? No, the orders do not need the user.
+
+**The new code.** So we send both requests at once:
+
+**Kotlin**
+```kotlin
+op(PAGE) {
+    // Send both requests.
+    val user = strand().opAsync(USER) { client.send(userQuery) }
+    val orders = strand().opAsync(ORDERS) { client.send(ordersQuery) }
+
+    // Then wait for both replies.
+    user.join()
+    orders.join()
+}
+```
+
+**Java**
+```java
+try (var p = Profiler.coarse(PAGE)) {
+    // Send both requests.
+    var user = Profiler.strand().opAsync(USER, () -> client.send(userQuery));
+    var orders = Profiler.strand().opAsync(ORDERS, () -> client.send(ordersQuery));
+
+    // Then wait for both replies.
+    user.join();
+    orders.join();
+}
+```
+
+**The comparison.** We make three runs of the old code and three of the new one, in turns, each version into its own
+folder, and compare them with the Concurrency lens open:
+
+```text
+-------------------------------+-----------------------+-----------------+-------------------------+-------+-----------------------------------------------------
+NESTED WALL TIME               |         Time          |      Share      |          Work           | Cost  |                     Concurrency
+Op                             |                Wall v |        % parent | Executions   Per parent |  Mean |    Concurrent           Waiting      Wait efficiency
+-------------------------------+-----------------------+-----------------+-------------------------+-------+-----------------------------------------------------
+page                           | 2.48s -> 1.24s   -50% |                 |          =              |  -50% | 1.0 -> 1.0  =   100% -> 100%  =   51% -> 100%  +49pp
+  - unlabelled                 | 2.48s -> 1.24s   -50% | 100% -> 100%  = |                         |       |
+  > user                       | 1.23s -> 1.23s      = |                 |          =            = |     = | 1.0 -> 1.0  =   100% -> 100%  =
+    - off thread               | 1.23s -> 1.23s      = | 100% -> 100%  = |                         |       |
+  > orders                     | 1.25s -> 1.23s  -1.0% |                 |          =            = | -1.0% | 1.0 -> 1.0  =   100% -> 100%  =
+    - off thread               | 1.25s -> 1.23s  -1.0% | 100% -> 100%  = |                         |       |
+-------------------------------+-----------------------+-----------------+-------------------------+-------+-----------------------------------------------------
+```
+
+- **`page` takes half the time:** `2.48s -> 1.24s`, a change of `-50%`.
+- **`Wait efficiency` went from 51% to 100%.** That is the reason: the two requests now wait together.
+- **`user` takes as long as before, and `orders` nearly so:** 1% less. The requests did not get faster, the page only
+  stopped waiting for them in turn.
+
+There is nothing more to gain from the order of the requests. The next round starts with the other side: why does one
+reply take 60 ms?
+
+## Good to know
+
+### What it costs
+
+Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.5 times as much.
+
+| what | costs about | limit by design |
+|---|---|---|
+| a fine label, a call | 1 ns, in Java 1.5 ns | 2.5 ns |
+| a fine label with `times = n` | the same as one call | |
+| `enterFine` and `exitFine` | 3 ns | |
+| a coarse label, an execution | 45-55 ns and 72 bytes | 100 ns |
+| ... with `Allocated` | 33 ns more | 36 ns |
+| ... for each registered fine label | 0.1-0.4 ns more | 0.6 ns |
+| `s.mount { }` | 11 ns | |
+| `s.open` and `s.close` | 65 ns | |
+| a coroutine: launch | 60 ns more, and 110 bytes while it waits | |
+| a coroutine: suspend and resume | 20 ns more, 40 ns with a coarse op open | |
+
+- **The sampler keeps one core busy** for the whole session, if there are 4 or more processors. A program that leaves a
+  core free loses nothing. One that uses every core loses that core. `wait = PARK` frees it, but then it samples less
+  often, on Windows about every 14 ms instead of every 1 ms, and does not measure pauses.
+- **Many threads slow the sampler down.** It needs about 0.6 µs for each thread, so 1,024 threads take about 0.64 ms of
+  each 1 ms tick. If it cannot keep up, the ticks get longer, and the `Sampling` line shows it.
+- **A coarse label is mostly two `System.nanoTime()` calls.** Where `nanoTime` is slow, as on some VMs, it costs more.
+- **What it adds to your program** depends on how often a label is entered: a fine label adds about 2% to a 50 ns op.
+  The report says so when the labels may add more than 1% to the work inside them. That is not an error. With many ops
+  of about 50 ns you will see it even if they follow the recommended length.
+
+### What it does not do
+
+- **It sees only what you label.** Time outside every label is the row `(no op)`. A thread that never used a label is
+  not in the report at all.
+- **A blocking network call looks busy.** While a thread waits in a socket read, the JVM says that it runs. So this wait
+  counts as `Running`, not as `Blocked` or `Waiting`. Label the call, and you see how long it takes.
+- **A share is not a saving.** Removing an op that takes 40% of the time can save more, if it also causes work
+  elsewhere. It can save less, if the work moves somewhere else.
+- **It follows coroutines only with `TickSnick` in their context,** see [Coroutines](#coroutines). Without it, a
+  coroutine that suspends inside `op { }` and continues on another thread fails the run. If it continues on the same
+  thread, after other coroutines ran there, their time can go to the wrong op, and often nothing tells you.
+- **It does not notice every mistake in Java.** A fine scope you never close, or a fine handle passed to a coarse call,
+  can give wrong figures without a word, see [From Java](#from-java).
+- **Virtual threads are not fully supported yet.** TickSnick treats each one as an ordinary thread, and follows at most
+  1,024 threads at once. If you have more, the rest are missing from the report, and a warning says how many.
+- **It has limits:** 256 fine ops, 64 coarse ops, and 1,024 threads at once. The report says so when a thread was left
+  out.
+- **On macOS it does not record the CPU clock,** because that needs root. On Windows and Linux it does.
+- **GraalVM Native Image is not supported.** GraalVM as an ordinary JVM is fine.
+
+## Reference
+
+Every line and column of the report is in [docs/report.md](docs/report.md), and what changed in each version in the
+[changelog](CHANGELOG.md).
 
 ### Settings
 
 `Profiler.start()` takes:
 
-- `tickMillis` (1.0): the time between ticks, a tick being one wake-up of the sampler. Sampling every
-  thread takes a few microseconds, so it is set by how many threads there are, not by the resolution
-  you want.
-- `wait` (`SPIN` with 4 or more processors, `PARK` below): how the sampler waits between samples.
-  `SPIN` takes a core and keeps the tick exact. `PARK` and `SLEEP` leave the core free, and the tick
-  grows longer and less regular. The `Setup` line names the one that ran, and the `Sampling` line
-  says what it cost.
-- `jitter` (0.5): each tick moves at random by up to this fraction of a tick either way, so sampling
-  does not fall in step with a loop in the program. Each tick moves on its own, so the ticks keep to
-  `tickMillis` apart on average over any stretch, and a sample counts the time its tick actually
-  stood for, so no figure depends on where the ticks fell.
-- `sampleState` (true): record whether each sampled thread was running or blocked, for `Running` and
-  `Blocked` in the Parallelism lens.
-- `allocations` (false): count the bytes allocated under each coarse op, for the report's `Allocated`
-  columns (the Memory lens, `--lens memory`). It adds about 30 ns to each coarse execution. It needs a JVM
-  that reports them, as HotSpot and OpenJ9 do; on one that does not, the session runs without and the report
-  says so. Work on a virtual thread is not counted: the rows it ran under, and every row above them, read `?`,
-  and a warning says so.
-- `tags` (none): what the run cannot say by itself, see [Tags and setup](#tags-and-setup).
+| setting | default | what it does |
+|---|---|---|
+| `tickMillis` | 1.0 | the time between two samples. Raise it for very many threads |
+| `wait` | `SPIN` with 4 or more processors, else `PARK` | how the sampler waits. `SPIN` keeps a core busy and the tick exact. `PARK` and `SLEEP` leave the core free, and the tick is longer and less regular |
+| `jitter` | 0.5 | moves each sample at random by up to this part of a tick, so that sampling does not fall in step with a loop in your program |
+| `sampleState` | true | records whether each thread was running or blocked, for `Running`, `Blocked` and `Waiting` |
+| `allocations` | false | counts the bytes allocated in each coarse op, for the Memory lens |
+| `tags` | none | see [Tags and setup](#tags-and-setup) |
+
+`allocations` needs a JVM that can count bytes per thread, as HotSpot and OpenJ9 can. On another one the report says
+that it is missing. Work on virtual threads is not counted: the ops it ran in read `?`.
 
 ### From Java
 
-The same jar. In Java a handle is an `int`, and a block is a try-with-resources:
+Java uses the same library, and the examples above show the usual forms. Three things to know:
+
+- **Every handle is an `int`,** for fine and for coarse ops, so the compiler does not notice if you mix them up. Pass a
+  fine op only to `fine`, `enterFine` and `exitFine`, and a coarse op only to the coarse calls. Otherwise the report
+  shows the wrong op.
+- **Open every scope in a `try ( )`.** If you forget to close one, its op stays open. For a coarse op a warning says so,
+  for a fine one nothing does.
+- **Optional arguments go by position,** from the left:
 
 ```java
-static final int BATCH = Profiler.registerCoarse("batch");
-static final int PARSE = Profiler.registerFine("parse");
-
-Profiler.start();
-try (var b = Profiler.coarse(BATCH)) {
-    for (var line : input) try (var p = Profiler.fine(PARSE)) { parse(line); }
-}
-Profiler.stop().save(Path.of("profiles", "baseline"));
-System.out.println(Profile.load(Path.of("profiles", "baseline")).render());
-// The full view, and the brief one with a lens open:
-System.out.println(Profile.load(Path.of("profiles", "baseline")).render(false, View.FULL));
-System.out.println(Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LATENCY)));
+Profiler.start(1.0, WaitStrategy.PARK);
+profile.render(false, View.FULL);                                      // the full view
+Profile.diff(before, after, false, View.BRIEF, Set.of(Lens.LATENCY));  // the brief one, with a lens open
 ```
 
-- A fine and a coarse handle are both `int`, so Java cannot tell them apart. The calls name the
-  kind instead: `fine` and `coarse`, `enterFine`/`exitFine` and `enterCoarse`/`exitCoarse`. Passing
-  one kind to the other's call compiles and reports the wrong op, or throws, for a fine handle
-  past the coarse ones.
-- A fine scope is made for each call, and the JIT removes it where the `try` is compiled, so a hot block
-  allocates nothing. Open every scope in a `try`: a scope never closed leaves its op set, and TickSnick does not
-  find it. A coarse scope is one per op, made at startup; a coarse execution is an object of its own.
-- Strands: `Strand s = Profiler.strand();` (`com.ticksnick.Strand`), then `s.open(QUERY)` and
-  `s.close(QUERY)` from any thread, and `try (var m = s.mount()) { parse(); }` to mount it on a thread:
-  closing `m` is `s.unmount()`. `Profiler.currentStrand()` is the strand mounted on this thread, or null,
-  and `Profiler.currentExecution()` the execution the thread is inside.
-- Keys: `s.close(QUERY, request.id)`, or `Profiler.exitCoarse(QUERY, key)`, keeps the key of a slow execution.
-- `Profiler.fine(LOOKUP, keys.size())` is `op(LOOKUP, times = keys.size) { }`.
-- Families: `LEVEL.get(depth)`, and `Profiler.registerCoarse("resolve", Kind.class)` for an enum.
-- Settings by position, from the left: `Profiler.start(1.0, WaitStrategy.PARK)`.
-- Tags with `Profiler.tag("warmups", 2)` after `start`.
-- `enterFine` and `exitFine` are for a start and an end in two places, as in Kotlin, and not for normal use;
-  a block takes `fine`.
+### Command line
 
-## Runs and profiles
-
-A **profile** is how a program behaves: same code, same workload, same setup. A **run** is one
-measurement of it, what one session leaves behind. One JVM differs from the next: the CPU clock, the
-JIT and the heap layout all vary, and one run cannot say how much. So a profile is built from several
-runs, and on disk it is a folder of them.
-
-- `Profiler.stop()` returns the run. `save(folder)` writes it as a new `.tsr` file in the folder,
-  named by the time. A save never overwrites another run.
-- **A folder holds one profile.** Save a run that differs in code, workload or setup to a new folder.
-  If a run should not count, move it out of the folder. Each run should come from its own JVM.
-- `Profile.load(folder).render()` reports the profile: each figure is the mean of the runs, with its
-  95% interval.
-- `Profile.diff(before, after)` compares two profiles and judges each change on its 95% interval.
-  Which of code, workload or setup differs between the two is the question it answers.
-
-**A report is brief by default**: its tables show the basis - each op's time, its share, how many
-times it ran and the price of one; a certain figure is written without its interval, and a diff is one
-line a row; each table names what it leaves out. The rest are lenses, each a kind of problem, opened one
-by one:
-
-- **Concurrency** - how many executions ran at once, and how much of an op's time something under it ran
-  or everything only waited: for a reply, a free thread or a lock. For work that waits.
-- **Parallelism** - how many threads were inside an op, running or blocked. For work spread over threads.
-- **Memory** - what an op allocated, and the collector's pauses charged to it.
-- **Latency** - the percentiles, the slowest execution, and the keys of the slowest.
-
-`render(lenses = setOf(Lens.LATENCY))` opens one, the same on `diff`, the CLI's `--lens latency`. `render(view = View.FULL)` and `diff(before, after, view = View.FULL)` show every lens
-with every interval; the CLI takes `--view full`. [docs/output.md](docs/output.md), "Two views".
-
-**A report shows every op you labelled.** For fewer rows, give it a filter: `render(filter =
-Filter.of("wall >= 100ms"))`, `diff(before, after, filter = Filter.of("change(wall) <= -5%"))`, the CLI's
-`--filter "wall >= 100ms"`. A row is shown when it may pass - either end of its interval, either side of a diff -
-and every row left out is named under its parent op. [docs/output.md](docs/output.md), "Filtering the rows".
-
-Reports are ASCII. `render(unicode = true)` and `diff(before, after, unicode = true)` print `±`, `µs`,
-`→`, `—`, `…` and `×` instead, for output that is read as Unicode; the CLI takes `--unicode`. On Windows,
-output through a pipe (Gradle, a script) is written in the platform's charset unless the JVM has
-`-Dstdout.encoding=UTF-8`.
-
-A single run renders as a report of its own. It warns that its figures have no interval: one run cannot say
-how sure any of them is. Save at least 3 runs to tell.
-
-## What it costs
-
-On a fast current machine, where a body (TickSnick's unit of CPU work) takes about 25 ns:
-
-- **The sampler takes a core.** With 4 or more processors it spins between samples, so one core is
-  busy for the whole session. A program that leaves a core free loses nothing to it; one that uses
-  every core loses that core. `wait = PARK` frees it and samples less exactly.
-- **A tick holds every thread TickSnick samples.** The sampler reads each thread in about 620 ns a tick
-  (measured with 8), and its work must end within the tick, 1 ms at the default: a tick due before
-  the work ends runs when it ends, and counts the time it stood for. At the ceiling of 1,024 threads that is about 0.64 ms. Strands waiting off
-  thread add to it: 21 million of them (10^6 requests with 20 statements each) took 240-290 us a tick.
-  Past the tick the tick slips: the `Sampling` line names the tick achieved, and nothing warns yet.
-- **A fine label:** about 1 ns a call on its own, about 1.5 ns from Java's `try`, at most 2.5 ns by design. In
-  real code it depends on the code around it: beside other work it is often hidden altogether, behind a wrapper a
-  few ns. A batch label, `op(X, times = n)`, costs one call for its n. `enterFine` and `exitFine`, for a start and
-  an end in two places, cost about 3 ns, and are held to no budget.
-- **A coarse label:** about 45-55 ns an execution, at most 100 ns, and 64 bytes for the execution, which
-  `Allocated` leaves out. Most of it is two `System.nanoTime()` calls, so it costs more where
-  `nanoTime` is slow, as on some VMs.
-  `Allocated` adds about 30 ns, and each registered fine label about 0.5 ns.
-- **A strand:** `strand()` makes one object, and `s.mount { }` costs about 10 ns. An op opened with
-  `s.open` and closed with `s.close` costs about 65 ns, about 20 ns more than in `op { }`.
-- **A coroutine:** with `TickSnick` in its context, about 20 ns more for each suspension and resume, about 40 ns with a
-  coarse op open; about 60 ns more to launch one, and about 110 bytes while it waits.
-- **In the background:** a body timed once a second, under 0.1% of a core; the CPU clock read from the
-  OS once a second, on Windows by a `typeperf` process; and a few ms at `stop()`.
-- **On your program** the cost is per label entered, not per second of work: a fine label on a 50 ns
-  op is about 5% of it. The report warns where a label is under its floor, and when the hooks
-  may add more than 1% to the work inside labels, with the most they can add to the wall time.
-
-## Tags and setup
-
-A run reads its own setup at `start`: the Java version, the JVM, the OS, the CPU, the processors, the
-heap, the collector and the JVM flags that change how it runs: heap, thread stacks, collector,
-processors, memory pages and compiler, and no others, so no path or secret. It cannot see what the program did before `start`,
-or which workload it was given. Tags say that:
-
-```kotlin
-Profiler.start(tags = mapOf("warmups" to 2, "batches" to 3, "roots" to "org.apache.*"))
-Profiler.tag("threads", pool.size)   // known later, or from Java
-```
-
-A report prints both under its warnings. TickSnick warns but does not refuse: when the runs of a
-folder differ in a tag or in the setup, the report lists the values, `warmups: 1, 2; batches: 3..10`,
-and one warning names them. A diff shows what differs between its two profiles, and warns only
-when one of them is mixed. Tags and setup are saved in the `.tsr` file, so nothing secret belongs in a
-tag.
-
-The same from the command line, with the jar and the Kotlin standard library on the classpath:
+Reports and diffs from the command line, with the jar and the Kotlin standard library on the classpath. Both are on
+Maven Central:
 
 ```
 java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli render profiles/baseline
-java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli diff profiles/baseline profiles/presized
+java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli diff profiles/baseline profiles/faster-parser
 java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --lens latency render profiles/baseline
 java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --view full render profiles/baseline
 ```
 
-In a clone of this repository: `./gradlew cli --args="render profiles/baseline"`. Before the verb,
-`--unicode`, `--view brief|full` and `--lens concurrency|parallelism|memory|latency`, once for each lens, in
-any order.
+On Windows, put `;` between the two jars instead of `:`. In a clone of this repository: `./gradlew cli --args="render
+profiles/baseline"`.
 
-## What it does not do
+The options go before `render` or `diff`, in any order:
 
-- **It sees only what you label.** Time outside every label shows as `(no op)`, with no
-  breakdown. Use a stack profiler first to find where to put labels.
-- **A share is not a saving.** An op that takes 40% of the time can be worth far more than
-  40% if removing it would also remove work it causes elsewhere. It can also be worth less, if the
-  work moves somewhere else.
-- **It follows coroutines only with `TickSnick` in their scope's context** (see Threads). Without it, a suspend call
-  inside `op { }` that resumes on another thread fails the run; resumed on the same thread, after other coroutines
-  ran there, their time can go to the wrong op unnoticed.
-- **A virtual thread is followed as a thread of its own**, with a slot of its own, which costs memory when
-  there are many.
-- Up to 256 fine and 64 coarse ops, and up to 1024 threads at once. A thread past that is not sampled, and the
-  report says so; a request it sets down to wait still counts.
-- The CPU clock is recorded on Windows and Linux. On macOS it needs root, so the report says it was
-  not measured.
-- **GraalVM Native Image is not supported.** It compiles the program ahead of time, and much of the
-  JVM's management interface, which TickSnick reads its checks from, is missing or limited there.
-  GraalVM in its usual JIT mode is HotSpot.
-
-## API
-
-A few functions of the API cannot be written with each other: they are the primitives. Every other form is
-written with them, for convenience. All of them are in `com.ticksnick`, and each is one function: an optional
-argument is a default, never a second function.
-
-### Primitives
-
-| primitive | what it does |
+| option | what it does |
 |---|---|
-| `strand(parent = currentExecution())` | makes a strand under an execution, or under nothing |
-| `currentStrand()` | the strand mounted on this thread, or null |
-| `currentExecution()` | the execution this thread is inside |
-| `s.mount()`, `s.unmount()` | mount strand `s` on this thread, and take it off: the work between goes to `s` |
-| `s.open(X)`, `s.close(X, key = null)`, `X` coarse | open and close `X` in strand `s` from any thread, putting `s` on none; `key` as in `exit` |
-| `enter(X)`, `X` coarse | opens the coarse op `X` in the line of work on this thread |
-| `exit(X, key = null)`, `X` coarse | closes it; keeps `key` if the execution is among the slowest, for the report to name |
-| `enterFine(X, times = 1)`, `exitFine(X)` | open and close the fine op `X` on this thread, counted `times` times: for a start and an end in two places, not for normal use |
+| `--view brief\|full` | the [view](#brief-and-full-view), brief by default |
+| `--lens concurrency\|parallelism\|memory\|latency` | opens a [lens](#lenses); repeat it for each lens |
+| `--filter "wall >= 100ms"` | shows only some [rows](#filtering-rows); repeat it for each condition |
+| `--unicode` | prints [Unicode symbols](#unicode-output) |
 
-### Convenient forms
+### Unicode output
 
-Each is defined by a spelling in primitives, and records what that spelling records; it is only written
-shorter, for speed:
+Reports are ASCII. `render(unicode = true)` and `diff(before, after, unicode = true)` print `±`, `µs`, `→`, `—`, `…` and
+`×` instead, for output that is read as Unicode; the CLI takes `--unicode`. On Windows, output through a pipe (Gradle, a
+script) is written in the platform's charset unless the JVM has `-Dstdout.encoding=UTF-8`.
 
-| form | defined as |
+### API
+
+Everything is in `com.ticksnick`. In the tables, `FINE` is a fine op, `COARSE` a coarse one, and `s` a strand. Arguments
+in `[ ]` are optional.
+
+**Register ops,** once, at startup. For fine ops it is `registerFine`, with the same arguments:
+
+| Kotlin | Java | what it does |
+|---|---|---|
+| `Profiler.registerCoarse("name")` | the same | registers one op |
+| `Profiler.registerCoarse("name", arity = 4)` | `Profiler.registerCoarse("name", 4)` | a [family](#families-of-labels) by number |
+| `Profiler.registerCoarse<Kind>("name")` | `Profiler.registerCoarse("name", Kind.class)` | a family by enum |
+
+**Mark ops:**
+
+| Kotlin | Java | what it does |
+|---|---|---|
+| `op(COARSE) { }` | `try (var c = Profiler.coarse(COARSE)) { }` | the block is one execution of the op |
+| `op(COARSE, key = { id }) { }` | `try (var c = Profiler.coarse(COARSE, id)) { }` | the same, with a [key](#naming-the-slowest-executions) |
+| `op(FINE[, times]) { }` | `try (var f = Profiler.fine(FINE[, times])) { }` | the block is one call of the op, or `times` calls |
+| `enter(COARSE)`, `exit(COARSE[, key])` | `Profiler.enterCoarse(COARSE)`, `Profiler.exitCoarse(COARSE[, key])` | the op [starts and ends in different places](#an-op-that-starts-and-ends-in-different-places) |
+| `enterFine(FINE[, times])`, `exitFine(FINE)` | `Profiler.enterFine(FINE[, times])`, `Profiler.exitFine(FINE)` | the same for a fine op |
+| `Profiler.expectBalanced()` | the same | fails the run if this thread has not closed every op it entered |
+
+Close an op the way you opened it: an `exit` inside the `op { }` block of the same op fails the run.
+
+**Strands,** see [Concurrency](#concurrency):
+
+| Kotlin | Java | what it does |
+|---|---|---|
+| `strand()` | `Profiler.strand()` | makes a strand under the op this thread is in |
+| `strand(parent)` | `Profiler.strand(parent)` | makes it under another execution, or under none with `null` |
+| `currentExecution()` | `Profiler.currentExecution()` | the execution this thread is in, or null |
+| `currentStrand()` | `Profiler.currentStrand()` | the strand mounted on this thread, or null |
+| `s.mount { }` | `try (var m = s.mount()) { }` | this thread works for `s` during the block |
+| `s.op(COARSE) { }`, `s.op(FINE) { }` | `mount` and the op, one in the other | mounts `s` and marks the op in one step |
+| `s.mount()`, `s.unmount()` | the same | the same as the block, for two different places |
+| `s.open(COARSE)`, `s.close(COARSE[, key])` | the same | opens and closes an op in `s`, from any thread |
+| `s.opAsync(COARSE) { call }` | `s.opAsync(COARSE, () -> call)` | opens the op, makes the call, and closes the op when its `CompletableFuture` completes |
+
+**Measure,** the same in both languages:
+
+| call | what it does |
 |---|---|
-| `op(X, key = { null }) { body }`, `X` coarse | `enter(X); try { body } finally { exit(X, key()) }`; `key` is read only for the slowest |
-| `op(X, times = 1) { body }`, `X` fine | `enterFine(X, times); try { body } finally { exitFine(X) }` |
-| `s.mount { body }` | `s.mount(); try { body } finally { s.unmount() }` |
-| `s.op(X) { body }` | `s.mount { op(X) { body } }` |
-| `s.opAsync(X) { call }`, `X` coarse | `s.open(X); val reply = try { call } catch (e: Throwable) { s.close(X); throw e }; reply.whenComplete { _, _ -> s.close(X) }` |
+| `Profiler.start([settings])` | starts a session, see [Settings](#settings) |
+| `Profiler.tag(name, value)` | adds a [tag](#tags-and-setup) to the run |
+| `Profiler.stop()` | ends the session and returns the `Run` |
+| `run.save(folder)` | writes the run to a new file in the folder |
+| `Profiler.release()` | frees the place of this thread among the 1,024. Optional, for a thread that is done with its ops |
 
-A block is stricter than its definition in two cases: an `exit(X)` inside `op(X) { }`, or an `exitFine(X)` for a
-fine `X`, fails the run, where the definition would close `X` early; and a mount that is refused leaves `s.mount { }` with nothing
-to unmount, where the definition would unmount.
+**Read,** the same in both languages:
 
-Registering ops, `start` and `stop` are in `Profiler`, which also carries the Java form of every top-level call
-above; a strand's own calls are members of `Strand`.
+| call | what it does |
+|---|---|
+| `Profile.load(folder)` | reads all runs of a folder |
+| `profile.render([unicode, view, lenses, filter])` | the report, as text |
+| `Profile.diff(before, after[, unicode, view, lenses, filter])` | the diff, as text |
+| `Filter.of("wall >= 100ms", ...)` | a [filter](#filtering-rows) of one or more conditions |
 
-## Words
+### Words
 
-The words the report and the API use, each with one meaning. Every column is explained in
-[docs/output.md](docs/output.md).
-
-**Runs**
-- **profile** - how a program behaves: same code, same workload, same setup. On disk, one folder of
-  runs; the report averages them.
-- **run** - one measurement of a profile, from `start()` to `stop()`, saved as one `.tsr` file. Each
-  run needs its own JVM.
-- **diff** - two profiles compared: each figure before and after, and the change.
-- **tag** - a name and a value you set on a run, `warmups: 2`, for what TickSnick cannot see.
+Every column of the report is explained in [docs/report.md](docs/report.md).
 
 **Ops**
-- **op** - something your program does that you labelled. A **label** is its name in the code.
-- **coarse op** - an op timed at each execution, from its start to its end: a request, a query.
-- **fine op** - an op whose calls are counted and whose time is sampled: a lookup, a check.
-- **execution** - one time a coarse op runs. It has a time of its own.
-- **call** - one time a fine op runs. It is counted and has no time of its own.
-- **parent op** - of an op, the op it ran in directly.
-- **child op** - of an op, an op that ran in it directly.
-- **root op** - an op with no parent op and no origin.
-- **fork** - the first op of a strand made under another op: it runs beside that op, its **origin**, not
-  in it. The wall table shows it under its origin, marked `>`, with no
-  `% parent`.
-- **strand** - a line of work that is not a thread's own: made by `strand()` for a request or a task, on a
-  thread while mounted there, and on none while it waits.
-- **line of work** - a strand, or a thread's work outside any strand. An op nests, and closes, in its line
-  of work.
-- **off thread** - a strand on no thread with an op open: a request waiting for its reply, or for a free
-  thread.
-- **primitive** - a function of the API that no other can be written with. Every
-  other form is a **convenient form**: defined by a spelling in primitives, and written shorter. See [API](#api).
+- **op** - something your program does, marked with a **label**.
+- **coarse op** - each execution is timed. **Fine op** - calls are counted, time is sampled. See [Fine or
+  coarse?](#fine-or-coarse)
+- **execution** - a coarse op running once. **Call** - a fine op running once.
+- **parent op, child op, fork** - see [Child ops and forks](#child-ops-and-forks). A fork's **origin** is the op that
+  started it.
+- **root op** - an op inside no other op.
+- **strand** - work that belongs together, on whatever thread it runs. See [What a strand is](#what-a-strand-is).
 
 **Time**
-- **wall time** - time as a clock on the wall measures it.
-- **active time** - wall time less the pauses.
-- **own time** - an op's time outside its child ops, on its own line of work. Its forks take none of it.
-- **thread-time** - time summed over threads, from samples. It is not CPU time.
-- **tick** - one wake-up of the sampler, and the time between two of them: 1 ms by default.
+- **wall time** - time as a clock on the wall measures it. **Active time** - wall time without the pauses.
+- **thread-time** - the time of all threads added up, running or blocked. It is not CPU time.
+- **own time** - an op's time without its child ops. The time of its forks was never part of it.
+- **off thread** - an op is open, but no thread works on it: it waits for a reply, or for a free thread.
+- **tick** - one look of the sampler at all threads, and the time until the next: 1 ms by default.
 
-**Figures**
-- **figure** - a value the report prints: `5.49s`, `100%`, `5,262`. Over several runs, it is their mean.
-- **interval** - a figure's 95% interval: where its true value lies, 95% sure. It comes from how much
-  the runs differ, so a single run has none.
-- **change** - in a diff, a figure after against before: `-24%` for a time, `+5.3pp` for a share.
-- **certain, loose, unknown** - how sure a figure is, by the width of its interval against the figure:
-  up to 20% it is certain and written plain, `6.34s`; up to 100% it is loose and written as its range,
-  `370..560ms`; past that it is unknown, `?`.
-- **small** - a figure all of which is under 1% of the whole it is a part of. It is practically 0, however well it is
-  known, and is written as its limit: `<1%`, `<0.01`, `<13ms`.
+**Runs**
+- **run** - one measurement, from `start()` to `stop()`. **Profile** - several runs of the same thing, in one folder.
+  See [Why several runs](#why-several-runs).
+- **interval** - the range where the true value lies, with 95% certainty.
+- **certain, loose, unknown, small** - how a figure is written, see [Brief and full view](#brief-and-full-view).
+- **diff** - two profiles compared, see [Comparing two versions](#comparing-two-versions).
+- **tag** - a name and a value you set on a run, see [Tags and setup](#tags-and-setup).
 
 **The report**
-- **view** - what a report shows: **brief**, the default, shows the basis and the lenses you open;
-  **full** shows everything.
-- **basis** - what every view shows: time, share, how many times, the cost of one.
-- **lens** - a group of columns you open when it is the problem: Concurrency, Parallelism, Memory, Latency.
-- **filter** - which rows a report shows, by conditions you give, `wall >= 100ms`. Without one, every op is shown.
-- **wall table** - `NESTED WALL TIME`: the tree of ops, in wall time.
-- **own table** - `OWN THREAD-TIME`: each op's own time, in thread-time.
-- **warning** - how to read a result: a figure that may be off, a limit on the whole run, a label in
-  the wrong place.
-- **failure** - a run whose numbers are not a result. The report opens with a banner that says so.
+- **wall table, own table** - see [The two tables](#the-two-tables).
+- **basis** - the columns that are always there: time, share, how many times, the cost of one.
+- **lens** - more columns, for one kind of problem. See [Lenses](#lenses).
+- **view, filter** - which columns and which rows you see. See [Brief and full view](#brief-and-full-view) and
+  [Filtering rows](#filtering-rows).
+- **warning, failure** - a figure may be off; the run is no result. See [Warnings and failed
+  runs](#warnings-and-failed-runs).
 
 ## Contribution
 

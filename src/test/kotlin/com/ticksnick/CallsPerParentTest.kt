@@ -180,6 +180,37 @@ class CallsPerParentTest {
         checkDiff(diffOf(before, after))
     }
 
+    /**
+     * Each form alone in a parent op of its own, and between two ops that call none: a coarse op's boundary moves the
+     * calls only where a fine op was called since the last, so a form that did not say so would lose its calls here.
+     */
+    @Test
+    fun `every form of a fine call is counted under the op it ran in`() {
+        val forms = listOf<Triple<String, Long, () -> Unit>>(
+            Triple("form-block", 1L) { op(rule) { } },
+            Triple("form-block-times", 10L) { op(rule, times = 10) { } },
+            Triple("form-enter", 1L) { enterFine(rule); exitFine(rule) },
+            Triple("form-enter-times", 10L) { enterFine(rule, times = 10); exitFine(rule) },
+            Triple("form-java", 1L) { Profiler.fine(rule).close() },
+            Triple("form-java-times", 10L) { Profiler.fine(rule, 10).close() },
+        )
+        val parents = forms.map { Profiler.registerCoarse(it.first) }
+        Profiler.start()
+        op(batch) {
+            repeat(3) {
+                forms.forEachIndexed { i, form ->
+                    op(parents[i]) { form.third() }
+                    op(cleanup) { }
+                }
+            }
+        }
+        val nodes = Profiler.stop().coarseTree.flatMap { it.flatten() }
+
+        fun callsUnder(name: String) = nodes.single { it.name == name }.calls.getOrElse(rule.id) { 0L }
+        val wanted = forms.associate { it.first to 3 * it.second } + mapOf("batch" to 0L, "cleanup" to 0L)
+        assertEquals(wanted, wanted.mapValues { callsUnder(it.key) })
+    }
+
     @Test
     fun `calls per execution of the parent are exact on every path, whatever the run's size`() {
         val a = run(plans = 10)

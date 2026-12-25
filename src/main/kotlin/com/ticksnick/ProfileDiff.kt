@@ -158,7 +158,7 @@ internal class ProfileDiff(
         headerLines(buildList {
             add(header("Wall time", before.wallTime(), after.wallTime()))
             add(header("  Active", before.active(), after.active()))
-            // No pause on either side is nothing: `Paused 0.00ns -> 0.00ns +0.00ns` said nothing.
+            // No line without a pause on either side: `Paused 0.00ns -> 0.00ns +0.00ns` says nothing.
             if (before.paused().mean > 0 || after.paused().mean > 0) add(
                 header("  Paused", before.paused(), after.paused(), wholes = before.wallTime().mean to after.wallTime().mean)
             )

@@ -131,7 +131,7 @@ internal fun factsLine(runs: List<Map<String, String>>, absent: Map<String, Stri
 internal fun mixedNames(runs: List<Map<String, String>>): List<String> =
     namesIn(runs).filter { name -> runs.map { it[name] }.distinct().size > 1 }
 
-/** `step: naive -> centralEdges; batches: 3 =`: what differs, and with [all] what does not. */
+/** `step: naive -> indexed; batches: 3 =`: what differs, and with [all] what does not. */
 internal fun factsDiffLine(
     before: List<Map<String, String>>, after: List<Map<String, String>>, all: Boolean, absent: Map<String, String> = emptyMap(),
 ): String =

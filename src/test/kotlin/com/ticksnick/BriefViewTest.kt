@@ -61,6 +61,21 @@ class BriefViewTest {
         assertEquals("Lenses not shown: Concurrency, Parallelism, Latency - open one with --lens; $full", after("OWN THREAD-TIME"))
     }
 
+    /** Each table's name stands over `Op`, in its top-left corner, and a rule sets the table off from its notice. */
+    @Test
+    fun `each table has its name in its corner, under a rule`() = folders { before, after ->
+        val b = Profile.load(before)
+        for (text in listOf(b.render(), Profile.diff(b, Profile.load(after)))) {
+            val lines = text.lines()
+            val heads = lines.indices.filter { lines[it].startsWith("Op ") }
+            assertEquals(2, heads.size, text)
+            for ((at, name) in heads.zip(listOf("NESTED WALL TIME", "OWN THREAD-TIME"))) {
+                assertEquals(name, lines[at - 1].substringBefore('|').trim(), text)
+                assertTrue(lines[at - 2].startsWith("---") && '+' in lines[at - 2], text)
+            }
+        }
+    }
+
     /**
      * A lens opened shows its columns in the brief view, after the basis, and the notice names only the ones still
      * closed; with every one open it says so; the full view's says what it is and how to go back. Each says what the

@@ -16,7 +16,7 @@ private const val REQUEST = "sampler-outer"
 private const val STATEMENT = "sampler-inner"
 
 /**
- * **The Parallelism lens of the wall table**: `In flight` and `Thread load [Running Blocked]`, and the `- off thread`
+ * **The Parallelism lens of the wall table**: `Concurrent` and `Thread load [Running Blocked]`, and the `- off thread`
  * row, on plain non-blocking work - requests and statements in contexts of their own, set down off
  * their thread while they wait, as a non-blocking server holds them. No coroutines: the lens is core's.
  *
@@ -268,7 +268,7 @@ class ParallelismLensTest {
 
     /**
      * A batch whose thread waits on its join while two workers run under it reads 1.0 in flight and 3 threads, 2
-     * running and 1 blocked: Thread load nests what is inside, the caller holding its own thread; In flight counts the
+     * running and 1 blocked: Thread load nests what is inside, the caller holding its own thread; Concurrent counts the
      * row's own executions.
      */
     @Test
@@ -323,25 +323,36 @@ class ParallelismLensTest {
     @Test
     fun `threads in no op read their count at once while any is there`() {
         val touch = Profiler.registerFine("lens.touch")
+        val together = CountDownLatch(2)
+        var lastSleep = 0L
+        val from = System.nanoTime()
         Profiler.start()
         // This thread waits inside batch, not in no op, so most of the run has no thread in no op.
         op(batch) {
             Thread.sleep(300)
             val threads = (1..2).map {
                 thread {
+                    together.countDown()
+                    together.await()
                     op(touch) { spinFor(1 * ms) }
                     spinFor(150 * ms)
                 }
             }
             threads.forEach { it.join() }
+            val joined = System.nanoTime()
             Thread.sleep(300)
+            lastSleep = System.nanoTime() - joined
         }
         val p = Profiler.stop()
+        val took = System.nanoTime() - from
 
         val row = p.tableRows().first { it.name == Run.NO_OPERATION }
         assertNear(2.0, row.running, 0.3, "threads running in no op, at once")
         assertTrue(row.concurrency >= row.running, "concurrency ${row.concurrency} under running ${row.running}")
-        assertTrue(row.activeTicks * p.sampleNanos < 300 * ms, "no op's clock time: ${row.activeTicks * p.sampleNanos / ms} ms")
+        // Against the time the run took, not a nominal one: a busy machine can make the threads, or a tick, late. No thread
+        // was in no op in the last sleep, and half of it is left for the edges.
+        val clock = row.activeTicks * p.sampleNanos
+        assertTrue(clock < took - lastSleep / 2, "no op's clock time: ${clock / ms} ms of ${took / ms} ms")
     }
 
     /** A run saved before the time off thread was recorded loads with no off-thread row. */

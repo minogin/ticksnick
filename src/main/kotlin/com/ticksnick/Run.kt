@@ -11,7 +11,7 @@ import kotlin.math.sqrt
 internal const val SPLIT_MARK = "-"
 
 /**
- * Executions at once under which a row reads 1.0, in `In flight` and in what Wall is divided by. Sampled
+ * Executions at once under which a row reads 1.0, in `Concurrent` and in what Wall is divided by. Sampled
  * figures, so a tenth over one is noise rather than work running side by side. See [parallelFigure].
  */
 internal const val PARALLEL_NOISE = 1.1
@@ -84,7 +84,7 @@ internal const val COARSE_BUDGET_BODIES = 4.0
 
 /**
  * The most each registered fine label may add to a coarse execution, in bodies: the pass that moves
- * its calls onto the path they ran under, at every boundary. See `OpSlot.flushCalls`.
+ * its calls onto the path they ran under, at every boundary with a fine call since the last. See `OpSlot.flushCounts`.
  */
 internal const val COARSE_PER_FINE_LABEL_BODIES = 0.024
 
@@ -95,7 +95,7 @@ internal const val COARSE_PER_FINE_LABEL_BODIES = 0.024
 internal const val COARSE_MAX_OVERHEAD = 0.05
 
 /** The most counting allocated bytes may add to a coarse execution, in bodies, when a session asks for it: two reads of the thread's total. */
-internal const val COARSE_ALLOCATIONS_BODIES = 1.28
+internal const val COARSE_ALLOCATIONS_BODIES = 1.45
 
 /** The most all the coarse executions together may cost of the run. */
 internal const val COARSE_MAX_RUN_SHARE = 0.01
@@ -201,7 +201,7 @@ internal fun perParentText(perParent: Double): String = when {
 }
 
 /**
- * **A sampled parallelism as `In flight` prints it, and as a coarse row's Wall is divided by it**, the one
+ * **A sampled parallelism as `Concurrent` prints it, and as a coarse row's Wall is divided by it**, the one
  * rule for both: 1.0 under [PARALLEL_NOISE], so a row that ran one at a time reads 1.0 and never 1.05;
  * NaN where it is not known, a path no sample caught open.
  */
@@ -257,7 +257,7 @@ internal fun intervalRange(low: String, high: String, unit: String): String = if
 
 /**
  * **A change as a range: the one function** for every change range a diff writes, in its tables and its header
- * (docs/output.md, "The diff"). Every number is its real value, and the range runs from the end nearer
+ * (docs/report.md, "The diff"). Every number is its real value, and the range runs from the end nearer
  * zero, the least it moved first, so it shows its direction by its order and takes no `+`: `-8.2..-62%`,
  * `180..300%`, `-0.1..1.5pp`, `5..-40pp`. In Unicode an arrow comes first, `↓-8.2..-62%`, `↑-0.1..1.5pp`: it repeats
  * what the numbers say, for reading a column at a glance. Only a change that moved is written so ([Judged]): [low]
@@ -471,6 +471,14 @@ internal fun leftOpenMessage(label: String, place: String, exit: String = "exit"
             "put `$exit` in a `finally`"
 
 /**
+ * The failure of a fine op's block open as its strand leaves the thread (`fine-left`): a coroutine that suspended
+ * inside it, or an `unmount()` there. A block closes itself, so nothing was missed.
+ */
+internal fun fineLeftMessage(label: String): String =
+    "${code(label)} was still open when its strand left the thread, so time went to the wrong label${sym.dash}" +
+            "a fine op cannot hold a suspend call or an `unmount()`; keep it out, or make ${code(label)} coarse"
+
+/**
  * The failure of a fine op open when another strand came onto its thread (`fine-switch`): `mount`. That
  * strand's time would have gone to it.
  */
@@ -521,8 +529,7 @@ internal fun samplerErrorMessage(e: Throwable): String =
     "the sampler stopped on ${code(e.toString())}, so the rest of the run was not sampled${sym.dash}a TickSnick bug, please report it"
 
 /**
- * The failure of a run saved by a session that went on past [leaks] labels left open, which no session
- * does any more: its figures are false all the same, so it loads as failed. Null for none.
+ * The failure of a run saved by a session that went on past [leaks] labels left open: its figures are false all the same, so it loads as failed. Null for none.
  */
 internal fun leftOpenFailure(leaks: Int): String? =
     if (leaks <= 0) null
@@ -670,7 +677,7 @@ internal fun threeDigits(value: Double): String =
 internal fun percent(value: Double): String = when {
     value.isNaN() -> UNKNOWN
     // Reserved for a real 100: the pair `100% / 0.003%` reads as a contradiction, and the halves of
-    // `Runnable / Wait` are supposed to add up on the page as well as in the arithmetic.
+    // `Running` and `Blocked` are supposed to add up on the page as well as in the arithmetic.
     value >= 100.0 -> "100%"
     value >= 99.95 -> ">99.9%"
     value >= 9.995 -> fixed(value, 1) + "%"
@@ -1334,15 +1341,15 @@ class Run internal constructor(
     /**
      * The whole report as text.
      *
-     * ## ⚠ CHANGING THE OUTPUT? UPDATE `docs/output.md` IN THE SAME COMMIT ⚠
+     * ## ⚠ CHANGING THE OUTPUT? UPDATE `docs/report.md` IN THE SAME COMMIT ⚠
      *
      * Three things say what these numbers mean and they must agree: this method, the legend it
-     * prints at the foot of every report, and [docs/output.md](../../../../../../docs/output.md).
+     * prints at the foot of every report, and [docs/report.md](../../../../../../docs/report.md).
      * The legend stays - a reader with a terminal and no browser needs the short version - so the
      * duplication is deliberate and the drift is the risk.
      *
      * The rule: **a line you add here needs a paragraph there, and a line you reword here needs
-     * that paragraph reworded.** `output.md` carries the same warning pointing back at this file.
+     * that paragraph reworded.** `report.md` carries the same warning pointing back at this file.
      */
     /**
      * Thread-time actually on a CPU inside one execution of [c], on average — **summed over every
@@ -1616,7 +1623,7 @@ class Run internal constructor(
      * The sibling of [labelledOutsideCoarseShare] and the opposite fault. That one is attribution
      * **lost** — work that reached no span — and it is recoverable by wrapping the hand-off. This is
      * attribution **invented**, and it is the direction the whole design is built to avoid, which is
-     * why it is the one thing the sampler stops a session over on its own.
+     * why the report leaves such time out and warns of it.
      */
     internal val staleExecutionShare: Double
         get() = if (coarseSampleHits == 0L) 0.0 else staleExecutionHits.toDouble() / coarseSampleHits
@@ -1636,13 +1643,13 @@ class Run internal constructor(
 
     /**
      * The foot of every report and diff: what the lists under its tables ([wallKeys]) do not say. Every column is explained
-     * in docs/output.md, which the last line names.
+     * in docs/report.md, which the last line names.
      */
     internal fun StringBuilder.renderLegend() {
         appendLine()
         appendLine("HOW TO READ THIS")
         appendLine("  a share is where time went, NOT what removing the op would save")
-        appendLine("  every column explained: docs/output.md")
+        appendLine("  every column explained: docs/report.md")
     }
 
     /**
@@ -1702,9 +1709,9 @@ class Run internal constructor(
         val label: String get() = if (coarse) "$name *" else name
 
         /**
-         * `Thread-time%`: a share of *all* samples, so a share of active time, and the `(no operation)`
+         * `Thread-time%`: a share of *all* samples, so a share of active time, and the `(no op)`
          * row is the rest. Over all samples rather than labelled ones: adding a label moves samples
-         * out of `(no operation)` and nothing else, where a share of labelled samples would move
+         * out of `(no op)` and nothing else, where a share of labelled samples would move
          * every row.
          */
         fun shareOf(): Double = if (allHits == 0L) 0.0 else hits.toDouble() / allHits
@@ -1714,7 +1721,7 @@ class Run internal constructor(
 
         fun perCallNanos(): Double = if (calls == 0L) Double.NaN else hits * sampleNanos / calls
 
-        /** `Concurrency`: threads inside at once, averaged over the ticks where any were. NaN when never seen. */
+        /** `Thread load`: threads inside at once, averaged over the ticks where any were. NaN when never seen. */
         val concurrency: Double get() = if (activeTicks <= 0L) Double.NaN else hits.toDouble() / activeTicks
 
         /** Of [concurrency], the threads runnable: `Running`. `Blocked` is the rest. */

@@ -363,8 +363,8 @@ class CoarseTest {
         val c = stat(count = 10, sumNanos = 10_000_000, hits = 100, running = 100, instanceTicks = 100)
         val text = report(listOf(c)).render()
         assertTrue("NOT CPU" in text, "the traps are not printed")
-        assertTrue("every column explained: docs/output.md" in text, "there is no way to find the rest")
-        // The reference half is the long part, and it is in output.md.
+        assertTrue("every column explained: docs/report.md" in text, "there is no way to find the rest")
+        // The reference half is the long part, and it is in report.md.
         assertTrue("noise is 1/sqrt(hits)" !in text, "the full legend printed by default")
         // The legend section itself.
         val legendLines = text.lines().dropWhile { !it.startsWith("HOW TO READ THIS") }
@@ -377,7 +377,7 @@ class CoarseTest {
         val c = stat(count = 10, sumNanos = 10_000_000, hits = 100, running = 100, instanceTicks = 100)
         val text = report(listOf(c)).render()
         assertTrue("it is NOT CPU time" in text, "the traps went missing: $text")
-        assertTrue("every column explained: docs/output.md" in text, text)
+        assertTrue("every column explained: docs/report.md" in text, text)
     }
 
     private fun stat(
@@ -426,6 +426,29 @@ class CoarseTest {
         // Time, Share, Work, Cost, then Concurrency: Wall, % parent, Executions and Per parent, Mean, and Concurrent first.
         assertTrue(Regex("""branch\s+\|\s+3\.53s\s+\|\s+88%\s+\|\s+800\s+4\s+\|\s+\S+\s+\|\s+3\.4\b""").containsMatchIn(text), text)
         assertTrue(Regex("""leaf\s+\|\s+2\.47s\s+\|\s+70%\s+\|\s+2,400\s+3\s+\|""").containsMatchIn(text), text)
+    }
+
+    /**
+     * A second of Wall, and each kind of row marked `-` over it: by 1%, the samples' resolution, it reads the Wall; by
+     * 3%, more than that explains, it stays as read.
+     */
+    @Test
+    fun `a part of an op's own time a little over its wall reads the wall`() {
+        val second = 1_000_000_000L
+        fun of(ticks: Long, off: Long, pausedNanos: Long) = CoarseNode(
+            0, "req", 1, second, second, second, Spans(), 0, 0, LongArray(MAX_OPERATIONS + 1), 0, emptyList(), offOwnTicks = off,
+            ownFine = LongArray(MAX_OPERATIONS + 1).also { it[NO_OP_INDEX] = ticks },
+            ownFineCovered = LongArray(MAX_OPERATIONS + 1).also { it[NO_OP_INDEX] = ticks },
+            ownFineRunning = LongArray(MAX_OPERATIONS + 1).also { it[NO_OP_INDEX] = ticks },
+            ownPausedNanos = pausedNanos,
+        )
+        fun wall(n: CoarseNode): Double =
+            report(listOf(stat(count = 1, sumNanos = second, hits = 0, running = 0)), tree = listOf(n)).ownRowsOf(n)!!.first().wallNanos
+        for ((ticks, read) in listOf(1_010L to 1.0e9, 1_030L to 1.03e9)) {
+            assertEquals(read, wall(of(ticks, 0, 0)), 1e4, "unlabelled, $ticks ticks")
+            assertEquals(read, wall(of(0, ticks, 0)), 1e4, "off thread, $ticks ticks")
+            assertEquals(read, wall(of(0, 0, ticks * 1_000_000)), 1e4, "paused, $ticks ms")
+        }
     }
 
     /**
@@ -649,7 +672,7 @@ class CoarseTest {
     fun `the floor rises with the fine labels registered`() {
         assertEquals(100.48, coarseFlatFloorBodies(1), 1e-9)
         assertEquals(220.0, coarseFlatFloorBodies(250), 1e-9)
-        assertEquals("Allocated adds 650ns, 20 fine labels add 250ns", coarseFloorRaised(20, true))
+        assertEquals("Allocated adds 750ns, 20 fine labels add 250ns", coarseFloorRaised(20, true))
     }
 
     @Test
@@ -715,8 +738,8 @@ class CoarseTest {
     // --- the Allocated column ---------------------------------------------------------
 
     /**
-     * 3.2 us clears 100.48 bodies at the default body, 2.51 us recommended as 3.0 us, and not 126.08,
-     * 3.15 us recommended as 3.5 us: the same operation, the same run, one setting apart.
+     * 3.2 us clears 100.48 bodies at the default body, 2.51 us recommended as 3.0 us, and not 129.48,
+     * 3.24 us recommended as 3.5 us: the same operation, the same run, one setting apart.
      */
     @Test
     fun `counting allocations flags an operation the floor would otherwise pass`() {
@@ -727,7 +750,7 @@ class CoarseTest {
         assertEquals(listOf("req"), counted.coarseTooSmall().map { it.name })
         val text = counted.render()
         assertTrue(
-            "`req`: its executions, 3.20us on average, are shorter than the recommended 3.5us (Allocated adds 650ns, 1 fine label adds 15ns)" in text,
+            "`req`: its executions, 3.20us on average, are shorter than the recommended 3.5us (Allocated adds 750ns, 1 fine label adds 15ns)" in text,
             "the floor does not say what raises it: $text"
         )
     }
@@ -917,7 +940,7 @@ class CoarseTest {
     }
 
     /**
-     * A blank cell is a column that does not apply to the row. `In flight` prints what Wall is divided by - 2.5 for a
+     * A blank cell is a column that does not apply to the row. `Concurrent` prints what Wall is divided by - 2.5 for a
      * fork, 1.0 for executions one at a time, a sampled 1.05 included - and is `?` where no sample caught the op open:
      * it exists, and is unknown. A pause prints, and no pause prints `0`: a zero for certain.
      */
@@ -968,7 +991,7 @@ class CoarseTest {
         assertEquals("", row.padEnd(header.length).substring(from).trim(), row)
     }
 
-    /** A diff prints each side's figure as a report does: a `Per parent` of 1 and an `In flight` of 1.0 on both sides, `=` between. */
+    /** A diff prints each side's figure as a report does: a `Per parent` of 1 and a `Concurrent` of 1.0 on both sides, `=` between. */
     @Test
     fun `a diff shows both sides' usual figures`() {
         fun side(stepNanos: Long): Run {

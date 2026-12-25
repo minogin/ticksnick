@@ -18,6 +18,7 @@ import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The step every case here runs at, the default: 1 ms. */
@@ -42,6 +43,10 @@ private const val HELD_OPEN = 100
 private const val HOLD_MS = 10L
 private const val HELD_OPEN_MS = 100L
 
+/** The session stopped with its sampler behind: the hold, longer than the session, and the work in it, in ms. */
+private const val STOP_HOLD_MS = 10_000L
+private const val BEHIND_MS = 30L
+
 /** The short executions inside a held-back tick's gap: how long each, in microseconds, and how much of the gap they fill. */
 private const val SHORT_IN_GAP_US = 200L
 private const val GAP_FILLED = 0.8
@@ -54,6 +59,11 @@ private const val HANDED_STRANDS = 64
 private const val HANDING_THREADS = 8
 private const val TURN_US = 50L
 private const val HANDING_MS = 1000L
+
+/** The handed strands with forks at work: how many, the threads, and how long the forks get to start, in ms. */
+private const val HANDED_WITH_FORKS = 8
+private const val FEW_HANDING_THREADS = 2
+private const val FORKS_START_MS = 20L
 
 /**
  * The most the many short waits may read off, on average per wait, in steps. Each wait's error is a step or less
@@ -379,6 +389,29 @@ class SampledTimeTest {
     }
 
     /**
+     * A session that stops while the sampler is behind: the gap since its last tick holds an op's work, and another's
+     * wait on no thread. Both read their time, the work as running: the session's end is a late tick of its own.
+     */
+    @Test
+    fun `a session stopped while its sampler is behind counts the time since its last tick`() {
+        val held = CountDownLatch(1)
+        holdTick = { k -> if (k == 20L) (STOP_HOLD_MS * 1_000_000).also { held.countDown() } else 0L }
+        Profiler.start()
+        held.await()
+        val s = strand(null)
+        s.open(query)
+        op(work) { busy(BEHIND_MS) }
+        s.close(query)
+        val run = Profiler.stop()
+        assertNull(run.failure)
+        val worked = run.coarseTree.single { it.name == "sampled-work" }
+        val waited = run.coarseTree.single { it.name == "sampled-query" }
+        close(worked.spanSumNanos.toDouble(), worked.inclusiveHits * run.sampleNanos, ENDS, "the work")
+        close(worked.spanSumNanos.toDouble(), worked.runningInclusiveHits * run.sampleNanos, ENDS, "the work, running")
+        close(waited.spanSumNanos.toDouble(), waited.offOwnTicks * run.sampleNanos, ENDS, "the wait")
+    }
+
+    /**
      * Strands handed between threads as a pool hands coroutines: 64 queries open in strands of their own, taken up
      * from a queue by 8 threads in turns of 50 us. Each query counts once a tick, on a thread or on no thread, so the
      * queries read the time they were open: a strand that moves while the sampler reads the threads is neither
@@ -412,6 +445,50 @@ class SampledTimeTest {
         val run = Profiler.stop()
         val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
         val allowed = HANDED_STRANDS * ENDS
+        close(q.spanSumNanos.toDouble(), q.instanceTicks * run.sampleNanos, allowed, "the queries' ticks, summed")
+        close(q.spanSumNanos.toDouble(), (q.ownFineCovered.sum() + q.offOwnTicks) * run.sampleNanos, allowed, "the queries, on a thread and off")
+    }
+
+    /**
+     * The same, each query with a fork at work on a thread of its own all along. The walk finds the query open under its
+     * fork, and that says nothing of where its own strand is: its own time, on a thread and off, is still all of the
+     * time it was open.
+     */
+    @Test
+    fun `strands handed between threads keep their own time while forks of theirs work`() {
+        val queue = ConcurrentLinkedQueue<Strand>()
+        val done = AtomicBoolean(false)
+        Profiler.start()
+        op(batch) {
+            val sent = List(HANDED_WITH_FORKS) { strand().also { it.open(query) } }
+            // The forks first, so that the walk comes to their threads before those the queries are handed between.
+            val forks = sent.map { s ->
+                val fork = s.mount { strand() }
+                thread { fork.op(work) { while (!done.get()) onSpinWait() } }
+            }
+            Thread.sleep(FORKS_START_MS)
+            queue.addAll(sent)
+            val threads = List(FEW_HANDING_THREADS) {
+                thread {
+                    while (!done.get()) {
+                        val s = queue.poll() ?: continue
+                        s.mount {
+                            val end = System.nanoTime() + TURN_US * 1000
+                            while (System.nanoTime() < end) onSpinWait()
+                        }
+                        queue.add(s)
+                    }
+                }
+            }
+            Thread.sleep(HANDING_MS)
+            done.set(true)
+            (threads + forks).forEach { it.join() }
+            sent.forEach { it.close(query) }
+        }
+        val run = Profiler.stop()
+        assertNull(run.failure)
+        val q = run.coarseTree.first { it.name == "sampled-batch" }.children.first { it.name == "sampled-query" }
+        val allowed = HANDED_WITH_FORKS * ENDS
         close(q.spanSumNanos.toDouble(), q.instanceTicks * run.sampleNanos, allowed, "the queries' ticks, summed")
         close(q.spanSumNanos.toDouble(), (q.ownFineCovered.sum() + q.offOwnTicks) * run.sampleNanos, allowed, "the queries, on a thread and off")
     }

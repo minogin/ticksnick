@@ -24,15 +24,14 @@ enum class View {
  */
 enum class Lens {
     /**
-     * How its work waits, apart from threads: how many of it were open at once, the share of its time when something
-     * under it ran, the rest, when it only waited, and how much shorter its forks' waiting could be had they all waited
-     * together.
+     * How its work waits, apart from threads: how many of it were open at once, the share of its time when nothing under
+     * it ran, and how short its forks' waiting could be had they all waited together, as a share of how long it was.
      */
     CONCURRENCY,
 
     /**
-     * How an operation spreads over threads: how many threads were inside it, running or blocked, the most at
-     * once, and how many ever ran it.
+     * How an operation spreads over threads: how many threads were inside it on average, running or blocked, and the
+     * most at once.
      */
     PARALLELISM,
 

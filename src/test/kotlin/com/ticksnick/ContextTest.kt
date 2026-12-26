@@ -493,6 +493,7 @@ class ContextTest {
 
     @Test
     fun `an unnamed virtual thread is named by its id`() {
+        needsVirtualThreads()
         val a = Profiler.registerCoarse("ctx:vt-a")
         val b = Profiler.registerCoarse("ctx:vt-b")
         var id = 0L
@@ -652,6 +653,7 @@ class ContextTest {
 
     @Test
     fun `15 virtual threads follow the rule as any thread does`() {
+        needsVirtualThreads()
         val search = Profiler.registerCoarse("ctx:15search")
         val shard = Profiler.registerCoarse("ctx:15shard")
         val pool = Executors.newVirtualThreadPerTaskExecutor()

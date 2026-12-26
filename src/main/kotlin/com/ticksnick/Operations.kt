@@ -126,7 +126,7 @@ class FineScope internal constructor(private val slot: OpSlot, private val id: I
      */
     override fun close() {
         val s = slot
-        if (s.threadId != Thread.currentThread().threadId()) {
+        if (s.threadId != currentThreadId()) {
             Profiler.stray(Profiler.strayFine, id)
             return
         }

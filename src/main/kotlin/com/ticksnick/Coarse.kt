@@ -818,7 +818,7 @@ internal inline fun OpSlot.openCoarse(type: Int, byEnter: Boolean = false): Exec
  */
 @PublishedApi
 internal inline fun OpSlot.closeOp(ctx: Execution, recorded: (CoarsePath?, Long) -> Unit = { _, _ -> }) {
-    val s = if (Thread.currentThread().threadId() == threadId) this else Profiler.slot()
+    val s = if (currentThreadId() == threadId) this else Profiler.slot()
     if (s.context.kind == MADE) s.holdTop(ctx.type, opened = false)
     if (s.executionOpaque() === ctx && ctx.context === s.context) s.closeCoarse(ctx, recorded)
     else Profiler.opClosedWrong(s, ctx, moved = s !== this)

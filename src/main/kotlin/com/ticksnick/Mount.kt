@@ -53,8 +53,8 @@ internal fun Strand.describe(): String = when (kind) {
  */
 internal fun describeThread(t: Thread?): String = when {
     t == null -> "a thread that has ended"
-    !t.isVirtual -> "thread ${code(t.name)}"
-    t.name.isEmpty() -> "virtual thread #${t.threadId()}"
+    !isVirtual(t) -> "thread ${code(t.name)}"
+    t.name.isEmpty() -> "virtual thread #${t.id}"
     else -> "virtual thread ${code(t.name)}"
 }
 
@@ -151,7 +151,7 @@ internal fun OpSlot.sampledContext(top: Strand): Strand {
 /** Takes [c] off this thread at the end of a `mount { }` block, on the thread it began on. See [takeOff]. */
 @PublishedApi
 internal fun OpSlot.unmount(c: Strand) {
-    if (Thread.currentThread().threadId() != threadId) {
+    if (currentThreadId() != threadId) {
         // A coroutine moved the block to another thread: this slot is not that thread's to write.
         Profiler.failMoved(c, this)
         return

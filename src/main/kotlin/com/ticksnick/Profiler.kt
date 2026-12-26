@@ -144,7 +144,7 @@ internal class OpSlot(
      * the one final-field-like initialisation already gives the sampler.
      */
     @JvmField
-    val threadId: Long = Thread.currentThread().threadId()
+    val threadId: Long = currentThreadId()
 
     /**
      * The owning thread, weakly, so the sampler can ask what state it is in.

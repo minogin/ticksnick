@@ -2,6 +2,14 @@ import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
+/** The Java that builds, and runs the tests unless `-PtestJava` says another. */
+val buildJava = 21
+
+/** The oldest Java a user may run on. */
+val oldestJava = 17
 
 plugins {
     kotlin("jvm") version "2.4.10"
@@ -19,9 +27,25 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
-// Compiled against Java 21, so an API added after 21 fails here and not at a user's run time.
 kotlin {
-    jvmToolchain(21)
+    jvmToolchain(buildJava)
+}
+
+// Both modules are compiled for the oldest Java supported, and their main code against its API, so one added later fails here
+// and not at a user's run time. The tests see the build's Java, for virtual threads; on an older one those tests are skipped.
+// `-PtestJava=17` runs the tests on that Java.
+allprojects {
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        tasks.withType<KotlinCompile>().configureEach {
+            compilerOptions.jvmTarget.set(JvmTarget.fromTarget("$oldestJava"))
+            if (name == "compileKotlin") compilerOptions.freeCompilerArgs.add("-Xjdk-release=$oldestJava")
+        }
+        tasks.withType<JavaCompile>().configureEach { options.release.set(oldestJava) }
+        val launcher = extensions.getByType<JavaToolchainService>().launcherFor {
+            languageVersion.set(JavaLanguageVersion.of(providers.gradleProperty("testJava").getOrElse("$buildJava")))
+        }
+        tasks.withType<Test>().configureEach { javaLauncher.set(launcher) }
+    }
 }
 
 tasks.named<Jar>("jar") {

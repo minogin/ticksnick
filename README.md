@@ -69,7 +69,7 @@ change how you use it: put the label around your call, or in the callbacks the l
 
 ## Installation
 
-TickSnick is one library for Kotlin and Java, on Maven Central. It needs Java 21 or later. The Kotlin standard library
+TickSnick is one library for Kotlin and Java, on Maven Central. It needs Java 17 or later, and Java 21 up to version 0.10.0. The Kotlin standard library
 comes with it automatically, so a Java project needs nothing else from Kotlin.
 
 **Gradle**

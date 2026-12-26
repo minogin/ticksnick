@@ -2,6 +2,10 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
+## Unreleased
+
+- **Java 17 is enough,** where 21 was needed: the same artifacts, for `ticksnick` and `ticksnick-co` alike.
+
 ## 0.10.0 - 2026-12-25
 
 - **The README is written anew,** for Java as well as Kotlin: labels, the report, threads, async calls and coroutines, runs and

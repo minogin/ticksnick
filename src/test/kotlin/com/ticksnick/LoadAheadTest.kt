@@ -141,7 +141,10 @@ class LoadAheadTest {
                     val name = e.getClass(field)?.name ?: return@mapNotNull null
                     val program = thread == "Test worker" || thread.startsWith(PROGRAM_THREAD)
                     val ours = name.startsWith("com.ticksnick.") && !name.startsWith(LoadAheadTest::class.java.name)
-                    if (!(thread == "sampler" || program && ours)) return@mapNotNull null
+                    // On the program's threads, only a class made anew: before Java 21 a `ClassLoad` is also a loaded class
+                    // looked up by its loader, at each class's first use in the program.
+                    val made = e.eventType.name == "jdk.ClassDefine"
+                    if (!(thread == "sampler" || program && ours && made)) return@mapNotNull null
                     // Where the class is first needed: the innermost TickSnick frame.
                     val at = e.stackTrace?.frames?.firstOrNull { f -> f.method.type.name.startsWith("com.ticksnick.") && "\$\$" !in f.method.type.name }
                     "$name on $thread" + (at?.let { f -> ", at ${f.method.type.name.substringAfterLast('.')}.${f.method.name}:${f.lineNumber}" } ?: "")

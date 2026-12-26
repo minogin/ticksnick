@@ -112,6 +112,7 @@ class AllocationsTest {
      */
     @Test
     fun `bytes on a virtual thread are not known, never 0`() {
+        needsVirtualThreads()
         Profiler.start(allocations = true)
         repeat(3) {
             op(outer) {

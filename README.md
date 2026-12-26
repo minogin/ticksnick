@@ -696,7 +696,7 @@ belong together, on whatever thread they run. Some examples:
 So a strand is not a thread. One thread works on many strands, one after another, and one strand can move over many
 threads.
 
-TickSnick cannot see strands by itself, except for [coroutines](#coroutines): there `ticksnick-co` makes them for you.
+TickSnick sees two kinds of strand by itself: virtual threads, and [coroutines](#coroutines) with `ticksnick-co`.
 Everywhere else you mark them:
 
 1. **Make** a strand **in the caller**, before you hand the work over: `val s = strand()`. It remembers the coarse op

@@ -161,6 +161,10 @@ internal class OpSlot(
     val thread: java.lang.ref.WeakReference<Thread> =
         java.lang.ref.WeakReference(Thread.currentThread())
 
+    /** Whether the thread is virtual: one that waits is on no platform thread, and the sampler counts it off thread. */
+    @JvmField
+    val virtual: Boolean = isVirtual(Thread.currentThread())
+
     /**
      * Whether the thread is one of kotlinx-coroutines' pool threads: a coarse label opened at the top of
      * one with only the thread's own context on it ran in a coroutine TickSnick does not follow, which the
@@ -1952,7 +1956,7 @@ object Profiler {
             calls = n.calls ?: LongArray(MAX_OPERATIONS),
             forkFine = n.forkFine ?: LongArray(0), forkFineCovered = n.forkFineCovered ?: LongArray(0),
             forkFineRunning = n.forkFineRunning ?: LongArray(if (n.forkFine == null) 0 else MAX_OPERATIONS + 1), forkCalls = n.forkCalls ?: LongArray(0),
-            ownPausedNanos = n.ownPausedNanos,
+            ownPausedNanos = n.ownPausedNanos, fineOff = n.fineOff ?: LongArray(0),
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),

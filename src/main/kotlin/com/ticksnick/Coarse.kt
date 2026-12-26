@@ -528,6 +528,11 @@ internal class CoarsePath(
     /** Of [ownFine], the samples whose thread was runnable. */
     @JvmField var ownFineRunning: LongArray? = null
     /**
+     * Time an execution on this path waited off thread with a fine op open, by fine label: only a virtual thread can, and
+     * that wait is in [offOwnTicks], none of it the fine op's. Null where there was none. See `Kind.FINE_WAITED`.
+     */
+    @JvmField var fineOff: LongArray? = null
+    /**
      * Fine ops, and last work in no op, of forks of an execution on this path that have no coarse op of their own open: their samples, one per
      * execution per tick of those, the runnable ones, and their calls. They run beside the execution, not in it, so
      * none of it is in [ownFine]. See `Run.forkRowsOf`.
@@ -654,6 +659,7 @@ internal class CoarsePath(
             for (i in f.indices) f[i] += or[i]
         }
         ownPausedNanos += o.ownPausedNanos
+        fineOff = added(fineOff, o.fineOff)
         forkFine = added(forkFine, o.forkFine)
         forkFineCovered = added(forkFineCovered, o.forkFineCovered)
         forkFineRunning = added(forkFineRunning, o.forkFineRunning)
@@ -702,6 +708,7 @@ internal class CoarsePath(
         ownFine?.fill(0L)
         ownFineCovered?.fill(0L)
         ownFineRunning?.fill(0L)
+        fineOff?.fill(0L)
         calls?.fill(0L)
         forkFine?.fill(0L)
         forkFineCovered?.fill(0L)

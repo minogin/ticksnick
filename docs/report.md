@@ -58,8 +58,10 @@ batch                          |  1.25s |          |         20              | 6
 
 - **The rows marked `-` add up to the op's own time,** the time outside its coarse child ops. They are sampled and
   `Wall` is timed, so the sum may be a few percent off.
-- **A thread that waits is `- unlabelled`, not `- off thread`.** In the example, `batch` holds its thread the whole time
+- **A platform thread that waits is `- unlabelled`, not `- off thread`.** In the example, `batch` holds its thread the whole time
   only to wait for the requests: its `- unlabelled` row has 1.0 `Blocked`.
+- **A virtual thread that waits is `- off thread`,** like a coroutine: it holds no platform thread meanwhile. Before Java 24
+  one that waits inside `synchronized` does hold it, and reads `- off thread` all the same.
 - **A fork without a coarse op** has a `>` row for each fine op it ran.
 - **Every op you labelled has its row,** however small. For fewer rows, use a [filter](#filters).
 - **Text in brackets after the name** is a fact about the row: `(2 parents)` means that the op has two rows in the tree,
@@ -361,6 +363,7 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 | `its calls are shorter than the recommended 50ns` | the label is a visible part of the op's time | label the loop around the calls, with `times = n`, or remove the label |
 | `its executions ... are shorter than the recommended 3.0us` | the op is too short to be timed one by one | register it fine |
 | `timing its executions costs ... of the run` | they are too short and too many | register it fine, or label a batch of them |
+| `it waited on virtual threads for ...` | a fine op waited, for a lock or a reply. The wait is in the `- off thread` row of the coarse op around it, not in the fine op's | register it coarse |
 | `of its time is in calls longer than ...` | a fine op has long calls, and its time per call hides them | register it coarse |
 | `of the fine ops' time ... ran inside no coarse op` | often a task on another thread that TickSnick cannot tie to your op | make a [strand](../README.md#tasks-started-inside-an-op) for the task. If no coarse op should be there, it is fine |
 | `at the top of a coroutine pool thread` | a coroutine was started without `TickSnick` in its context | add it, see [Coroutines](../README.md#coroutines) |

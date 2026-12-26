@@ -239,6 +239,8 @@ internal object RunStore {
             if (n.forkFineRunning.isNotEmpty()) sparse(k + "forkFineRunning", n.forkFineRunning)
             if (n.forkCalls.isNotEmpty()) sparse(k + "forkCalls", n.forkCalls)
             if (n.ownPausedNanos > 0) line(k + "ownPausedNanos", n.ownPausedNanos)
+            // Only where a virtual thread waited inside a fine op.
+            if (n.fineOff.any { it > 0 }) sparse(k + "fineOff", n.fineOff)
             if (n.allocated != 0L) line(k + "allocated", n.allocated)
             if (n.allocatedUnknown) line(k + "allocatedUnknown", true)
             // Only where there are any; a node without these lines loads with none.
@@ -399,6 +401,7 @@ internal object RunStore {
                 forkFineRunning = if (k + "forkFineRunning" in m) sparse(k + "forkFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
                 forkCalls = if (k + "forkCalls" in m) sparse(k + "forkCalls", MAX_OPERATIONS) else LongArray(0),
                 ownPausedNanos = m[k + "ownPausedNanos"]?.toLong() ?: 0L,
+                fineOff = if (k + "fineOff" in m) sparse(k + "fineOff", MAX_OPERATIONS + 1) else LongArray(0),
                 // Optional: only a session that counted them has any.
                 allocated = m[k + "allocated"]?.toLong() ?: 0L,
                 allocatedUnknown = m[k + "allocatedUnknown"]?.toBoolean() ?: false,

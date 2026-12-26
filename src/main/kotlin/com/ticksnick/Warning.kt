@@ -121,6 +121,10 @@ internal enum class Kind(val text: (List<String>) -> String) {
         "${g[0]} runs both nested in ${g[1]} and as a fork of it, so it has two rows under ${g[1]}, the fork marked `$FORK_MARK`, " +
                 "and only the other has a `% parent`${sym.dash}if they are the same work, start them the same way"
     }),
+    FINE_WAITED({ g ->
+        "${g[0]}: it waited on virtual threads for ${g[1]} of the time of ${g[2]}, which shows that wait as `- off thread`${sym.dash}" +
+                "a fine op must not wait; register it coarse: ${g[3]}"
+    }),
     LONG_CALLS({ g ->
         "${g[0]}: ${g[1]} of its time is in calls longer than ${g[2]}, which its time per call hides${sym.dash}register it coarse: ${g[3]}"
     }),

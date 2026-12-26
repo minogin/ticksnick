@@ -1203,8 +1203,9 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
   thread, after other coroutines ran there, their time can go to the wrong op, and often nothing tells you.
 - **It does not notice every mistake in Java.** A fine scope you never close, or a fine handle passed to a coarse call,
   can give wrong figures without a word, see [From Java](#from-java).
-- **Virtual threads are not fully supported yet.** TickSnick treats each one as an ordinary thread, and follows at most
-  1,024 threads at once. If you have more, the rest are missing from the report, and a warning says how many.
+- **Virtual threads are not fully supported yet.** The time one waits is `- off thread`, as a
+  coroutine's is, but TickSnick follows at most 1,024 threads at once, virtual ones too. If you have more, the rest are
+  missing from the report, and a warning says how many.
 - **It has limits:** 256 fine ops, 64 coarse ops, and 1,024 threads at once. The report says so when a thread was left
   out.
 - **On macOS it does not record the CPU clock,** because that needs root. On Windows and Linux it does.

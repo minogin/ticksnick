@@ -827,7 +827,68 @@ internal class Sampler(
         suspects.clear()
         seen.clear()
         net()
+        if (sampleState) followVirtual()
         offNanos += System.nanoTime() - t0
+    }
+
+    // A virtual thread that waits is on no platform thread, so the line of work it runs waits on none, as a suspended
+    // coroutine's does: the tables hold it until the thread runs again. The JVM tells nobody when a virtual thread
+    // stops or goes on, so its state is read, before each walk: at every tick a virtual thread runs or waits, once.
+
+    /** The virtual threads that wait this tick, by slot index: the walk passes them by. */
+    private val away = arrayOfNulls<OpSlot>(MAX_SLOTS)
+
+    /** What the tables hold for each of them: its top strand, or its own context, with an execution open. */
+    private val awayStrand = arrayOfNulls<Strand>(MAX_SLOTS)
+
+    /**
+     * Brings the tables up to date with the virtual threads: what is open on each that waits, and nothing any more for
+     * one that runs again, has ended, or has another strand on top. A thread whose chain changed while it was read ran
+     * meanwhile, and counts as running.
+     */
+    private fun followVirtual() {
+        for (i in 0 until Profiler.slotCeiling()) {
+            val s = Profiler.slotAt(i)
+            val old = awayStrand[i]
+            away[i] = null
+            if (old == null && (s == null || !s.virtual)) continue
+            var c: Strand? = null
+            var top: Execution? = null
+            if (s != null && s.virtual) {
+                val before = s.changesAcquire()
+                val owner = s.thread.get()
+                if (owner != null && owner !== stopping && owner.isAlive && owner.state != State.RUNNABLE) {
+                    val fine = s.getOpaque()
+                    val on = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
+                    val x = Strand.INNERMOST.getOpaque(on) as Execution?
+                    VarHandle.loadLoadFence()
+                    if (s.changesOpaque() == before) {
+                        away[i] = s
+                        if (x != null && x !== on.bottom && !x.isClosed()) {
+                            c = on
+                            top = x
+                            if (fine >= 0) countFineOff(x, fine)
+                        }
+                    }
+                }
+            }
+            if (old != null && old !== c) {
+                awayStrand[i] = null
+                // A strand taken off the thread may wait on none; a thread's own work never leaves it.
+                count(old, if (old.kind == MADE) waitingIn(old) else null)
+            }
+            if (c != null) {
+                awayStrand[i] = c
+                count(c, top)
+            }
+        }
+    }
+
+    /** Notes that [x] waits off thread with the fine op [f] open in it: see `CoarsePath.fineOff`. */
+    private fun countFineOff(x: Execution, f: Int) {
+        val node = x.path ?: return
+        val off = node.fineOff ?: LongArray(MAX_OPERATIONS + 1).also { node.fineOff = it }
+        off[f] += tickW
     }
 
     /** The slot whose list and log come [i]th of [ceiling] + 1: the threads' slots, then [Profiler.stray]. */
@@ -904,8 +965,10 @@ internal class Sampler(
      * is on a thread or done, in place of what they count for it. Reads the context itself, so a line read
      * twice, late, or after a later one does no harm. True if the tables were wrong.
      */
-    private fun reconcile(c: Strand): Boolean {
-        val now = waitingIn(c)
+    private fun reconcile(c: Strand): Boolean = count(c, waitingIn(c))
+
+    /** Has the tables count [now] open in [c], null for nothing, in place of what they count for it. True if that changed them. */
+    private fun count(c: Strand, now: Execution?): Boolean {
         val old = counted(c)
         if (now === old) return false
         if (old != null) offChain(old, c.bottom, -1)
@@ -919,9 +982,13 @@ internal class Sampler(
         return true
     }
 
-    /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
+    /**
+     * The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. On a virtual
+     * thread that waited when last read, what the tables count: [followVirtual] keeps that.
+     */
     private fun waitingIn(c: Strand): Execution? {
-        if (Strand.ON.getOpaque(c) != null) return null
+        val on = Strand.ON.getOpaque(c) as OpSlot?
+        if (on != null) return if (on.index >= 0 && away[on.index] === on && awayStrand[on.index] === c) counted(c) else null
         VarHandle.loadLoadFence()
         val x = Strand.INNERMOST.getOpaque(c) as Execution? ?: return null
         // Taken up between the two reads, it may have opened [x] on its thread since.
@@ -1522,6 +1589,13 @@ internal class Sampler(
                 // stays in the slot until the reclaim folds it in.
                 val owner = s.thread.get()
                 if (owner == null || !owner.isAlive) continue
+                if (away[i] === s) {
+                    // A virtual thread that waits: the tables have it. What it closed in a late tick's gap it closed running.
+                    val closes = drainLate(s, s.changesAcquire(), offOnly = false)
+                    if (closes > 1) clipTurns(closes)
+                    if (closes > 0) creditClosed(s, closes, null, waiting = false)
+                    continue
+                }
                 live++
                 visit++
                 // The fine label and the coarse execution as one instant: read between two reads of
@@ -1563,7 +1637,8 @@ internal class Sampler(
                 // "waiting or working" is exactly as worth knowing there. A field read on the Thread
                 // object: no handshake, no safepoint.
                 // The thread stopping the session waits here for this last tick: it ran until it asked.
-                val waiting = sampleState && owner !== stopping && owner.state != State.RUNNABLE
+                // A virtual thread here ran when [followVirtual] read it: one that waits is in the tables.
+                val waiting = sampleState && !s.virtual && owner !== stopping && owner.state != State.RUNNABLE
                 if (c >= 0) {
                     // Once per operation per tick, not once per slot: this counts the operation's
                     // wall-clock footprint, which is the same whether one thread was inside it or

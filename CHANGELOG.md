@@ -8,6 +8,9 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **A virtual thread that waits is `- off thread`,** as a suspended coroutine is, with a strand mounted on it or none. It read as
   `Blocked`, though it holds no platform thread. A fine op that waits on one is a new warning: its row has the time it ran, and the
   wait is in the coarse op's `- off thread`.
+- **A virtual thread is under the op that started it,** with no `strand()`: its ops are forks of that op, and were at the top of the
+  report. One started with `inheritInheritableThreadLocals(false)` is still at the top; there, and on the platform threads of a pool,
+  `strand()` places the work as before.
 
 ## 0.10.0 - 2026-12-25
 

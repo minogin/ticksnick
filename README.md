@@ -689,6 +689,7 @@ beginning, a wait and an end. TickSnick calls such a line of work a **strand**: 
 belong together, on whatever thread they run. Some examples:
 
 - **A task in a pool** is a strand. It runs on one thread, beside the code that started it.
+- **A virtual thread** is a strand by itself, under the op that started it: its ops need no `strand()`.
 - **An async request** is a strand. It starts on one thread, waits on none, and goes on where the reply arrives.
 - **A coroutine** is a strand. It may suspend many times, and continue on another thread each time.
 

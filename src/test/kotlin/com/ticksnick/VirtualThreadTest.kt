@@ -142,6 +142,74 @@ class VirtualThreadTest {
         near(WORK_MS.toDouble(), r.onThread(n), ENDS, "the request on a thread")
     }
 
+    /** Each way to start one: the request is a fork of the batch that started its thread, with no strand in the code. */
+    @Test
+    fun `a virtual thread is under the op that started it`() {
+        needsVirtualThreads()
+        val task = Runnable { op(request) { op(query) { Thread.sleep(SHORT_WAIT_MS.toLong()) } } }
+        val starts = listOf<(Runnable) -> Unit>(
+            { Thread.ofVirtual().start(it).join() },
+            { Thread.startVirtualThread(it).join() },
+            { t -> Executors.newVirtualThreadPerTaskExecutor().use { it.submit(t) } },
+            // Through a virtual thread that opens nothing itself.
+            { t -> Thread.startVirtualThread { Thread.startVirtualThread(t).join() }.join() },
+            // Under an op of another virtual thread's strand.
+            { t -> strand().let { s -> Thread.startVirtualThread { s.mount { Thread.startVirtualThread(t).join() } }.join() } },
+            // After the thread gave its place back.
+            { t -> Thread.startVirtualThread { op(query) { }; Profiler.release(); t.run() }.join() },
+        )
+        val r = run { op(batch) { for (start in starts) start(task) } }
+        assertEquals(listOf("vt-batch"), r.coarseTree.map { it.name }, "the root ops")
+        val n = r.node("vt-batch", "vt-request")
+        assertEquals(starts.size.toLong(), n.count)
+        assertTrue(n.forked, "the request, a child op of the batch")
+        assertEquals(starts.size.toLong(), r.node("vt-batch", "vt-request", "vt-query").count)
+    }
+
+    /** A pool's platform thread was started in the op of its first task, which says nothing of the next; nor does a switched-off inheritance. */
+    @Test
+    fun `a platform thread and one that inherits nothing are under no op`() {
+        needsVirtualThreads()
+        val r = run {
+            op(batch) {
+                val pool = Executors.newFixedThreadPool(1)
+                pool.submit { op(request) { busy(5) } }.get()
+                // A platform thread with no op of its own passes nothing on.
+                pool.shutdown()
+                val bare = Thread { Thread.startVirtualThread { op(request) { busy(5) } }.join() }
+                bare.start()
+                bare.join()
+                Thread.ofVirtual().inheritInheritableThreadLocals(false).start { op(request) { busy(5) } }.join()
+            }
+        }
+        assertEquals(3L, r.node("vt-request").count, "at the top")
+        assertTrue(r.node("vt-batch").children.isEmpty())
+    }
+
+    /** One that goes on after the op that started it, as a strand may: its own op has all its time, and work in no op is warned about. */
+    @Test
+    fun `a virtual thread that outlives its op keeps the time of its own`() {
+        needsVirtualThreads()
+        fun outlive(work: () -> Unit) = run {
+            var v: Thread? = null
+            op(batch) {
+                v = Thread.startVirtualThread(work)
+                busy(WAIT_MS / 3)
+            }
+            v!!.join()
+        }
+        val labelled = outlive { op(request) { busy(WAIT_MS) } }
+        val n = labelled.node("vt-batch", "vt-request")
+        near(n.spanSumNanos / 1e6, labelled.onThread(n), ENDS, "the request")
+        assertTrue(labelled.warnings().none { it.kind == Kind.STALE_TIME }, labelled.render())
+        // TickSnick knows a thread from its first op on: one that never opens any is no concern of its.
+        val bare = outlive {
+            op(query) { busy(1) }
+            busy(WAIT_MS)
+        }
+        assertTrue(bare.warnings().any { it.kind == Kind.STALE_TIME }, bare.render())
+    }
+
     /** A platform thread that sleeps holds itself: blocked, as ever, and never off thread. */
     @Test
     fun `a platform thread that waits stays blocked`() {

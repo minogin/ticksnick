@@ -26,6 +26,9 @@ package com.ticksnick
  * strand() }` puts the request under `BATCH`. Call it so on the thread that is inside the parent; called
  * anywhere else - a callback, say - it reads whatever that thread is inside, often nothing. Java:
  * `Profiler.strand()`, `Profiler.strand(parent)`.
+ *
+ * A virtual thread needs none: it is under the execution its starter was inside, unless it was started with
+ * `inheritInheritableThreadLocals(false)`.
  */
 fun strand(parent: Execution? = currentExecution()): Strand = Strand(MADE, parent)
 
@@ -47,7 +50,8 @@ fun currentStrand(): Strand? {
  * that starts here and runs apart from this thread.
  *
  * Call it on the thread that is inside the parent. It reads the thread, so inside a coroutine it gives what
- * the thread is inside now. Java: `Profiler.currentExecution()`.
+ * the thread is inside now. On a virtual thread with nothing open it is the one the thread was started in.
+ * Java: `Profiler.currentExecution()`.
  */
 fun currentExecution(): Execution? = Profiler.slot().executionOpaque()
 

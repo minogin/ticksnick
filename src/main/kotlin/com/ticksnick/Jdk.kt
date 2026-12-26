@@ -10,6 +10,9 @@ private val isVirtualHandle: MethodHandle? = try {
     null
 }
 
+/** Whether this Java has virtual threads. */
+internal val hasVirtualThreads: Boolean = isVirtualHandle != null
+
 /** Whether [t] is a virtual thread, on any Java from 17. Asked once a thread, as its slot is made, and for a failure's text. */
 internal fun isVirtual(t: Thread): Boolean = isVirtualHandle != null && isVirtualHandle.invoke(t) as Boolean
 

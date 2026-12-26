@@ -116,6 +116,8 @@ internal class OpSlot(
      * not match what the old one left behind.
      */
     @JvmField val index: Int,
+    /** For a virtual thread, the execution its starter was inside: what it opens first is a fork of it. Null for none. */
+    startedIn: Execution? = null,
 ) {
     /**
      * Accessed opaquely, not volatile. A volatile store on x86 is not a store — it needs a
@@ -338,10 +340,11 @@ internal class OpSlot(
 
     /**
      * This thread's own context: what its own work has open, outside any strand. Made with the slot, so a
-     * thread pays for it once. Not a strand to the user: never handed out, never mounted elsewhere.
+     * thread pays for it once. Not a strand to the user: never handed out, never mounted elsewhere. A virtual
+     * thread's is under the execution the thread was started in, as a strand made there would be.
      */
     @JvmField
-    val own = Strand(OWN, null, this)
+    val own = Strand(OWN, startedIn, this)
 
     /**
      * What this thread runs now: [own], or a strand mounted on it by `mount`. The
@@ -867,9 +870,16 @@ object Profiler {
     private fun takeIndex(): Int =
         freeIndexes.poll() ?: nextIndex.getAndIncrement().let { if (it < MAX_SLOTS) it else -1 }
 
+    /**
+     * What a thread passes on to the threads it starts: its slot, or, for one that has none yet, the execution it was
+     * itself started in. Null on a Java without virtual threads, which alone use it: see [StartedIn].
+     */
+    private val startedIn: StartedIn? = if (hasVirtualThreads) StartedIn() else null
+
     private val local: ThreadLocal<OpSlot> = ThreadLocal.withInitial {
         val idx = takeIndex()
-        val s = OpSlot(idx)
+        val s = OpSlot(idx, startedIn?.ofThisThread())
+        startedIn?.set(s)
         if (idx >= 0) {
             slotByIndex.set(idx, s)
             // Raised after the slot is published, never before, so the sampler cannot read a null
@@ -1721,6 +1731,8 @@ object Profiler {
         // moment its index is handed to somebody else.
         if (s.index >= 0) freeIndexes.add(s.index)
         local.remove()
+        // A virtual thread that opens an op after this is still under the one it was started in.
+        startedIn?.set(s.own.bottom)
     }
 
     /** Threads that died without calling [release] and had to be reclaimed. See [reclaimDeadSlots]. */

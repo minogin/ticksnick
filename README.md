@@ -75,7 +75,7 @@ Java 21. The Kotlin standard library comes with it automatically, so a Java proj
 
 **Gradle**
 ```kotlin
-implementation("com.ticksnick:ticksnick:0.10.0")
+implementation("com.ticksnick:ticksnick:0.11.0")
 ```
 
 **Maven**
@@ -83,7 +83,7 @@ implementation("com.ticksnick:ticksnick:0.10.0")
 <dependency>
     <groupId>com.ticksnick</groupId>
     <artifactId>ticksnick</artifactId>
-    <version>0.10.0</version>
+    <version>0.11.0</version>
 </dependency>
 ```
 
@@ -96,7 +96,7 @@ If your code uses coroutines, take `ticksnick-co` instead: it brings `ticksnick`
 
 **Gradle**
 ```kotlin
-implementation("com.ticksnick:ticksnick-co:0.10.0")
+implementation("com.ticksnick:ticksnick-co:0.11.0")
 ```
 
 ## Quick start

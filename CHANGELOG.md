@@ -2,7 +2,7 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
-## Unreleased
+## 0.11.0 - 2026-12-27
 
 - **Java 17 is enough,** where 21 was needed: the same artifacts, for `ticksnick` and `ticksnick-co` alike.
 - **A virtual thread that waits is `- off thread`,** as a suspended coroutine is, with a strand mounted on it or none. It read as

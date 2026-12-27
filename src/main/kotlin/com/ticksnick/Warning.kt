@@ -57,8 +57,12 @@ internal enum class Kind(val text: (List<String>) -> String) {
         "Allocated: not counted on virtual threads, so the ops that ran on them read `?`${sym.dash}run that work on platform threads to count it"
     }),
     THREADS_UNSAMPLED({ g ->
-        "${g[0]} threads were not sampled, since TickSnick follows at most ${countText(MAX_SLOTS.toDouble())} threads at once${sym.dash}" +
+        "${g[0]} threads were not sampled, since TickSnick follows at most ${countText(MAX_SLOTS.toDouble())} platform threads at once${sym.dash}" +
                 "their time is missing from every figure; `Profiler.release()` frees the place of a thread that has finished labelling"
+    }),
+    READY_AS_RUNNING({ g ->
+        "Running: ${g[0]} of the time virtual threads read as running, they only waited for a free core, which this Java tells no more about${sym.dash}" +
+                "start the program with `$OPEN_JAVA_LANG`, and that time reads `- off thread`"
     }),
     COARSE_OPEN_AT_END({ g ->
         val were = if (g[1] == "1") "execution was" else "executions were"
@@ -120,6 +124,10 @@ internal enum class Kind(val text: (List<String>) -> String) {
     TWO_ROLES({ g ->
         "${g[0]} runs both nested in ${g[1]} and as a fork of it, so it has two rows under ${g[1]}, the fork marked `$FORK_MARK`, " +
                 "and only the other has a `% parent`${sym.dash}if they are the same work, start them the same way"
+    }),
+    FINE_WAITED({ g ->
+        "${g[0]}: it waited on virtual threads for ${g[1]} of the time of ${g[2]}, which shows that wait as `- off thread`${sym.dash}" +
+                "a fine op must not wait; register it coarse: ${g[3]}"
     }),
     LONG_CALLS({ g ->
         "${g[0]}: ${g[1]} of its time is in calls longer than ${g[2]}, which its time per call hides${sym.dash}register it coarse: ${g[3]}"

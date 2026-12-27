@@ -125,6 +125,23 @@ class RegistryTest {
     }
 
     /** One slot per thread, and it is the same object every time that thread asks. */
+    /** From Java 25 on the common pool wipes its threads' thread-locals after each task: a thread has one slot all the same. */
+    @Test
+    fun `a thread of the common pool keeps its slot from task to task`() {
+        val op = Profiler.registerCoarse("common-pool-op")
+        val refused = Profiler.untrackedSlots()
+        val slots = java.util.concurrent.ConcurrentHashMap.newKeySet<OpSlot>()
+        val threads = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+        Profiler.start()
+        repeat(2 * MAX_SLOTS) {
+            java.util.concurrent.CompletableFuture.runAsync { op(op) { slots += Profiler.slot(); threads += Thread.currentThread() } }.join()
+        }
+        val run = Profiler.stop()
+        assertEquals(threads.size, slots.size, "slots of ${threads.size} threads")
+        assertEquals(refused, Profiler.untrackedSlots(), "threads refused a slot")
+        assertEquals(2L * MAX_SLOTS, run.coarse.first { it.name == "common-pool-op" }.count)
+    }
+
     @Test
     fun `a thread gets one slot and keeps it`() {
         onOwnThread {

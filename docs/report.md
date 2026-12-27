@@ -58,8 +58,10 @@ batch                          |  1.25s |          |         20              | 6
 
 - **The rows marked `-` add up to the op's own time,** the time outside its coarse child ops. They are sampled and
   `Wall` is timed, so the sum may be a few percent off.
-- **A thread that waits is `- unlabelled`, not `- off thread`.** In the example, `batch` holds its thread the whole time
+- **A platform thread that waits is `- unlabelled`, not `- off thread`.** In the example, `batch` holds its thread the whole time
   only to wait for the requests: its `- unlabelled` row has 1.0 `Blocked`.
+- **A virtual thread that waits is `- off thread`,** like a coroutine: for a reply, or for a free core. Before Java 24 one that
+  waits inside `synchronized` keeps its platform thread, and reads `Blocked`.
 - **A fork without a coarse op** has a `>` row for each fine op it ran.
 - **Every op you labelled has its row,** however small. For fewer rows, use a [filter](#filters).
 - **Text in brackets after the name** is a fact about the row: `(2 parents)` means that the op has two rows in the tree,
@@ -331,10 +333,11 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 | warning | why | what to do |
 |---|---|---|
 | `entered and not exited before stop()` | an `enterFine` had no `exitFine`, so the time after it went to that op | put the `exitFine` in a `finally` |
-| `threads were not sampled` | there were more than 1,024 threads at once, or very many short ones: a place becomes free about a second after its thread ends. The time and the executions of the others are missing | use fewer threads, or call `Profiler.release()` on a thread that is done with its ops |
+| `threads were not sampled` | there were more than 1,024 platform threads at once, or very many short ones: a place becomes free about a second after its thread ends. The time and the executions of the others are missing | use fewer threads, or call `Profiler.release()` on a thread that is done with its ops |
 | `executions were still open at stop()` | they are left out of the op's figures | stop after the work is done. In a running server a few are normal |
 | `came from tasks still working within an op after it ended` | the op did not wait for its tasks, and their time after its end is left out | wait for the tasks inside the op |
 | `Allocated: not shown` | this JVM cannot count bytes per thread | use HotSpot |
+| `virtual threads read as running, they only waited for a free core` | this Java does not say which virtual threads have a core, so `Running`, `Thread load` and `Peak threads` are too high | start the program with the flag it names |
 | `Allocated: not counted on virtual threads` | the JVM does not count there | run that work on platform threads |
 
 ### Limits of the whole run
@@ -361,6 +364,7 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 | `its calls are shorter than the recommended 50ns` | the label is a visible part of the op's time | label the loop around the calls, with `times = n`, or remove the label |
 | `its executions ... are shorter than the recommended 3.0us` | the op is too short to be timed one by one | register it fine |
 | `timing its executions costs ... of the run` | they are too short and too many | register it fine, or label a batch of them |
+| `it waited on virtual threads for ...` | a fine op waited, for a lock or a reply. The wait is in the `- off thread` row of the coarse op around it, not in the fine op's | register it coarse |
 | `of its time is in calls longer than ...` | a fine op has long calls, and its time per call hides them | register it coarse |
 | `of the fine ops' time ... ran inside no coarse op` | often a task on another thread that TickSnick cannot tie to your op | make a [strand](../README.md#tasks-started-inside-an-op) for the task. If no coarse op should be there, it is fine |
 | `at the top of a coroutine pool thread` | a coroutine was started without `TickSnick` in its context | add it, see [Coroutines](../README.md#coroutines) |

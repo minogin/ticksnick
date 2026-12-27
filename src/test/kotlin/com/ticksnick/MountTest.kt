@@ -249,7 +249,7 @@ class MountTest {
         }
         val failure = Profiler.stop().failure
         assertTrue(
-            failure?.contains("`mount-other` was opened in the strand made by `strand()` on thread") == true &&
+            failure?.contains("`mount-other` was opened in the strand made by `strand()` on ${describeThread(Thread.currentThread())}") == true &&
                     failure.contains("while that strand runs on thread `w-holder`"),
             "two threads working in one strand passed: $failure",
         )

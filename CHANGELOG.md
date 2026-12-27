@@ -5,6 +5,22 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 ## Unreleased
 
 - **Java 17 is enough,** where 21 was needed: the same artifacts, for `ticksnick` and `ticksnick-co` alike.
+- **A virtual thread that waits is `- off thread`,** as a suspended coroutine is, with a strand mounted on it or none. It read as
+  `Blocked`, though it holds no platform thread. A fine op that waits on one is a new warning: its row has the time it ran, and the
+  wait is in the coarse op's `- off thread`. One that waits for a free core is `- off thread` too. From Java 24 on that takes the flag
+  `--add-opens java.base/java.lang=ALL-UNNAMED`: without it such a wait reads `Running`, and a warning gives its share. Before Java 24
+  one that waits inside `synchronized` keeps its platform thread, and is `Blocked`.
+- **A virtual thread is under the op that started it,** with no `strand()`: its ops are forks of that op, and were at the top of the
+  report. One started with `inheritInheritableThreadLocals(false)` is still at the top; there, and on the platform threads of a pool,
+  `strand()` places the work as before.
+- **Virtual threads are followed however many there are,** up to about a million at once. They took a platform thread's place each, 1,024 in
+  all, and the rest were missing from the report. Short ones are counted too. The 1,024 places are for platform threads alone.
+- **On Java 25 the JDK's common pool no longer uses up the 1,024 places.** It wipes its threads' thread-locals after every task, and TickSnick
+  took a new place for the next one: after about a thousand tasks, of `CompletableFuture.supplyAsync` say, no new thread was sampled.
+- **Fine calls are not lost when another thread takes a strand over** before the `mount { }` that ran them has ended: they are counted in the
+  op they ran in. They went to the op the strand had come to since, or to none.
+- **An op still open at `stop()` is no longer reported for a strand** that only stands under it and has opened none itself.
+- **The first late tick of a session is gone** on some Javas: `start()` loads the JDK's compile-time bean too.
 
 ## 0.10.0 - 2026-12-25
 

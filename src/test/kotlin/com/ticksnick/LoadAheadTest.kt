@@ -104,6 +104,12 @@ class LoadAheadTest {
             thread(name = PROGRAM_THREAD + "closer") { other.close(query) }.join()
 
             thread(name = PROGRAM_THREAD + "ends") { op(work) { spin(PART_MS) } }.join()
+            if (Runtime.version().feature() >= 21) {
+                // One that works, waits, and has a fine op alone; and more of them than there are cores.
+                Thread.startVirtualThread { op(work) { spin(PART_MS); Thread.sleep(PART_MS); op(step) { spin(1) } } }.join()
+                Thread.startVirtualThread { op(step) { spin(PART_MS) } }.join()
+                List(4 * Runtime.getRuntime().availableProcessors()) { Thread.startVirtualThread { op(work) { spin(1); Thread.yield(); spin(1) } } }.forEach { it.join() }
+            }
             System.gc()
             op(work) { spin(TAIL_MS) }
         }

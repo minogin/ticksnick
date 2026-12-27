@@ -15,8 +15,8 @@
 - **Your operations, not methods.** You see `parse` or `load user`, the names you gave, not `HashMap.get`.
 - **Nanosecond operations, every call counted.** An operation can be as short as 50 ns. The count is exact, and marking
   a call costs about 1 ns.
-- **Concurrency.** You see what ran in parallel, what waited, and for which operation: with threads, callbacks or
-  coroutines.
+- **Concurrency.** You see what ran in parallel, what waited, and for which operation: with threads, virtual threads,
+  callbacks or coroutines.
 - **Figures you can act on.** Compare two versions, and TickSnick says whether the change is real or just noise. If
   TickSnick finds that a mistake in the labels made the figures false, the run fails instead of showing them.
 
@@ -51,8 +51,9 @@ change how you use it: put the label around your call, or in the callbacks the l
   thread looks at all of them once per millisecond. With 4 or more processors, it keeps one of them busy while you
   profile.
 - **Long operations, from about 2.5 µs, are timed one by one,** so you also see percentiles and the slowest ones.
-- **An operation belongs to a line of work, not to a thread.** A request or a coroutine can wait, or move to another
-  thread. You mark such work, or `ticksnick-co` does it for coroutines, and its time goes to the right place.
+- **An operation belongs to a line of work, not to a thread.** A request can wait, or move to another thread, and its time
+  still goes to the right place. TickSnick follows virtual threads by itself, and coroutines with `ticksnick-co`. Other
+  such work you mark.
 
 ## Contents
 
@@ -60,7 +61,7 @@ change how you use it: put the label around your call, or in the callbacks the l
 - [Labels](#labels): coarse or fine, ops inside ops, families, naming the slowest executions
 - [The report](#the-report): the two tables, warnings, lenses, filtering
 - [Parallelism](#parallelism): many threads, tasks in a pool
-- [Concurrency](#concurrency): strands, async calls, coroutines
+- [Concurrency](#concurrency): strands, async calls, virtual threads, coroutines
 - [Runs and comparison](#runs-and-comparison): in short, why several runs, a good measurement, saving runs, comparing
   two versions
 - [Making your application fast](#making-your-application-fast): what to look for, one round from start to end
@@ -69,8 +70,8 @@ change how you use it: put the label around your call, or in the callbacks the l
 
 ## Installation
 
-TickSnick is one library for Kotlin and Java, on Maven Central. It needs Java 17 or later, and Java 21 up to version 0.10.0. The Kotlin standard library
-comes with it automatically, so a Java project needs nothing else from Kotlin.
+TickSnick is one library for Kotlin and Java, on Maven Central. It needs Java 17 or later; versions up to 0.10.0 need
+Java 21. The Kotlin standard library comes with it automatically, so a Java project needs nothing else from Kotlin.
 
 **Gradle**
 ```kotlin
@@ -628,6 +629,8 @@ try (var b = Profiler.coarse(BATCH)) {
 A **strand** ties the task to the op that started it. Call `strand()` on the thread that is inside that op, and make one
 for each task. That is all you need here. What a strand is, and what else it can do, is in [Concurrency](#concurrency).
 
+If each task runs on a virtual thread of its own, you need no `strand()` at all: see [Virtual threads](#virtual-threads).
+
 ### Child ops and forks
 
 A task is not a [child op](#ops-inside-ops) but a **fork**: it runs beside the op that started it, not inside it.
@@ -669,8 +672,9 @@ Work often waits: for a reply from a database, from another service, or for a fr
 coroutines, thousands of such pieces of work can wait at once, while hardly any thread is busy. What do they wait for,
 and could they wait less?
 
-**A blocking call is different.** While a thread waits in a socket read, as in a blocking database call, the JVM says that
-it runs. So `Waiting` does not show this wait. Label the call, and look at its `Mean`.
+**A blocking call on a platform thread is different.** While the thread waits in a socket read, as in a blocking database
+call, the JVM says that it runs. So `Waiting` does not show this wait. Label the call, and look at its `Mean`. On a
+[virtual thread](#virtual-threads) the same wait is shown.
 
 ### What a strand is
 
@@ -689,13 +693,15 @@ beginning, a wait and an end. TickSnick calls such a line of work a **strand**: 
 belong together, on whatever thread they run. Some examples:
 
 - **A task in a pool** is a strand. It runs on one thread, beside the code that started it.
+- **A virtual thread** is a strand. It may wait many times, and continue on another platform thread each time.
 - **An async request** is a strand. It starts on one thread, waits on none, and goes on where the reply arrives.
 - **A coroutine** is a strand. It may suspend many times, and continue on another thread each time.
 
 So a strand is not a thread. One thread works on many strands, one after another, and one strand can move over many
 threads.
 
-TickSnick cannot see strands by itself, except for [coroutines](#coroutines): there `ticksnick-co` makes them for you.
+TickSnick sees two kinds of strand by itself: [virtual threads](#virtual-threads), and [coroutines](#coroutines) with
+`ticksnick-co`.
 Everywhere else you mark them:
 
 1. **Make** a strand **in the caller**, before you hand the work over: `val s = strand()`. It remembers the coarse op
@@ -785,6 +791,56 @@ request.opAsync(QUERY) { client.send(query) }
 ```java
 request.opAsync(QUERY, () -> client.send(query));
 ```
+
+### Virtual threads
+
+There is nothing to mark but the ops. A virtual thread is a strand by itself, and its ops are forks of the op that
+started it. Here a page asks for two replies at once, with plain blocking calls:
+
+**Kotlin**
+```kotlin
+op(PAGE) {
+    Executors.newVirtualThreadPerTaskExecutor().use { tasks ->
+        tasks.submit { op(USER) { client.load(userQuery) } }         // each task is a virtual thread, started inside PAGE
+        tasks.submit { op(ORDERS) { client.load(ordersQuery) } }
+    }                                                                // waits for both, still inside PAGE
+}
+```
+
+**Java**
+```java
+try (var p = Profiler.coarse(PAGE); var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
+    tasks.submit(() -> {                                  // each task is a virtual thread, started inside PAGE
+        try (var u = Profiler.coarse(USER)) {
+            client.load(userQuery);
+        }
+    });
+    tasks.submit(() -> {
+        try (var o = Profiler.coarse(ORDERS)) {
+            client.load(ordersQuery);
+        }
+    });
+}                                                         // waits for both, still inside PAGE
+```
+
+```text
+page
+  > user
+    - off thread
+  > orders
+    - off thread
+```
+
+- **A virtual thread that waits is `- off thread`:** for a reply, a lock or a free core. It holds no platform thread
+  meanwhile. A blocking network call is shown this way too.
+- **From Java 24 on, add a flag:** `--add-opens java.base/java.lang=ALL-UNNAMED`. Without it, TickSnick cannot see that a
+  virtual thread waits for a free core, and counts that time as `Running`. A warning says when this matters.
+- **Before Java 24, a wait inside `synchronized` is `Blocked`,** because there the virtual thread keeps its platform thread.
+- **A fine op should not wait.** If it does, the wait is in the `- off thread` row of the coarse op around it, and a
+  warning names the fine op. Register it as coarse.
+- **Many are fine:** about a million at once. See [What it costs](#what-it-costs).
+- **A thread started with `inheritInheritableThreadLocals(false)`** does not know which op started it, so its ops are at the
+  top of the report. Make a `strand()` for it, as for [a task in a pool](#tasks-started-inside-an-op).
 
 ### Coroutines
 
@@ -884,10 +940,10 @@ You need these only when something does not fit the examples above.
 - **`strand()` looks at the thread that calls it.** To start a strand elsewhere, read `currentExecution()` inside the op
   and pass it on: `strand(parent)`. `strand(null)` puts the strand under no op.
 - **`currentStrand()`** is the strand mounted on this thread, or null. It does not follow the work to another thread, so
-  read it before you hand the work over.
+  read it before you hand the work over. A virtual thread is a strand without being mounted, so there it is null too.
 - **A strand made under an op, without a coarse op of its own,** has a row for each fine op it ran, marked `>` too.
-- **A thread takes one of 1,024 places** and keeps it until about a second after it ends. `Profiler.release()` frees its
-  place at once.
+- **A platform thread takes one of 1,024 places** and keeps it until about a second after it ends. `Profiler.release()`
+  frees its place at once. Virtual threads take none of these places.
 
 ## Runs and comparison
 
@@ -1069,8 +1125,8 @@ so long:
 | `Waiting` is high, `Wait efficiency` too | Concurrency lens | make the other side faster, or ask it less often | the work may be waiting for a free thread, not for a reply |
 | `Paused` is high | Memory lens | allocate less. Run with `allocations = true`, and follow the largest `Allocated` down the tree | a pause stops every op, not only the one that caused it |
 
-**Blocking network calls do not show as waiting,** see [What it does not do](#what-it-does-not-do). If your program
-makes many, label each call and look at its `Mean`.
+**Blocking network calls on platform threads do not show as waiting,** see [What it does not
+do](#what-it-does-not-do). If your program makes many, label each call and look at its `Mean`.
 
 A large share does not promise a large saving. Removing an op can also remove work it causes elsewhere, or only move
 that work to another op. So always measure again.
@@ -1179,12 +1235,15 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
 | `s.open` and `s.close` | 65 ns | |
 | a coroutine: launch | 60 ns more, and 110 bytes while it waits | |
 | a coroutine: suspend and resume | 20 ns more, 40 ns with a coarse op open | |
+| a virtual thread: start | 13-21 ns more, and 1 KB while it has coarse ops open | |
+| a virtual thread: a coarse label | 5-10 ns more than on a platform thread, up to 18 ns with many threads | 100 ns in all |
 
 - **The sampler keeps one core busy** for the whole session, if there are 4 or more processors. A program that leaves a
   core free loses nothing. One that uses every core loses that core. `wait = PARK` frees it, but then it samples less
   often, on Windows about every 14 ms instead of every 1 ms, and does not measure pauses.
 - **Many threads slow the sampler down.** It needs about 0.6 µs for each thread, so 1,024 threads take about 0.64 ms of
-  each 1 ms tick. If it cannot keep up, the ticks get longer, and the `Sampling` line shows it.
+  each 1 ms tick. If it cannot keep up, the ticks get longer, and the `Sampling` line shows it. A virtual thread that
+  waits costs less: 10,000 of them take about 0.25 ms of a tick. With 100,000 a tick comes about every 6 ms.
 - **A coarse label is mostly two `System.nanoTime()` calls.** Where `nanoTime` is slow, as on some VMs, it costs more.
 - **What it adds to your program** depends on how often a label is entered: a fine label adds about 2% to a 50 ns op.
   The report says so when the labels may add more than 1% to the work inside them. That is not an error. With many ops
@@ -1194,8 +1253,9 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
 
 - **It sees only what you label.** Time outside every label is the row `(no op)`. A thread that never used a label is
   not in the report at all.
-- **A blocking network call looks busy.** While a thread waits in a socket read, the JVM says that it runs. So this wait
-  counts as `Running`, not as `Blocked` or `Waiting`. Label the call, and you see how long it takes.
+- **A blocking network call on a platform thread looks busy.** While the thread waits in a socket read, the JVM says that
+  it runs. So this wait counts as `Running`, not as `Blocked` or `Waiting`. Label the call, and you see how long it takes.
+  On a virtual thread it is `- off thread`.
 - **A share is not a saving.** Removing an op that takes 40% of the time can save more, if it also causes work
   elsewhere. It can save less, if the work moves somewhere else.
 - **It follows coroutines only with `TickSnick` in their context,** see [Coroutines](#coroutines). Without it, a
@@ -1203,10 +1263,10 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
   thread, after other coroutines ran there, their time can go to the wrong op, and often nothing tells you.
 - **It does not notice every mistake in Java.** A fine scope you never close, or a fine handle passed to a coarse call,
   can give wrong figures without a word, see [From Java](#from-java).
-- **Virtual threads are not fully supported yet.** TickSnick treats each one as an ordinary thread, and follows at most
-  1,024 threads at once. If you have more, the rest are missing from the report, and a warning says how many.
-- **It has limits:** 256 fine ops, 64 coarse ops, and 1,024 threads at once. The report says so when a thread was left
-  out.
+- **From Java 24 on it needs a flag** to tell a virtual thread that runs from one that waits for a free core, see [Virtual
+  threads](#virtual-threads).
+- **It has limits:** 256 fine ops, 64 coarse ops, 1,024 platform threads at once and about a million virtual ones. The
+  report says so when a thread was left out.
 - **On macOS it does not record the CPU clock,** because that needs root. On Windows and Linux it does.
 - **GraalVM Native Image is not supported.** GraalVM as an ordinary JVM is fine.
 
@@ -1326,7 +1386,7 @@ Close an op the way you opened it: an `exit` inside the `op { }` block of the sa
 | `Profiler.tag(name, value)` | adds a [tag](#tags-and-setup) to the run |
 | `Profiler.stop()` | ends the session and returns the `Run` |
 | `run.save(folder)` | writes the run to a new file in the folder |
-| `Profiler.release()` | frees the place of this thread among the 1,024. Optional, for a thread that is done with its ops |
+| `Profiler.release()` | frees the place of this platform thread among the 1,024. Optional, for a thread that is done with its ops |
 
 **Read,** the same in both languages:
 

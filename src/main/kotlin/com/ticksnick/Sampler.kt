@@ -500,6 +500,12 @@ internal class Sampler(
     private var clE = LongArray(64)
     private var clS = LongArray(64)
 
+    /** The part of the tick each was open at, on its thread or not. */
+    private var clO = LongArray(64)
+
+    /** The end of the wait this visit's virtual thread woke from in the gap, and closed the op it waited in: see [wake]. */
+    private var wokeAt = Long.MIN_VALUE
+
     /**
      * Reads the executions [s]'s thread closed while this sampler was behind ([OpSlot.closedLate]) and keeps those
      * this tick credits: open at one of its moments before the walk, and closed before the walk read the slot, at
@@ -532,12 +538,14 @@ internal class Sampler(
                 clOn = clOn.copyOf(k * 2)
                 clE = clE.copyOf(k * 2)
                 clS = clS.copyOf(k * 2)
+                clO = clO.copyOf(k * 2)
             }
             clX[k] = x
             clW[k] = cx
             clOn[k] = on
             clE[k] = info[2 * i]
             clS[k] = x.startNanos
+            clO[k] = cx
             k++
         }
         OpSlot.LATE_READ.setRelease(s, r)
@@ -594,6 +602,23 @@ internal class Sampler(
         }
     }
 
+    /**
+     * The first of the [k] closes kept is the execution this virtual thread waited in at the last tick, [was]: it waited
+     * on, and closed it once it woke. When it woke is not known, and an op that waits ends as its wait does, so its part of
+     * the tick is off thread, and the thread was in the others, and in the chain, only since. Else as many threads as
+     * woke in one gap, thousands, would each count as running all of it.
+     */
+    private fun wake(was: Execution?, k: Int) {
+        wokeAt = Long.MIN_VALUE
+        if (was == null || k == 0 || clX[0] !== was || !clOn[0]) return
+        clOn[0] = false
+        wokeAt = clE[0]
+        for (i in 1 until k) if (clOn[i] && clS[i] < wokeAt) {
+            clS[i] = wokeAt
+            clW[i] = covClosed(wokeAt, clE[i])
+        }
+    }
+
     /** Whether [e] is among the [k] closes kept, or in the chain from [ctx] up. */
     private fun knownOpen(e: Execution, ctx: Execution?, k: Int): Boolean {
         for (i in 0 until k) if (clX[i] === e) return true
@@ -636,6 +661,7 @@ internal class Sampler(
         for (i in 0 until k) {
             val x = clX[i]!!
             val cx = clW[i]
+            val open = if (wokeAt == Long.MIN_VALUE) cx else clO[i]
             val node = x.path
             if (clOn[i]) {
                 val own = cx - closedUnder(x, k, true, clS[i])
@@ -649,14 +675,14 @@ internal class Sampler(
                     }
                     if (x.nodeStamp != ticks) {
                         x.nodeStamp = ticks
-                        node.instanceTicks += cx
-                        val more = widen(x.parent ?: ROOT, x.type, cx)
+                        node.instanceTicks += open
+                        val more = widen(x.parent ?: ROOT, x.type, open)
                         if (more > 0 && !kidsHeld(x.parent, x.type)) node.coveredTicks += more
                     }
                     val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                     f[fine] += cx
                 }
-                if (!typeAbove(x)) typeInclusive(x, x.type, fine, waiting, cx, cx, first = true)
+                if (!typeAbove(x)) typeInclusive(x, x.type, fine, waiting, cx, open, first = true)
                 val p = x.parent
                 if (p == null || !knownOpen(p, ctx, k)) closedInCoarse += cx
             } else if (node != null) {
@@ -741,7 +767,8 @@ internal class Sampler(
      */
     private fun stale(p: Execution, s: OpSlot, ctx: Execution): Boolean {
         if (!p.isClosed()) return false
-        if (stillMounted < 0) stillMounted = if (s.executionOpaque() === ctx) 1 else 0
+        // A virtual thread leaves what it was started in by ending: its slot shows it still.
+        if (stillMounted < 0) stillMounted = if (s.executionOpaque() === ctx && (!s.virtual || s.thread.get()?.isAlive == true)) 1 else 0
         return stillMounted == 1
     }
 
@@ -799,12 +826,12 @@ internal class Sampler(
         val t0 = System.nanoTime()
         if (!offStarted) {
             offStarted = true
-            val ceiling = Profiler.slotCeiling()
-            for (i in 0..ceiling) {
+            val ceiling = Profiler.platformCeiling()
+            for (i in 0 until listsUpTo(ceiling)) {
                 val s = listAt(i, ceiling) ?: continue
                 OpSlot.LOG_READ.setRelease(s, OpSlot.LOG_WRITTEN.getAcquire(s) as Long)
             }
-            for (i in 0..ceiling) {
+            for (i in 0 until listsUpTo(ceiling)) {
                 val s = listAt(i, ceiling) ?: continue
                 val n = OpSlot.PARKED_COUNT.getAcquire(s) as Int
                 if (n == 0) continue
@@ -816,8 +843,8 @@ internal class Sampler(
             }
             offFirstNanos = System.nanoTime() - t0
         }
-        val ceiling = Profiler.slotCeiling()
-        for (i in 0..ceiling) readLog(listAt(i, ceiling) ?: continue)
+        val ceiling = Profiler.platformCeiling()
+        for (i in 0 until listsUpTo(ceiling)) readLog(listAt(i, ceiling) ?: continue)
         while (true) readLog(Profiler.retiredLogs.poll() ?: break)
         for (i in suspects.indices) {
             val c = suspects[i]
@@ -827,11 +854,215 @@ internal class Sampler(
         suspects.clear()
         seen.clear()
         net()
+        if (sampleState) followVirtual()
         offNanos += System.nanoTime() - t0
     }
 
-    /** The slot whose list and log come [i]th of [ceiling] + 1: the threads' slots, then [Profiler.stray]. */
-    private fun listAt(i: Int, ceiling: Int): OpSlot? = if (i == ceiling) Profiler.stray else Profiler.slotAt(i)
+    // A virtual thread that waits is on no platform thread, so the line of work it runs waits on none, as a suspended
+    // coroutine's does: the tables hold it until the thread runs again. The JVM tells nobody when a virtual thread
+    // stops or goes on, so its state is read, before each walk: at every tick a virtual thread runs or waits, once.
+
+    // These are by virtual thread: its slot index less [MAX_SLOTS]. [fitVirtual] makes room as more arrive.
+
+    /** The virtual threads on no platform thread this tick: the walk passes them by. */
+    private var away = arrayOfNulls<OpSlot>(0)
+
+    /** How many indexes of virtual threads this tick asked: the walk goes no further. */
+    private var virtualN = 0
+
+    /** The virtual threads that wait this tick and hold their platform thread, inside `synchronized` before Java 24: blocked. */
+    private var pinned = arrayOfNulls<OpSlot>(0)
+
+    /** Where Java does not tell which virtual threads have a platform thread: the time ours read as running, and the part they cannot have. */
+    internal var virtualRunHits: Long = 0; private set
+    internal var virtualReadyHits: Long = 0; private set
+
+    /** What the tables hold for each of them: its top strand, or its own context, with an execution open. */
+    private var awayStrand = arrayOfNulls<Strand>(0)
+
+    /** The innermost execution they held for each at the tick before this one, or null. See [wake]. */
+    private var wasTop = arrayOfNulls<Execution>(0)
+
+    /**
+     * What [askVirtual] found of each slot this tick, all of one moment: the slot if its thread is virtual and alive, the fine
+     * label, context and innermost execution it was in, its count of changes then, whether the thread waited, and whether it
+     * was on a platform thread. [askedWhole] is false for one that changed at every try: it ran, and the walk reads it itself.
+     */
+    private var asked = arrayOfNulls<OpSlot>(0)
+    private var askedThread = arrayOfNulls<Thread>(0)
+    private var askedAt = IntArray(0)
+    private var askedFine = IntArray(0)
+    private var askedContext = arrayOfNulls<Strand>(0)
+    private var askedTop = arrayOfNulls<Execution>(0)
+    private var askedWhole = BooleanArray(0)
+    private var waits = BooleanArray(0)
+    private var onPlatform = BooleanArray(0)
+
+    /** The virtual threads that wait as they did at the last tick: the tables hold them already. See [stillWaits]. */
+    private var still = BooleanArray(0)
+
+    /** The virtual threads found ended this tick, [goneCount] of them: their slots are taken back after the walk. */
+    private var gone = IntArray(0)
+    private var goneCount = 0
+
+    /** Makes room for [n] virtual threads in every array kept by one. */
+    private fun fitVirtual(n: Int) {
+        if (n <= asked.size) return
+        val size = maxOf(n, 2 * asked.size)
+        away = away.copyOf(size)
+        pinned = pinned.copyOf(size)
+        awayStrand = awayStrand.copyOf(size)
+        wasTop = wasTop.copyOf(size)
+        asked = asked.copyOf(size)
+        askedAt = askedAt.copyOf(size)
+        askedFine = askedFine.copyOf(size)
+        askedContext = askedContext.copyOf(size)
+        askedTop = askedTop.copyOf(size)
+        askedWhole = askedWhole.copyOf(size)
+        waits = waits.copyOf(size)
+        onPlatform = onPlatform.copyOf(size)
+        askedThread = askedThread.copyOf(size)
+        still = still.copyOf(size)
+        gone = gone.copyOf(size)
+        fitSlots(MAX_SLOTS + size)
+    }
+
+    /**
+     * Asks every virtual thread where it is and what it is in, in a loop that does nothing else: they take turns on the
+     * platform threads in microseconds, and asked slowly, more would be found on one than there are. The op is read with
+     * the state: read later, one that ran would be found in the op it has gone to wait in since. Returns how many run.
+     */
+    private fun askVirtual(n: Int): Int {
+        var run = 0
+        goneCount = 0
+        for (i in 0 until n) {
+            val s = Profiler.slotAt(MAX_SLOTS + i)
+            val known = s != null && asked[i] === s
+            val owner = if (known) askedThread[i] else s?.thread?.get()
+            // Waiting since the last tick, and nothing opened or closed: all that was found then still holds.
+            still[i] = known && away[i] === s && owner !== stopping && stillWaits(i, s!!, owner!!)
+            if (still[i]) continue
+            asked[i] = null
+            askedThread[i] = null
+            pinned[i] = null
+            if (s == null) continue
+            if (owner == null || !owner.isAlive) {
+                gone[goneCount++] = i
+                continue
+            }
+            // The one stopping the session waits here for this last tick: it ran until it asked.
+            val stops = owner === stopping
+            asked[i] = s
+            askedThread[i] = owner
+            var wait = false
+            var on = true
+            var blocked = false
+            var whole = false
+            for (attempt in 0 until PAIR_READ_TRIES) {
+                val before = s.changesAcquire()
+                wait = !stops && owner.state != State.RUNNABLE
+                on = stops || (if (tellsPlatformThread) hasPlatformThread(owner) else !wait)
+                // Read again: one that woke between the two reads runs.
+                blocked = on && wait && owner.state != State.RUNNABLE
+                val context = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
+                askedAt[i] = before
+                askedFine[i] = s.getOpaque()
+                askedContext[i] = context
+                askedTop[i] = Strand.INNERMOST.getOpaque(context) as Execution?
+                VarHandle.loadLoadFence()
+                if (s.changesOpaque() == before) {
+                    whole = true
+                    break
+                }
+            }
+            askedWhole[i] = whole
+            waits[i] = whole && wait
+            onPlatform[i] = !whole || on
+            if (whole && blocked) pinned[i] = s else if (onPlatform[i]) run++
+        }
+        return run
+    }
+
+    /**
+     * Whether the thread [owner] of [s], which waited on no platform thread at the last tick, still does, in the same
+     * execution and in no fine op. Two reads for what is nearly every virtual thread of a program with many: the thread and
+     * its slot. Only for one in its own work: a strand mounted on it can be changed from another thread.
+     */
+    private fun stillWaits(i: Int, s: OpSlot, owner: Thread): Boolean {
+        if (!waits[i] || askedFine[i] >= 0 || askedContext[i] !== s.own) return false
+        val state = owner.state
+        if (state == State.RUNNABLE || state == State.TERMINATED) return false
+        if (tellsPlatformThread && hasPlatformThread(owner)) return false
+        return s.changesAcquire() == askedAt[i] && s.getOpaque() == askedFine[i]
+    }
+
+    /**
+     * Brings the tables up to date with the virtual threads: what is open on each that waits, and nothing any more for
+     * one that runs again, has ended, or has another strand on top. One that is ready and has no platform thread waits for
+     * it, on no thread as the rest.
+     */
+    private fun followVirtual() {
+        virtualN = maxOf(0, Profiler.slotCeiling() - MAX_SLOTS)
+        fitVirtual(virtualN)
+        val runnable = askVirtual(virtualN)
+        for (i in 0 until virtualN) {
+            if (still[i]) continue
+            val s = asked[i]
+            val old = awayStrand[i]
+            wasTop[i] = if (old == null) null else counted(old)
+            away[i] = null
+            if (old == null && (s == null || onPlatform[i])) continue
+            var c: Strand? = null
+            var top: Execution? = null
+            if (s != null && !onPlatform[i]) {
+                away[i] = s
+                val on = askedContext[i]!!
+                val x = askedTop[i]
+                if (x != null && x !== on.bottom && !x.isClosed()) {
+                    c = on
+                    top = x
+                    // One that is ready waits for a core, and not for anything the fine op does.
+                    if (askedFine[i] >= 0 && waits[i]) countFineOff(x, askedFine[i])
+                }
+            }
+            if (old != null && old !== c) {
+                awayStrand[i] = null
+                // A strand taken off the thread may wait on none; a thread's own work never leaves it.
+                count(old, if (old.kind == MADE) waitingIn(old) else null)
+            }
+            if (c != null) {
+                awayStrand[i] = c
+                count(c, top)
+            }
+        }
+        if (runnable > 0 && !tellsPlatformThread) {
+            val mounted = mountedVirtualThreads()
+            if (mounted >= 0) {
+                virtualRunHits += runnable * tickW
+                if (runnable > mounted) virtualReadyHits += (runnable - mounted) * tickW
+            }
+        }
+    }
+
+    /** Credits what the thread of [s], on no platform thread now, closed in a late tick's gap, running. */
+    private fun creditLate(s: OpSlot) {
+        val closes = drainLate(s, s.changesAcquire(), offOnly = false)
+        if (closes > 1) clipTurns(closes)
+        wake(wasTop[s.index - MAX_SLOTS], closes)
+        if (closes > 0) creditClosed(s, closes, null, waiting = false)
+    }
+
+    /** Notes that [x] waits off thread with the fine op [f] open in it: see `CoarsePath.fineOff`. */
+    private fun countFineOff(x: Execution, f: Int) {
+        val node = x.path ?: return
+        val off = node.fineOff ?: LongArray(MAX_OPERATIONS + 1).also { node.fineOff = it }
+        off[f] += tickW
+    }
+
+    /** The slot whose list and log come [i]th of [listsUpTo]: the [ceiling] platform threads' slots, then [Profiler.strays]. */
+    private fun listAt(i: Int, ceiling: Int): OpSlot? = if (i >= ceiling) Profiler.strays[i - ceiling] else Profiler.slotAt(i)
+
+    private fun listsUpTo(ceiling: Int): Int = ceiling + Profiler.strays.size
 
     /**
      * The lines [s]'s thread wrote since the last read, each context brought up to date, and each line let
@@ -863,10 +1094,11 @@ internal class Sampler(
      */
     private fun net() {
         var budget = NET_PER_TICK
-        val ceiling = Profiler.slotCeiling()
+        val ceiling = Profiler.platformCeiling()
+        val lists = listsUpTo(ceiling)
         var slotsSeen = 0
-        while (budget > 0 && slotsSeen <= ceiling + 1) {
-            if (netSlot > ceiling) {
+        while (budget > 0 && slotsSeen <= lists) {
+            if (netSlot >= lists) {
                 netSlot = 0
                 netEntry = 0
             }
@@ -904,8 +1136,10 @@ internal class Sampler(
      * is on a thread or done, in place of what they count for it. Reads the context itself, so a line read
      * twice, late, or after a later one does no harm. True if the tables were wrong.
      */
-    private fun reconcile(c: Strand): Boolean {
-        val now = waitingIn(c)
+    private fun reconcile(c: Strand): Boolean = count(c, waitingIn(c))
+
+    /** Has the tables count [now] open in [c], null for nothing, in place of what they count for it. True if that changed them. */
+    private fun count(c: Strand, now: Execution?): Boolean {
         val old = counted(c)
         if (now === old) return false
         if (old != null) offChain(old, c.bottom, -1)
@@ -919,9 +1153,16 @@ internal class Sampler(
         return true
     }
 
-    /** The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. */
+    /**
+     * The innermost execution open in [c] if it waits on no thread, null if it is on a thread or done. On a virtual
+     * thread that waited when last read, what the tables count: [followVirtual] keeps that.
+     */
     private fun waitingIn(c: Strand): Execution? {
-        if (Strand.ON.getOpaque(c) != null) return null
+        val on = Strand.ON.getOpaque(c) as OpSlot?
+        if (on != null) {
+            val v = on.index - MAX_SLOTS
+            return if (v >= 0 && v < virtualN && away[v] === on && awayStrand[v] === c) counted(c) else null
+        }
         VarHandle.loadLoadFence()
         val x = Strand.INNERMOST.getOpaque(c) as Execution? ?: return null
         // Taken up between the two reads, it may have opened [x] on its thread since.
@@ -1165,8 +1406,8 @@ internal class Sampler(
      * waited at the tick and was taken up since may have opened one on its thread, which the walk had passed.
      */
     private fun catchMoves(w: Long) {
-        val ceiling = Profiler.slotCeiling()
-        for (i in 0..ceiling) {
+        val ceiling = Profiler.platformCeiling()
+        for (i in 0 until listsUpTo(ceiling)) {
             val s = listAt(i, ceiling) ?: continue
             val wr = OpSlot.LOG_WRITTEN.getAcquire(s) as Long
             var r = s.logRead
@@ -1296,7 +1537,7 @@ internal class Sampler(
      * Per thread, every sample taken at its slot and those of them that were inside some operation.
      *
      * Paired with the duty cycle's per-thread CPU fractions to bound the error on the shares — see
-     * [labelledDuty]. Indexed by slot index, which is why that index exists: it is
+     * [labelledDuty]. Platform threads only, a virtual one has no CPU clock. Indexed by slot index, which is why that index exists: it is
      * immutable for the life of the slot and it is the only thing the sampler and the duty walk
      * can both use to mean *the same thread*.
      */
@@ -1325,15 +1566,27 @@ internal class Sampler(
      * lasted at least a whole tick. For an operation whose label claims tens of nanoseconds that is
      * four orders of magnitude out.
      */
-    private val prevOp = IntArray(MAX_SLOTS) { NO_OP }
-    private val prevCount = LongArray(MAX_SLOTS)
-    private val prevStuck = BooleanArray(MAX_SLOTS)
+    private var prevOp = IntArray(MAX_SLOTS) { NO_OP }
+    private var prevCount = LongArray(MAX_SLOTS)
+    private var prevStuck = BooleanArray(MAX_SLOTS)
 
     /** How many consecutive ticks the execution on this slot has been seen stuck. */
-    private val stuckRun = IntArray(MAX_SLOTS)
+    private var stuckRun = IntArray(MAX_SLOTS)
 
     /** The time [stuckRun] stands for: the ticks' own, added up. See [longestStuckTicks]. */
-    private val stuckRunNanos = LongArray(MAX_SLOTS)
+    private var stuckRunNanos = LongArray(MAX_SLOTS)
+
+    /** Makes room for slot indexes below [size] in what the walk keeps by slot, virtual threads' included. */
+    private fun fitSlots(size: Int) {
+        val old = prevOp.size
+        if (size <= old) return
+        prevOp = prevOp.copyOf(size).also { it.fill(NO_OP, old, size) }
+        prevCount = prevCount.copyOf(size)
+        prevStuck = prevStuck.copyOf(size)
+        stuckRun = stuckRun.copyOf(size)
+        stuckRunNanos = stuckRunNanos.copyOf(size)
+        prevThreadId = prevThreadId.copyOf(size).also { it.fill(-1L, old, size) }
+    }
 
     /** Closes the run of stuck ticks on slot [idx], which was inside [op], into the histogram. */
     private fun endStuckRun(op: Int, idx: Int) {
@@ -1358,7 +1611,7 @@ internal class Sampler(
      *
      * One long compare per slot per tick, on a thread that has a core to itself.
      */
-    private val prevThreadId = LongArray(MAX_SLOTS) { -1L }
+    private var prevThreadId = LongArray(MAX_SLOTS) { -1L }
 
     var ticks: Long = 0; private set
 
@@ -1512,16 +1765,29 @@ internal class Sampler(
             var live = 0
             // A plain indexed loop and not forEachSlot: this body is large, and inlining it into an
             // already-large run() costs more than the lambda saves - measured at 2.7x the walk.
-            val ceiling = Profiler.slotCeiling()
+            val ceiling = if (sampleState && virtualN > 0) MAX_SLOTS + virtualN else Profiler.slotCeiling()
+            if (!sampleState) fitSlots(ceiling)
             for (i in 0 until ceiling) {
-                val s = Profiler.slotAt(i) ?: continue
+                val v = if (sampleState) i - MAX_SLOTS else -1
+                if (v >= 0) {
+                    // A virtual thread was read when it was asked. On no platform thread, the tables have it, and what it
+                    // closed in a late tick's gap it closed running.
+                    val off = away[v]
+                    if (off != null) {
+                        if (momN > 0 && !still[v]) creditLate(off)
+                        continue
+                    }
+                }
+                val s = (if (v >= 0) asked[v] else Profiler.slotAt(i)) ?: continue
                 // A thread that has exited is not sampled: there is no thread for the sample to be
                 // of, and counting it under no operation would shrink every share until the slot is
                 // reclaimed. A null reference is a thread already collected. Nothing is lost - a
                 // sample describes only the instant of its tick, and what the thread counted itself
                 // stays in the slot until the reclaim folds it in.
-                val owner = s.thread.get()
-                if (owner == null || !owner.isAlive) continue
+                // A virtual thread was alive when it was asked, and what it was in then is its sample, ended since or not:
+                // of threads that live for microseconds, many have.
+                val owner = if (v >= 0) askedThread[v] else s.thread.get()
+                if (owner == null || (v < 0 && !owner.isAlive)) continue
                 live++
                 visit++
                 // The fine label and the coarse execution as one instant: read between two reads of
@@ -1536,7 +1802,13 @@ internal class Sampler(
                 var paired = false
                 // The count of changes the chain was read at: an execution closed after it is in the chain.
                 var pairedBefore = 0
-                for (attempt in 0 until PAIR_READ_TRIES) {
+                if (v >= 0 && askedWhole[v]) {
+                    pairedBefore = askedAt[v]
+                    pairedFine = askedFine[v]
+                    pairedContext = askedContext[v]
+                    pairedExecution = askedTop[v]
+                    paired = true
+                } else for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
                     pairedBefore = before
                     pairedFine = s.getOpaque()
@@ -1563,7 +1835,9 @@ internal class Sampler(
                 // "waiting or working" is exactly as worth knowing there. A field read on the Thread
                 // object: no handshake, no safepoint.
                 // The thread stopping the session waits here for this last tick: it ran until it asked.
-                val waiting = sampleState && owner !== stopping && owner.state != State.RUNNABLE
+                // A virtual thread here was on a platform thread when [followVirtual] read it, which said if it waited there.
+                val waiting = sampleState && owner !== stopping &&
+                        (if (v >= 0) pinned[v] === s else owner.state != State.RUNNABLE)
                 if (c >= 0) {
                     // Once per operation per tick, not once per slot: this counts the operation's
                     // wall-clock footprint, which is the same whether one thread was inside it or
@@ -1594,6 +1868,7 @@ internal class Sampler(
                 // On a late tick, what this thread closed in its gap, which the chain no longer shows: see [moments].
                 val closes = drainLate(s, pairedBefore, offOnly = false)
                 if (closes > 1) clipTurns(closes)
+                wake(if (v >= 0) wasTop[v] else null, closes)
                 // How much of the tick this thread had a coarse execution open, and was in one of its own strand's,
                 // the innermost, under no fine label: the rest is in no op. On a tick on time, all of it or none.
                 var inCoarse = 0L
@@ -1637,7 +1912,7 @@ internal class Sampler(
                         val wp = if (momN == 0) w else covOpen(p.startNanos, w)
                         // Of that, the part this thread was in it: from its turn on, if another strand's execution
                         // closed on this thread in the gap. Its thread-time is this; it was open all of [wp].
-                        val from = if (closes > 0) turnFrom(p, closes) else Long.MIN_VALUE
+                        val from = if (closes > 0) maxOf(turnFrom(p, closes), wokeAt) else Long.MIN_VALUE
                         val wq = if (from <= p.startNanos) wp else covOpen(from, w)
                         // Its own work on its own strand, running or waiting - a caller parked on a join waits there,
                         // and that is its own time. A fork with no execution of its own open is beside it, not in it,
@@ -1679,7 +1954,7 @@ internal class Sampler(
                             // on a thread instead. And before its turn on this thread it waited on none.
                             if (p === ctx && strandFirst && p.ownsWorkOn(pairedContext)) {
                                 if (counted(pairedContext!!) === p) node.offOwnTicks -= wq
-                                else if (wq < wp) node.offOwnTicks += wp - wq
+                                else if (wq < wp && wokeAt == Long.MIN_VALUE) node.offOwnTicks += wp - wq
                             }
                             val f = node.fine ?: LongArray(MAX_OPERATIONS + 1).also { node.fine = it }
                             f[fine] += wq
@@ -1744,11 +2019,13 @@ internal class Sampler(
                 // i's time was CPU; this is how much of it was inside a label, and the bound is
                 // what the two agree could have been stalling *there*. Two increments on the
                 // sampling thread, nothing on the hot path.
-                slotHits[idx] += w
-                if (c >= 0) slotLabelled[idx] += w
-                if (waiting) {
-                    slotWaiting[idx] += w
-                    if (c >= 0) slotLabelledWaiting[idx] += w
+                if (idx < MAX_SLOTS) {
+                    slotHits[idx] += w
+                    if (c >= 0) slotLabelled[idx] += w
+                    if (waiting) {
+                        slotWaiting[idx] += w
+                        if (c >= 0) slotLabelledWaiting[idx] += w
+                    }
                 }
                 if (c < 0) {
                     if (prevStuck[idx]) endStuckRun(prevOp[idx], idx)
@@ -1783,8 +2060,15 @@ internal class Sampler(
                 prevOp[idx] = c
                 prevCount[idx] = n
             }
+            // Virtual threads that ended since the last tick: what they closed in a late tick's gap, and their slots back.
+            if (sampleState) for (k in 0 until goneCount) {
+                val i = MAX_SLOTS + gone[k]
+                if (momN > 0) creditLate(Profiler.slotAt(i) ?: continue)
+                Profiler.reclaimIfDead(i)
+            }
             // Strands closed from threads the walk does not read, on no thread: their late lists are the stray's.
             val strayCloses = drainLate(Profiler.stray, 0, offOnly = true)
+            wokeAt = Long.MIN_VALUE
             if (strayCloses > 0) creditClosed(Profiler.stray, strayCloses, null, waiting = true)
             catchMoves(w)
             countOff(w)

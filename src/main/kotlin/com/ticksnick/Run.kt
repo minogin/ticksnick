@@ -36,6 +36,15 @@ internal val SAMPLED_ROWS = setOf(UNLABELLED_ROW, OFF_THREAD_ROW, PAUSED_ROW)
  */
 internal const val SAMPLED_OVER_WALL = 0.02
 
+/**
+ * The share of a coarse op's time from which a fine op that waits in it, on a virtual thread, is worth a warning. Under it,
+ * a short wait for a lock now and then. See [Run.fineWaits].
+ */
+internal const val FINE_WAIT_MIN_SHARE = 0.01
+
+/** The least share of the virtual threads' running time that was a wait for a platform thread for `ready-as-running` to say so. */
+internal const val READY_MIN_SHARE = 0.01
+
 /** How far the achieved step may be from the one asked before the `Sampling` line names both. */
 internal const val ASKED_STEP_TOLERANCE = 0.05
 
@@ -831,6 +840,8 @@ internal class CoarseNode internal constructor(
     internal val forkCalls: LongArray = LongArray(0),
     /** Pauses in this path's own time, its executions' summed; 0 in a run saved without it. The `- paused` row. */
     val ownPausedNanos: Long = 0,
+    /** Of [offOwnTicks], the ticks a fine op was open meanwhile, by fine label; empty where none was. See [Run.fineWaits]. */
+    internal val fineOff: LongArray = LongArray(0),
     /** Bytes allocated directly under executions at this path, outside its coarse children, on every thread. Counted. */
     val allocated: Long = 0,
     /** Whether an execution here ran where the JVM could not count bytes: [allocated] is then not known. */
@@ -1052,6 +1063,12 @@ class Run internal constructor(
      * churn that happened *after* the session it claims to be about.
      */
     internal val untrackedSlots: Int = 0,
+    /**
+     * Where Java does not say which virtual threads have a platform thread: the time ours read as running, and the part of
+     * it past the ones that had one, which was a wait for it. Both 0 where Java says, or none ran.
+     */
+    internal val virtualRunHits: Long = 0,
+    internal val virtualReadyHits: Long = 0,
     /**
      * Coarse labels opened at the top of a kotlinx pool thread in coroutines TickSnick does not follow:
      * their figures are right, but each sits at the top instead of under the label that started its
@@ -1782,6 +1799,25 @@ class Run internal constructor(
         )
     ) else emptyList()
 
+    /** A fine op that waited on virtual threads, the coarse op it did it in most, and the share of that op's time. */
+    internal class FineWait(val fine: String, val coarse: String, val share: Double)
+
+    /**
+     * The fine ops that waited on virtual threads for [FINE_WAIT_MIN_SHARE] or more of a coarse op's time, each under
+     * the coarse op it held up most. The wait is the coarse op's, off thread, and the fine op's row has none of it: a
+     * fine op must not wait.
+     */
+    internal fun fineWaits(): List<FineWait> {
+        val byCoarse = coarseTree.flatMap { it.flatten() }.filter { it.fineOff.isNotEmpty() || it.instanceTicks > 0 }.groupBy { it.name }
+        return operations.mapNotNull { op ->
+            byCoarse.map { (name, nodes) ->
+                val waited = nodes.sumOf { it.fineOff.getOrElse(op.id) { 0L } }
+                val open = nodes.sumOf { it.instanceTicks }
+                FineWait(op.name, name, if (open == 0L) 0.0 else waited.toDouble() / open)
+            }.maxByOrNull { it.share }?.takeIf { it.share >= FINE_WAIT_MIN_SHARE }
+        }
+    }
+
     /**
      * Every warning of the report, for its `WARNINGS` section right under the first line (see
      * [warningsSection]).
@@ -1798,6 +1834,9 @@ class Run internal constructor(
             if (allocationsMissing) add(Warning(Kind.ALLOCATIONS_UNAVAILABLE))
             if (allocations && coarseTree.any { root -> root.flatten().any { it.allocatedUnknown } }) add(Warning(Kind.ALLOCATIONS_VIRTUAL_THREADS))
             if (untrackedSlots > 0) add(Warning(Kind.THREADS_UNSAMPLED, figure(untrackedSlots.toDouble(), ::countText)))
+            if (virtualReadyHits > READY_MIN_SHARE * virtualRunHits) add(
+                Warning(Kind.READY_AS_RUNNING, figure(virtualReadyHits.toDouble() / virtualRunHits, ::shareText))
+            )
             if (unfollowedRoots > 0) add(
                 Warning(
                     Kind.COROUTINES_UNFOLLOWED,
@@ -1856,7 +1895,15 @@ class Run internal constructor(
                 .flatMap { n -> n.children.groupBy { it.name }.filterValues { k -> k.any { it.forked } && k.any { !it.forked } }.keys.map { n.name to it } }
                 .distinct()
                 .forEach { (origin, op) -> add(Warning(Kind.TWO_ROLES, words(code(op)), words(code(origin)))) }
-            for (op in suspect()) add(
+            val waits = fineWaits()
+            for (f in waits) add(
+                Warning(
+                    Kind.FINE_WAITED, words(code(f.fine)), figure(f.share, ::shareText), words(code(f.coarse)),
+                    words(code("registerCoarse(\"${f.fine}\")")),
+                )
+            )
+            // The same advice as above, once.
+            for (op in suspect().filter { s -> waits.none { it.fine == s.name } }) add(
                 Warning(
                     Kind.LONG_CALLS, words(code(op.name)), figure(op.stuckShare, ::shareText), figure(stepNanos, ::duration),
                     words(code("registerCoarse(\"${op.name}\")")),

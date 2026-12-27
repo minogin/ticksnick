@@ -20,6 +20,7 @@ internal const val LOG_ROOM = 1024
 
 /** A late list's room at first, in closes, and the most it grows to: past it, a close is dropped and counted. */
 internal const val LATE_ROOM = 64
+internal const val LATE_ROOM_LIGHT = 4
 internal const val LATE_CAP = 1 shl 16
 
 /**
@@ -42,7 +43,7 @@ internal const val MAX_OPERATIONS = 256
 internal const val NO_OP_INDEX = MAX_OPERATIONS
 
 /**
- * How many threads the sampler can watch at once.
+ * How many platform threads the sampler can watch at once.
  *
  * A ceiling on the sampler's parallel arrays — 16 KB for the lot — and indexes are recycled when
  * threads die, so this limits *simultaneous* registered threads and not how many a process may
@@ -55,6 +56,15 @@ internal const val NO_OP_INDEX = MAX_OPERATIONS
  */
 internal const val MAX_SLOTS = 1024
 
+/** How many virtual threads the sampler can watch at once, in a table of their own that grows by [SLOT_CHUNK]. */
+internal const val MAX_VIRTUAL_SLOTS = 1 shl 20
+
+/** Slots a [SlotTable] makes room for at a time, a power of two. */
+internal const val SLOT_CHUNK = 1024
+
+/** Virtual threads from which one that arrives with no session running looks for those that have ended. See [Profiler]. */
+private const val SWEEP_FROM = 1024
+
 /** How deeply hand-placed `enter` labels may nest on one thread before the stack gives up. */
 internal const val MAX_SPAN_DEPTH = 64
 
@@ -65,7 +75,7 @@ internal const val MAX_SPAN_DEPTH = 64
  */
 private val LOAD_AHEAD = listOf(
     "Execution", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
-    "DutyCycle\$FirstSight", "StrandScope", "Strand\$CloseWhenDone",
+    "SlotTable", "CoarseTree", "DutyCycle\$FirstSight", "JitClock", "StrandScope", "Strand\$CloseWhenDone", "Sampler\$WhenMappings",
 )
 
 /**
@@ -86,6 +96,9 @@ private fun loadAhead() {
         }
     }
     Class.forName(Thread.State::class.java.name, true, loader)
+    // The bean's own classes load at its first reading.
+    JitClock.nanos()
+    virtualThreadsAsked
 }
 
 /**
@@ -116,6 +129,10 @@ internal class OpSlot(
      * not match what the old one left behind.
      */
     @JvmField val index: Int,
+    /** For a virtual thread, the execution its starter was inside: what it opens first is a fork of it. Null for none. */
+    startedIn: Execution? = null,
+    /** Whether the thread is virtual: one that waits is on no platform thread, and the sampler counts it off thread. */
+    @JvmField val virtual: Boolean = isVirtual(Thread.currentThread()),
 ) {
     /**
      * Accessed opaquely, not volatile. A volatile store on x86 is not a store — it needs a
@@ -162,6 +179,13 @@ internal class OpSlot(
         java.lang.ref.WeakReference(Thread.currentThread())
 
     /**
+     * Whether the slot starts with no room for what a thread may never do - fine calls, late closes, strands set down -
+     * and makes it when it first does. A virtual thread's, as there can be a hundred thousand of them; and a slot of no
+     * thread. A platform thread's room is made with the slot: made later, it would count as bytes the user's op allocated.
+     */
+    private val light: Boolean = virtual || index < 0
+
+    /**
      * Whether the thread is one of kotlinx-coroutines' pool threads: a coarse label opened at the top of
      * one with only the thread's own context on it ran in a coroutine TickSnick does not follow, which the
      * report warns about. Known once, as the slot is made.
@@ -199,7 +223,7 @@ internal class OpSlot(
      * operation call — exactly the traffic false sharing punishes hardest.
      */
     @JvmField
-    val counts = LongArray(MAX_OPERATIONS + 2 * COUNT_PAD)
+    var counts = if (light) NO_COUNTS else LongArray(MAX_OPERATIONS + 2 * COUNT_PAD)
 
     /**
      * Whether a fine op was called on this thread since its last coarse boundary: when none was, [flushCounts] has nothing
@@ -211,7 +235,7 @@ internal class OpSlot(
 
     /** [counts] as they stood at this thread's last coarse boundary. See [flushCounts]. */
     @JvmField
-    val countsAtBoundary = LongArray(MAX_OPERATIONS)
+    var countsAtBoundary = if (light) NO_COUNTS else LongArray(MAX_OPERATIONS)
 
     /**
      * Moves the fine calls made since this thread's last coarse boundary onto the node of [ctx], the
@@ -231,23 +255,58 @@ internal class OpSlot(
     internal fun flushCounts(ctx: Execution?) {
         val session = Profiler.allocationSession
         // Read before the node, which may be made here: its bytes are not the operation's.
-        if (session != 0) flushAllocated(ctx, session, AllocationClock.currentBytes())
+        if (session != 0) flushAllocated(ctx, session, if (virtual) -1L else AllocationClock.currentBytes())
         if (!fineCalled) return
         fineCalled = false
         moveCounts(ctx)
     }
 
-    /** Moves the calls onto the node of [ctx], or drops them where there is none. See [flushCounts]. */
-    private fun moveCounts(ctx: Execution?) {
-        val n = Profiler.registeredCount()
+    /**
+     * What a strand on this thread was in at this thread's last change of it. Another thread that takes the strand over may
+     * close that and open others, and the fine calls made here since ran in this one: see [callsIn]. Null with no strand on.
+     */
+    @JvmField
+    var insideStrand: Execution? = null
+
+    /**
+     * Whether this is a virtual thread that called fine ops since its last coarse boundary with no op of its own open: a fork
+     * of what it was started in. It may end with no boundary after them, unlike a strand, whose `unmount` is one.
+     */
+    private fun hasLastCalls(): Boolean =
+        virtual && fineCalled && context === own && own.bottom != null && own.innermost === own.bottom
+
+    /** Moves the last calls of a thread that has ended onto the node of what it was started in. See [hasLastCalls]. */
+    internal fun flushLastCalls() {
+        if (!hasLastCalls()) return
+        fineCalled = false
+        moveCounts(own.bottom)
+    }
+
+    /** Adds the last calls of a thread that may still run to [to], for the report, leaving them here. See [hasLastCalls]. */
+    internal fun addLastCalls(to: CoarseTree) {
+        if (!hasLastCalls()) return
+        val node = to.nodeOf(own.bottom!!)
         val counts = counts
         val last = countsAtBoundary
-        val node = if (ctx == null) null else nodeOf(ctx)
-        if (node == null) {
-            System.arraycopy(counts, COUNT_PAD, last, 0, n)
-            return
-        }
-        val calls = if (ctx!!.ownsWorkOn(context)) node.calls ?: LongArray(MAX_OPERATIONS).also { node.calls = it }
+        val calls = node.forkCalls ?: LongArray(MAX_OPERATIONS).also { node.forkCalls = it }
+        for (id in 0 until min(last.size, counts.size - COUNT_PAD)) calls[id] += counts[id + COUNT_PAD] - last[id]
+    }
+
+    /** Moves the calls onto the node of [ctx], or drops them where there is none. See [flushCounts]. */
+    private fun moveCounts(ctx: Execution?) {
+        if (ctx?.path == null) {
+            val last = countsAtBoundary
+            System.arraycopy(counts, COUNT_PAD, last, 0, min(Profiler.registeredCount(), last.size))
+        } else if (virtual) claimed(ctx.path) { moveCounts(ctx, it.nodeOf(ctx)) }
+        else moveCounts(ctx, tree().nodeOf(ctx))
+    }
+
+    private fun moveCounts(ctx: Execution, node: CoarsePath) {
+        val counts = counts
+        val last = countsAtBoundary
+        // A light slot has no room yet for an op registered since its last first call, and no calls of it.
+        val n = min(Profiler.registeredCount(), last.size)
+        val calls = if (ctx.ownsWorkOn(context)) node.calls ?: LongArray(MAX_OPERATIONS).also { node.calls = it }
         else node.forkCalls ?: LongArray(MAX_OPERATIONS).also { node.forkCalls = it }
         // No branch in the loop, so the JIT can vectorize it.
         for (id in 0 until n) {
@@ -265,7 +324,9 @@ internal class OpSlot(
 
     /** Moves the bytes this thread allocated since its last coarse boundary onto the node of [ctx]. See [flushCounts]. */
     private fun flushAllocated(ctx: Execution?, session: Int, now: Long) {
-        val node = if (ctx == null) null else nodeOf(ctx)
+        // A virtual thread only marks the path as unknown, which any of its nodes can say, whosever tree it is in.
+        val path = ctx?.path
+        val node = if (path == null || virtual) path else tree().nodeOf(ctx)
         if (allocatedSession == session) {
             // -1, on a virtual thread: no count, and the path says so rather than reading 0.
             if (node != null) {
@@ -279,14 +340,29 @@ internal class OpSlot(
     }
 
     fun count(id: Int) {
-        counts[id + COUNT_PAD]++
+        val c = counts
+        val i = id + COUNT_PAD
+        // The array access checks this bound anyway, so the test costs nothing where there is room.
+        if (i < c.size) c[i]++ else countFirst(id, 1)
         fineCalled = true
+    }
+
+    /** Counts [n] calls of [id] in a [light] slot with no room for it yet: room for every op registered by now. */
+    private fun countFirst(id: Int, n: Int) {
+        val room = (maxOf(Profiler.registeredCount(), id + 1) + 7) and 7.inv()
+        countsAtBoundary = countsAtBoundary.copyOf(room)
+        val c = counts.copyOf(COUNT_PAD + room)
+        c[id + COUNT_PAD] += n.toLong()
+        counts = c
     }
 
     /** For a label placed around [n] units of work rather than one. See `op(id, times)`. */
     fun count(id: Int, n: Int) {
-        counts[id + COUNT_PAD] += n
+        val c = counts
+        val i = id + COUNT_PAD
+        if (i < c.size) c[i] += n.toLong() else countFirst(id, n)
         fineCalled = true
+        if (batchExcess.isEmpty()) batchExcess = LongArray(MAX_OPERATIONS)
         batchExcess[id] += n - 1
     }
 
@@ -296,7 +372,7 @@ internal class OpSlot(
      * Written on the batch path only, so the ordinary hook does nothing more.
      */
     @JvmField
-    val batchExcess = LongArray(MAX_OPERATIONS)
+    var batchExcess = if (light) NO_COUNTS else LongArray(MAX_OPERATIONS)
 
     /**
      * The fine ops this thread has entered by `enterFine` and not left, [depth] of them, innermost last.
@@ -312,7 +388,7 @@ internal class OpSlot(
      * unwinds exactly: the copy is on the 65th level and never again on the common path.
      */
     @JvmField
-    var fineStack = LongArray(MAX_SPAN_DEPTH)
+    var fineStack = if (light) NO_COUNTS else LongArray(MAX_SPAN_DEPTH)
 
     @JvmField
     var depth: Int = 0
@@ -327,17 +403,18 @@ internal class OpSlot(
     fun pushEntered(id: Int, prev: Int) {
         val d = depth
         var st = fineStack
-        if (d == st.size) st = st.copyOf(d * 2).also { fineStack = it }
+        if (d == st.size) st = st.copyOf(maxOf(d * 2, 4)).also { fineStack = it }
         st[d] = (prev.toLong() shl 32) or (id.toLong() and 0xffffffffL)
         depth = d + 1
     }
 
     /**
      * This thread's own context: what its own work has open, outside any strand. Made with the slot, so a
-     * thread pays for it once. Not a strand to the user: never handed out, never mounted elsewhere.
+     * thread pays for it once. Not a strand to the user: never handed out, never mounted elsewhere. A virtual
+     * thread's is under the execution the thread was started in, as a strand made there would be.
      */
     @JvmField
-    val own = Strand(OWN, null, this)
+    val own = Strand(OWN, startedIn, this)
 
     /**
      * What this thread runs now: [own], or a strand mounted on it by `mount`. The
@@ -366,10 +443,10 @@ internal class OpSlot(
      * request waiting for its reply, on no thread. Where the sampler finds what waits: all of it when a
      * session starts, a few each tick after that to check its tables (see [log] for what keeps them).
      * Written by this thread only, read by the sampler: nothing is shared between threads that run work.
-     * See [park].
+     * A virtual thread keeps none here: it shares one of [Profiler.strays]. See [park].
      */
     @JvmField
-    var parked = arrayOfNulls<Strand>(PARKED_ROOM)
+    var parked = if (light) NO_STRANDS else arrayOfNulls<Strand>(PARKED_ROOM)
 
     /** How many of [parked] are in use. Written with a release store, read by the sampler with an acquire. */
     @JvmField
@@ -377,11 +454,17 @@ internal class OpSlot(
 
     /**
      * Lists [c], about to leave this thread with an execution open in it, for the sampler: on this
-     * thread's list, or on [Profiler.stray]'s for a thread the sampler does not read.
+     * thread's list, or on the shared one of a thread whose own the sampler does not read.
      */
     internal fun park(c: Strand) {
-        if (index >= 0) list(c) else synchronized(Profiler.stray) { Profiler.stray.list(c) }
+        if (keepsLists) list(c) else Profiler.strayOf(index).let { synchronized(it) { it.list(c) } }
     }
+
+    /**
+     * Whether the sampler reads this thread's own list and log. Not a virtual thread's: reading those of ten thousand
+     * at every tick, nearly all of them empty, would take the tick; they share a few. Nor those of a thread past [MAX_SLOTS].
+     */
+    private val keepsLists: Boolean get() = index >= 0 && !virtual
 
     /**
      * Lists [c] here: once, while it is listed here - its `parkedOn` says where it is listed. A full list
@@ -402,7 +485,7 @@ internal class OpSlot(
                 if (stays(e)) b[m++] = e
                 else Strand.PARKED_ON.compareAndSet(e, this, null)
             }
-            a = if (m > a.size / 2) b.copyOf(a.size * 2) else b
+            a = if (m >= a.size / 2) b.copyOf(maxOf(a.size * 2, PARKED_ROOM)) else b
             n = m
             PARKED.setRelease(this, a)
         }
@@ -435,7 +518,7 @@ internal class OpSlot(
      * twice or late does no harm. Written by this thread, read by the sampler; [logRead] the other way.
      */
     @JvmField
-    var log = arrayOfNulls<Strand>(LOG_ROOM)
+    var log = if (light) NO_STRANDS else arrayOfNulls<Strand>(LOG_ROOM)
 
     /** Lines written to [log]. Written with a release store, read by the sampler with an acquire. */
     @JvmField
@@ -451,12 +534,12 @@ internal class OpSlot(
 
     /**
      * Writes a line for [c], which left this thread with something open in it or came onto it after
-     * waiting, while a session runs: to this thread's log, or to [Profiler.stray]'s for a thread the
+     * waiting, while a session runs: to this thread's log, or to the shared one of a thread whose own the
      * sampler does not read.
      */
     internal fun note(c: Strand) {
         if (!Profiler.logging) return
-        if (index >= 0) write(c) else synchronized(Profiler.stray) { Profiler.stray.write(c) }
+        if (keepsLists) write(c) else Profiler.strayOf(index).let { synchronized(it) { it.write(c) } }
     }
 
     /**
@@ -470,7 +553,7 @@ internal class OpSlot(
         if (w - logReadSeen >= a.size) {
             logReadSeen = LOG_READ.getAcquire(this) as Long
             if (w - logReadSeen >= a.size) {
-                val b = arrayOfNulls<Strand>(a.size * 2)
+                val b = arrayOfNulls<Strand>(maxOf(a.size * 2, PARKED_ROOM))
                 val am = (a.size - 1).toLong()
                 val bm = (b.size - 1).toLong()
                 var q = logReadSeen
@@ -492,10 +575,10 @@ internal class OpSlot(
      * this thread, read by the sampler, as [log] is. See [closedLate].
      */
     @JvmField
-    var late = arrayOfNulls<Execution>(LATE_ROOM)
+    var late = if (light) NO_EXECUTIONS else arrayOfNulls<Execution>(LATE_ROOM)
 
     @JvmField
-    var lateInfo = LongArray(LATE_ROOM * 2)
+    var lateInfo = if (light) NO_COUNTS else LongArray(LATE_ROOM * 2)
 
     @JvmField
     var lateWritten: Long = 0
@@ -536,7 +619,7 @@ internal class OpSlot(
                     lateDropped++
                     return
                 }
-                val a2 = arrayOfNulls<Execution>(a.size * 2)
+                val a2 = arrayOfNulls<Execution>(maxOf(a.size * 2, LATE_ROOM_LIGHT))
                 val b2 = LongArray(a2.size * 2)
                 val am = (a.size - 1).toLong()
                 val bm = (a2.size - 1).toLong()
@@ -582,15 +665,41 @@ internal class OpSlot(
      * This thread's calling-context tree of coarse executions, or null if it has entered none.
      *
      * Lazily allocated so that a program using only the fine tier pays nothing for this — not the
-     * root, not the histograms. The span fields are written by the owning thread alone, read when
-     * the report is taken. See [CoarsePath].
+     * root, not the histograms. Null for good on a virtual thread, which records into [Profiler.trees]: a tree for each
+     * of ten thousand would be the most of what TickSnick holds, and each would go into the report's one by one.
      */
     @JvmField
-    internal var coarseRoot: CoarsePath? = null
+    internal var ownTree: CoarseTree? = null
+
+    /** [ownTree], made on the first call. */
+    private fun tree(): CoarseTree = ownTree ?: CoarseTree(-1).also { ownTree = it }
+
+    /**
+     * Runs [action] on a shared tree this thread has claimed: the one [path] is in, where it is free, and otherwise any
+     * that is. A tree is held for tens of nanoseconds and there is one for each processor, so one is free, unless the
+     * system stopped threads in the middle of it.
+     */
+    private inline fun <R> claimed(path: CoarsePath?, action: (CoarseTree) -> R): R {
+        val trees = Profiler.trees
+        val home = path?.owner?.number ?: -1
+        val first = if (home >= 0) home else index
+        var i = first
+        while (true) {
+            val t = trees[i and (trees.size - 1)]
+            if (t.claim()) {
+                try {
+                    return action(t)
+                } finally {
+                    t.free()
+                }
+            }
+            if ((++i - first) and (trees.size - 1) == 0) CoarseTree.pause((i - first) / trees.size)
+        }
+    }
 
     /**
      * The node a new execution of [type] under [parent], opened in [context], records into: one array read when the
-     * parent is this thread's own, which is the common case; under [parent]'s forks when it is a fork of it.
+     * parent is in the same tree, which is the common case; under [parent]'s forks when it is a fork of it.
      *
      * Not inline, deliberately: it is called from [op], which is, and an inline function that
      * drags a tree walk into every call site would bloat exactly the code the JIT needs to keep
@@ -599,46 +708,24 @@ internal class OpSlot(
     @PublishedApi
     internal fun pathFor(parent: Execution?, type: Int, context: Strand?): CoarsePath? {
         if (type < 0 || type >= MAX_COARSE_TYPES) return null
-        val root = coarseRoot ?: CoarsePath(CoarsePath.ROOT, null, this).also { coarseRoot = it }
-        val under = if (parent == null) root else {
-            val p = parent.path
-            if (p != null && p.owner === this) p else resolve(root, parent)
-        }
-        // Past the depth bound everything goes to one overflow node under the root, so recursion
-        // cannot grow the tree without limit - and stays there: an execution opened under the
-        // overflow node is still past the bound, not the start of a new tree beneath it. The
-        // sampler's inclusive walk stops at the same depth.
-        return if (under.depth >= MAX_COARSE_DEPTH || under.past) root.deeper(type) else under.child(type, forks(parent, context))
+        return if (virtual) sharedPathFor(parent, type, context) else tree().pathFor(parent, type, context)
     }
 
     /**
-     * [resolve]'s scratch, one per thread: made on every call, it would be billed to the execution's
-     * `Allocated` as if the user's code had allocated it.
+     * [pathFor] in a shared tree: its parent's, or for a fork the one this thread's index falls on, so that the forks of
+     * one execution do not all go to one tree. Read without claiming it; claimed only to make a node that is not there.
      */
-    private val resolveTypes = IntArray(MAX_COARSE_DEPTH)
-
-    /**
-     * The node for [ctx]'s path in this thread's own tree, when the execution was opened on another
-     * thread: one borrowed from a pool's caller, or closed by a thread that did not open it.
-     * Walks the chain and creates the path, bounded by [MAX_COARSE_DEPTH]: on every execution directly
-     * under a borrowed one, about 2 ns, allocating nothing.
-     */
-    private fun resolve(root: CoarsePath, ctx: Execution): CoarsePath {
-        val types = resolveTypes
-        var n = 0
-        var c: Execution? = ctx
-        // Each type with whether it forks from the one above, in its lowest bit: the path [pathFor] made.
-        while (c != null && n < MAX_COARSE_DEPTH) {
-            types[n++] = c.type * 2 + if (forks(c.parent, c.context)) 1 else 0
-            c = c.parent
+    private fun sharedPathFor(parent: Execution?, type: Int, context: Strand?): CoarsePath {
+        val trees = Profiler.trees
+        val home = if (forks(parent, context)) -1 else parent?.path?.owner?.number ?: -1
+        val tree = trees[(if (home >= 0) home else index) and (trees.size - 1)]
+        tree.find(parent, type, forks(parent, context))?.let { return it }
+        tree.await()
+        try {
+            return tree.pathFor(parent, type, context)
+        } finally {
+            tree.free()
         }
-        if (c != null) return root.deeper(ctx.type)
-        var node = root
-        while (n > 0) {
-            val t = types[--n]
-            node = node.child(t / 2, t % 2 == 1)
-        }
-        return node
     }
 
     /**
@@ -649,7 +736,11 @@ internal class OpSlot(
      */
     @PublishedApi
     internal fun recordSpan(ctx: Execution, nanos: Long): CoarsePath? {
-        val node = nodeOf(ctx) ?: return null
+        val path = ctx.path ?: return null
+        return if (virtual) claimed(path) { record(it.nodeOf(ctx), ctx, nanos) } else record(tree().nodeOf(ctx), ctx, nanos)
+    }
+
+    private fun record(node: CoarsePath, ctx: Execution, nanos: Long): CoarsePath {
         node.record(nanos)
         // TickSnick's own object, this execution, made at its start, is not the user's bytes: taken out when
         // it was made inside the session, as its bytes were then counted. 0 without `Allocated`.
@@ -657,20 +748,22 @@ internal class OpSlot(
         return node
     }
 
-    /** This thread's node for [ctx]'s path; null for an execution made outside the hook. */
-    private fun nodeOf(ctx: Execution): CoarsePath? {
-        val p = ctx.path ?: return null
-        return if (p.owner === this) p else {
-            val root = coarseRoot ?: CoarsePath(CoarsePath.ROOT, null, this).also { coarseRoot = it }
-            resolve(root, ctx)
-        }
-    }
+    fun countOf(id: Int): Long = counts.let { if (id + COUNT_PAD < it.size) it[id + COUNT_PAD] else 0L }
 
-    fun countOf(id: Int): Long = counts[id + COUNT_PAD]
+    /** [batchExcess] of [id], 0 for a slot that has none. */
+    fun batchExcessOf(id: Int): Long = batchExcess.let { if (id < it.size) it[id] else 0L }
+
+    /** Whether this slot counted a fine call. A platform thread's is taken to have. */
+    fun hasCounts(): Boolean = counts.isNotEmpty()
 
     internal fun resetCounts() = counts.fill(0L)
 
     companion object {
+        /** What a [light] slot starts with. */
+        private val NO_COUNTS = LongArray(0)
+        private val NO_STRANDS = arrayOfNulls<Strand>(0)
+        private val NO_EXECUTIONS = arrayOfNulls<Execution>(0)
+
         /** 16 longs — 128 bytes — of padding at each end of the counter array. */
         const val COUNT_PAD = 16
 
@@ -757,7 +850,10 @@ internal fun OpSlot.setOpaque(id: Int) = OpSlot.CURRENT.setOpaque(this, id)
 internal fun OpSlot.getOpaque(): Int = OpSlot.CURRENT.getOpaque(this) as Int
 
 /** How many times this thread has entered [id], read from another thread. See [OpSlot.COUNTS]. */
-internal fun OpSlot.countOpaque(id: Int): Long = OpSlot.COUNTS.getOpaque(counts, id + OpSlot.COUNT_PAD) as Long
+internal fun OpSlot.countOpaque(id: Int): Long {
+    val c = counts
+    return if (id + OpSlot.COUNT_PAD < c.size) OpSlot.COUNTS.getOpaque(c, id + OpSlot.COUNT_PAD) as Long else 0L
+}
 
 /**
  * The coarse execution this thread is inside, or null: the innermost of the context on it.
@@ -787,7 +883,19 @@ internal fun OpSlot.executionOpaque(): Execution? =
 internal fun OpSlot.setExecutionOpaque(ctx: Execution?) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
-    Strand.INNERMOST.setOpaque(context, ctx)
+    val c = context
+    Strand.INNERMOST.setOpaque(c, ctx)
+    if (c.kind == MADE) insideStrand = ctx
+}
+
+/**
+ * What the fine calls made on this thread since its last coarse boundary ran in: what it is inside, or, when another thread has
+ * taken the strand from it, what it was inside then, since the strand may be anywhere by now.
+ */
+@PublishedApi
+internal fun OpSlot.callsIn(): Execution? {
+    val c = context
+    return if (c.kind == MADE && Strand.ON.getOpaque(c) !== this) insideStrand else executionOpaque()
 }
 
 /** Puts [c] on this thread, counting the change first, as [setExecutionOpaque] does: its innermost is now the thread's. */
@@ -795,6 +903,7 @@ internal fun OpSlot.setContextOpaque(c: Strand) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
     OpSlot.CONTEXT.setOpaque(this, c)
+    insideStrand = if (c.kind == MADE) Strand.INNERMOST.getOpaque(c) as Execution? else null
 }
 
 /** The count of execution changes, read by the sampler before the pair. See [OpSlot.executionChanges]. */
@@ -811,72 +920,103 @@ internal fun OpSlot.changesOpaque(): Int = OpSlot.CHANGES.getOpaque(this) as Int
  */
 object Profiler {
     /**
-     * The walk list, as a fixed array indexed by slot index rather than a growable list.
-     *
-     * Not a `CopyOnWriteArrayList`: that copies the whole array on every add and every remove, so
-     * a process that creates threads in bulk pays O(n) per thread and O(n²) over the run, and the
-     * sampler walks a list as long as the number of live threads, every millisecond, with no
-     * ceiling. Virtual threads make both unbounded: a million short-lived ones is a million array
-     * copies and a tick that cannot finish.
-     *
-     * An `AtomicReferenceArray` gives the same safe publication — each element is a volatile read
-     * and write — while registration and release are a single store. The walk is bounded by
-     * [MAX_SLOTS] rather than by how many threads the process has made, and in practice by
-     * [ceiling], which is how far the indexes have ever reached.
-     *
-     * **What it costs:** a thread that arrives past the ceiling has no index and is not in the walk
-     * at all, and the report says how many such threads there were — see [Run.untrackedSlots].
-     * A bounded, stated blind spot in place of an unbounded walk, which would corrupt every number
-     * rather than one.
+     * The slots the sampler walks: a platform thread's under an index below [MAX_SLOTS], a virtual thread's from there
+     * on. Apart, since only a platform thread has a CPU clock, and a program has few of those and any number of the others.
      */
-    private val slotByIndex = java.util.concurrent.atomic.AtomicReferenceArray<OpSlot?>(MAX_SLOTS)
+    private val platformSlots = SlotTable(0, MAX_SLOTS)
+    private val virtualSlots = SlotTable(MAX_SLOTS, MAX_VIRTUAL_SLOTS)
+
+    private fun tableOf(index: Int): SlotTable = if (index < MAX_SLOTS) platformSlots else virtualSlots
 
     /**
-     * One past the highest slot index ever handed out, so the walk skips the tail it has never
-     * used. Only ever rises, and it is bounded by [MAX_SLOTS]: with eight worker threads the
-     * sampler reads about nine entries per tick, not 1024.
+     * How far the walk has to go: past the highest index handed out. With virtual threads that takes in every platform
+     * index, the free ones an empty read each.
      */
-    private val ceiling = AtomicInteger(0)
+    internal fun slotCeiling(): Int = if (virtualSlots.ceiling() > MAX_SLOTS) virtualSlots.ceiling() else platformSlots.ceiling()
 
-    /** How far the walk has to go. See [ceiling]. */
-    internal fun slotCeiling(): Int = ceiling.get()
+    /** How far the walk over the platform threads has to go. */
+    internal fun platformCeiling(): Int = platformSlots.ceiling()
 
-    /** The slot at [i], or null if that index is free right now. See [slotByIndex]. */
-    internal fun slotAt(i: Int): OpSlot? = slotByIndex.get(i)
+    /** The slot at [i], or null if that index is free right now. */
+    internal fun slotAt(i: Int): OpSlot? = tableOf(i).get(i)
 
     /** Runs [action] over every live slot. Allocation-free, so the sampler may call it per tick. */
     internal inline fun forEachSlot(action: (OpSlot) -> Unit) {
         for (i in 0 until slotCeiling()) action(slotAt(i) ?: continue)
     }
 
+    /** [forEachSlot] over the platform threads alone: the ones with a CPU clock, and with a list, a log and a tree of their own. */
+    internal inline fun forEachPlatformSlot(action: (OpSlot) -> Unit) {
+        for (i in 0 until platformCeiling()) action(slotAt(i) ?: continue)
+    }
+
     /**
-     * Slot indexes in use, and the ones given back by threads that have died.
-     *
-     * Recycled rather than ever-growing, because a pool that creates and destroys threads for the
-     * life of a process would otherwise walk off the end of the sampler's arrays. Exhausting the
-     * ceiling is not fatal: the thread's labels still work, the thread is not sampled, and the
-     * report says how many such threads there were.
+     * The trees virtual threads record their executions into, one for each processor, a power of two: a virtual thread
+     * claims one for each record. None on a Java without virtual threads.
      */
-    private val freeIndexes = java.util.concurrent.ConcurrentLinkedQueue<Int>()
-    private val nextIndex = AtomicInteger(0)
+    @JvmField
+    internal val trees: Array<CoarseTree> = Array(if (hasVirtualThreads) sharedCount() else 0) { CoarseTree(it) }
 
-    private fun takeIndex(): Int =
-        freeIndexes.poll() ?: nextIndex.getAndIncrement().let { if (it < MAX_SLOTS) it else -1 }
+    private fun sharedCount(): Int = Integer.highestOneBit(maxOf(1, Runtime.getRuntime().availableProcessors() * 2 - 1))
 
-    private val local: ThreadLocal<OpSlot> = ThreadLocal.withInitial {
-        val idx = takeIndex()
-        val s = OpSlot(idx)
-        if (idx >= 0) {
-            slotByIndex.set(idx, s)
-            // Raised after the slot is published, never before, so the sampler cannot read a null
-            // inside the range it has been told to walk. A loop and not getAndUpdate: a lambda's class
-            // is made at its first call, which may come in the middle of a session (see loadAhead).
-            while (true) {
-                val c = ceiling.get()
-                if (idx < c || ceiling.compareAndSet(c, idx + 1)) break
-            }
+    /**
+     * Virtual threads that arrived with no session running since one of them last looked for those that have ended, and
+     * the number at which the next one looks. A session's sampler finds the ended ones at its next tick; with no session
+     * nobody does, and their slots would only pile up.
+     */
+    private val arrived = AtomicInteger(0)
+
+    @Volatile
+    private var sweepAt = SWEEP_FROM
+    private val sweeping = java.util.concurrent.atomic.AtomicBoolean()
+
+    /** Takes back the slots of the virtual threads that have ended; the next look is after as many arrivals as are left live. */
+    private fun sweep() {
+        if (!sweeping.compareAndSet(false, true)) return
+        try {
+            var live = 0
+            for (i in MAX_SLOTS until virtualSlots.ceiling()) if (!reclaimIfDead(i) && slotAt(i) != null) live++
+            sweepAt = maxOf(SWEEP_FROM, live)
+            arrived.set(0)
+        } finally {
+            sweeping.set(false)
         }
-        s
+    }
+
+    /**
+     * What a thread passes on to the threads it starts: its slot, or, for one that has none yet, the execution it was
+     * itself started in. Null on a Java without virtual threads, which alone use it: see [StartedIn].
+     */
+    private val startedIn: StartedIn? = if (hasVirtualThreads) StartedIn() else null
+
+    /**
+     * The slot of each platform thread that has one, by the thread's id. Asked only where [local] has none, which is a thread's first op,
+     * and from Java 25 on the first of each task on the JDK's common pool: it wipes its threads' thread-locals after every task, and
+     * the thread would take another slot for the next, and keep them all for as long as it lives.
+     */
+    private val slotOfThread = ConcurrentHashMap<Long, OpSlot>()
+
+    /** This thread's slot, if it has one that [local] has lost. An id may be used again, so the thread itself is compared. */
+    private fun slotLost(): OpSlot? {
+        val thread = Thread.currentThread()
+        val s = slotOfThread[currentThreadId()] ?: return null
+        if (s.thread.get() !== thread) return null
+        startedIn?.set(s)
+        return s
+    }
+
+    private val local: ThreadLocal<OpSlot> = ThreadLocal.withInitial { slotLost() ?: newSlot() }
+
+    private fun newSlot(): OpSlot {
+        val virtual = isVirtual(Thread.currentThread())
+        val table = if (virtual) virtualSlots else platformSlots
+        val idx = table.take()
+        val s = OpSlot(idx, startedIn?.ofThisThread(), virtual)
+        startedIn?.set(s)
+        if (idx >= 0) table.set(idx, s)
+        if (idx >= 0 && !virtual) slotOfThread[s.threadId] = s
+        if (virtual && !logging && arrived.incrementAndGet() >= sweepAt) sweep()
+        return s
     }
 
     private val names = arrayOfNulls<String>(MAX_OPERATIONS)
@@ -929,7 +1069,17 @@ object Profiler {
      * and lists its contexts here, and a thread that ends leaves here what still waits on its list. The
      * sampler reads it as one more slot. Written under its lock, by any thread; no thread runs on it.
      */
-    internal val stray = OpSlot(-1)
+    internal val stray = OpSlot(-1, virtual = false)
+
+    /** [stray], and more like it for the virtual threads to share, as many as [trees]. */
+    internal val strays: Array<OpSlot> = Array(maxOf(1, trees.size)) { if (it == 0) stray else OpSlot(-1, virtual = false) }
+
+    /** The one of [strays] a thread with slot index [index] shares, where it keeps no list and log of its own. */
+    internal fun strayOf(index: Int): OpSlot = if (index < 0) stray else strays[index and (strays.size - 1)]
+
+    init {
+        startedIn?.loadNow(stray)
+    }
 
     /** This session's number if it counts allocated bytes, else 0. Read at every coarse boundary. */
     @Volatile
@@ -1121,13 +1271,17 @@ object Profiler {
      * [reclaimDeadSlots] alike; both take the slot out of the walk before and hand its index back after.
      */
     private fun retireSlot(s: OpSlot) {
-        synchronized(retiredCounts) {
+        if (!s.virtual) slotOfThread.remove(s.threadId, s)
+        s.flushLastCalls()
+        if (s.hasCounts()) synchronized(retiredCounts) {
             for (id in 0 until MAX_OPERATIONS) {
                 val n = s.countOf(id)
                 if (n > 0) retiredCounts[id] += n
-                retiredBatchExcess[id] += s.batchExcess[id]
+                retiredBatchExcess[id] += s.batchExcessOf(id)
             }
         }
+        // A virtual thread has the rest in what it shares.
+        if (s.virtual) return
         retire(s)
         synchronized(stray) { s.handOver(stray) }
         if (logging) retiredLogs.add(s)
@@ -1135,7 +1289,7 @@ object Profiler {
 
     /** Folds one departing thread's tree into [retiredCoarse]. */
     private fun retire(s: OpSlot) {
-        synchronized(retiredLock) { s.coarseRoot?.let { retiredCoarse.mergeFrom(it) } }
+        synchronized(retiredLock) { s.ownTree?.let { retiredCoarse.mergeFrom(it.root) } }
     }
 
     private val retiredLock = Any()
@@ -1147,7 +1301,12 @@ object Profiler {
     internal fun coarseTree(): CoarsePath {
         val out = CoarsePath(CoarsePath.ROOT, null, null)
         synchronized(retiredLock) { out.mergeFrom(retiredCoarse) }
-        forEachSlot { s -> s.coarseRoot?.let { out.mergeFrom(it) } }
+        for (t in trees) t.whole { out.mergeFrom(it) }
+        forEachPlatformSlot { s -> s.ownTree?.let { out.mergeFrom(it.root) } }
+        // After the shared trees: calls a thread moves there meanwhile are then missed, not counted twice.
+        val last = CoarseTree(-1)
+        forEachSlot { it.addLastCalls(last) }
+        out.mergeFrom(last.root)
         return out
     }
 
@@ -1190,7 +1349,8 @@ object Profiler {
      */
     internal fun resetCoarse() {
         synchronized(retiredLock) { retiredCoarse = CoarsePath(CoarsePath.ROOT, null, null) }
-        forEachSlot { s -> s.coarseRoot?.reset() }
+        for (t in trees) t.whole { it.reset() }
+        forEachPlatformSlot { s -> s.ownTree?.root?.reset() }
     }
 
     /**
@@ -1200,7 +1360,7 @@ object Profiler {
      */
     internal fun openExecutions(): Int {
         var n = 0
-        forEachSlot { if (it.executionOpaque() != null) n++ }
+        forEachInside { n++ }
         forEachWaiting { n++ }
         return n
     }
@@ -1208,20 +1368,30 @@ object Profiler {
     /** [openExecutions] by coarse label, each with how many strands are inside one. */
     internal fun openExecutionsByName(): Map<String, Int> {
         val byName = java.util.TreeMap<String, Int>()
-        forEachSlot { s -> s.executionOpaque()?.let { byName.merge(coarseNameOf(it.type), 1, Int::plus) } }
+        forEachInside { byName.merge(coarseNameOf(it.type), 1, Int::plus) }
         forEachWaiting { byName.merge(coarseNameOf(it.type), 1, Int::plus) }
         return byName
     }
 
     /**
+     * Runs [action] over the innermost execution of each thread inside one it opened itself, or its strand did. What a strand
+     * or a virtual thread was made under is another's to close, and may be closed by now.
+     */
+    private inline fun forEachInside(action: (Execution) -> Unit) = forEachSlot { s ->
+        val c = OpSlot.CONTEXT.getOpaque(s) as Strand
+        val x = Strand.INNERMOST.getOpaque(c) as Execution?
+        if (x != null && x !== c.bottom && !x.isClosed()) action(x)
+    }
+
+    /**
      * Runs [action] over the innermost execution of each strand waiting on no thread with an execution of its own
      * open: found on the lists the threads keep of the contexts they took off (see [OpSlot.park]), and
-     * [stray]'s, each where it is listed now, so each once.
+     * [strays]', each where it is listed now, so each once.
      */
     private inline fun forEachWaiting(action: (Execution) -> Unit) {
-        val ceiling = slotCeiling()
-        for (i in 0..ceiling) {
-            val s = (if (i == ceiling) stray else slotAt(i)) ?: continue
+        val ceiling = platformCeiling()
+        for (i in 0 until ceiling + strays.size) {
+            val s = (if (i >= ceiling) strays[i - ceiling] else slotAt(i)) ?: continue
             @Suppress("UNCHECKED_CAST")
             val a = OpSlot.PARKED.getAcquire(s) as Array<Strand?>
             val n = minOf(OpSlot.PARKED_COUNT.getAcquire(s) as Int, a.size)
@@ -1711,12 +1881,15 @@ object Profiler {
     @JvmStatic
     fun release() {
         val s = local.get()
-        if (s.index >= 0) slotByIndex.set(s.index, null)
+        val table = if (s.virtual) virtualSlots else platformSlots
+        if (s.index >= 0) table.remove(s.index, s)
         retireSlot(s)
         // Removed from the walk list first, so the sampler cannot be reading this slot at the
         // moment its index is handed to somebody else.
-        if (s.index >= 0) freeIndexes.add(s.index)
+        if (s.index >= 0) table.giveBack(s.index)
         local.remove()
+        // A virtual thread that opens an op after this is still under the one it was started in.
+        startedIn?.set(s.own.bottom)
     }
 
     /** Threads that died without calling [release] and had to be reclaimed. See [reclaimDeadSlots]. */
@@ -1738,7 +1911,8 @@ object Profiler {
      * rather than double-counting.
      *
      * Called once a second from the sampler, never per tick — this walks the whole ceiling and
-     * touches a weak reference per slot, which is not something to spend on a 1 ms budget.
+     * touches a weak reference per slot, which is not something to spend on a 1 ms budget. A virtual thread the
+     * sampler asks at every tick anyway, and takes back at the tick that finds it ended.
      *
      * The sampler skips a thread that has exited, so a dead slot is never counted as an idle thread
      * in the second before it is reclaimed, and nothing is reported. The count is kept only for the
@@ -1746,21 +1920,26 @@ object Profiler {
      * required one.
      */
     internal fun reclaimDeadSlots() {
-        for (i in 0 until slotCeiling()) {
-            val s = slotByIndex.get(i) ?: continue
-            // Exited is enough: a thread that is not alive cannot write to its slot again, and Java
-            // makes everything it wrote visible to whoever sees isAlive() return false.
-            val owner = s.thread.get()
-            if (owner != null && owner.isAlive) continue
-            if (!slotByIndex.compareAndSet(i, s, null)) continue
-            retireSlot(s)
-            freeIndexes.add(i)
-            reclaimed.incrementAndGet()
-        }
+        for (i in 0 until slotCeiling()) reclaimIfDead(i)
+    }
+
+    /** [reclaimDeadSlots] for the slot at [i]: true if its thread had ended. */
+    internal fun reclaimIfDead(i: Int): Boolean {
+        val table = tableOf(i)
+        val s = table.get(i) ?: return false
+        // Exited is enough: a thread that is not alive cannot write to its slot again, and Java
+        // makes everything it wrote visible to whoever sees isAlive() return false.
+        val owner = s.thread.get()
+        if (owner != null && owner.isAlive) return false
+        if (!table.remove(i, s)) return false
+        retireSlot(s)
+        table.giveBack(i)
+        reclaimed.incrementAndGet()
+        return true
     }
 
     /** Slots that arrived after the ceiling and are therefore not sampled. */
-    internal fun untrackedSlots(): Int = (nextIndex.get() - MAX_SLOTS).coerceAtLeast(0)
+    internal fun untrackedSlots(): Int = platformSlots.refused() + virtualSlots.refused()
 
     /**
      * The live slots, as a snapshot. Allocates, so it is for callers outside the tick loop — the
@@ -1772,7 +1951,7 @@ object Profiler {
     internal fun batchExcessOf(id: Int): Long =
         synchronized(retiredCounts) { retiredBatchExcess[id] }.let { retired ->
             var live = 0L
-            forEachSlot { live += it.batchExcess[id] }
+            forEachSlot { live += it.batchExcessOf(id) }
             retired + live
         }
 
@@ -1831,6 +2010,8 @@ object Profiler {
         Logo.once()
         check(sampler == null) { "already sampling" }
         loadAhead()
+        // What threads that ended before the session left goes to what is cleared at its start.
+        reclaimDeadSlots()
         setup = Setup.read()
         synchronized(sessionTags) {
             sessionTags.clear()
@@ -1952,7 +2133,7 @@ object Profiler {
             calls = n.calls ?: LongArray(MAX_OPERATIONS),
             forkFine = n.forkFine ?: LongArray(0), forkFineCovered = n.forkFineCovered ?: LongArray(0),
             forkFineRunning = n.forkFineRunning ?: LongArray(if (n.forkFine == null) 0 else MAX_OPERATIONS + 1), forkCalls = n.forkCalls ?: LongArray(0),
-            ownPausedNanos = n.ownPausedNanos,
+            ownPausedNanos = n.ownPausedNanos, fineOff = n.fineOff ?: LongArray(0),
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),
@@ -1967,6 +2148,8 @@ object Profiler {
             stats, s.counters[NO_OP_INDEX], s.ticks, s.span, duration, s.maxSlots, s.duty(), s.failure,
             imbalances = imbalances.get() - imbalancesAtStart, openAtEnd = openSpans(), stateSampled = s.sampleState,
             untrackedSlots = (untrackedSlots() - untrackedAtStart).coerceAtLeast(0),
+            virtualRunHits = s.virtualRunHits,
+            virtualReadyHits = s.virtualReadyHits,
             unfollowedRoots = unfollowedRoots.get() - unfollowedAtStart,
             unfollowedRootName = unfollowedFirst.takeIf { it >= 0 }?.let { coarseNameOf(it) },
             unfollowedRootOthers = unfollowedOthers,

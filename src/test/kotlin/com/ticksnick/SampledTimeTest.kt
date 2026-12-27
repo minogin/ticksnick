@@ -508,7 +508,8 @@ class SampledTimeTest {
         Profiler.start()
         op(batch) {
             val sent = List(strands) { strand().also { it.open(query) } }
-            holdTick = { k -> if (k == held) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown(); takenUp.await() } else 0L }
+            // The first tick from [held] on, once: this thread may be so slow to get here that [held] is past.
+            holdTick = { k -> if (k >= held && gap.count > 0) HOLD_MS * STEP.also { holdFrom = System.nanoTime(); gap.countDown(); takenUp.await() } else 0L }
             thread {
                 gap.await()
                 sent.forEachIndexed { i, s ->

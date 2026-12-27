@@ -213,7 +213,7 @@ class ContextTest {
                 assertSame(parent, Profiler.currentExecution(), "the borrowed execution was closed")
             }
         }
-        assertFails(failure, "`ctx:7search` was opened in thread", "closed in the strand made by `strand()`", "a strand cannot close the op it was made under")
+        assertFails(failure, "`ctx:7search` was opened in ${describeThread(Thread.currentThread())}", "closed in the strand made by `strand()`", "a strand cannot close the op it was made under")
     }
 
     // Row 8, a task still running within an op after it closed, is the stale failure: SamplerCoarseTest.

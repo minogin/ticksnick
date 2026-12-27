@@ -426,9 +426,9 @@ internal class DutyCycle(private val windowNanos: Long = DEFAULT_WINDOW_NANOS) {
      */
     private fun refreshThreads(now: Long) {
         val next = HashMap<Long, Long>(coresLatest.size * 2 + 8)
-        Profiler.forEachSlot { s ->
+        Profiler.forEachPlatformSlot { s ->
             val c = ThreadCpuClock.cpuNanos(s.threadId)
-            if (c < 0) return@forEachSlot
+            if (c < 0) return@forEachPlatformSlot
             val last = coresLatest[s.threadId]
             if (last != null && c >= last) pendingProfiledCpu += c - last
             next[s.threadId] = c
@@ -478,24 +478,24 @@ internal class DutyCycle(private val windowNanos: Long = DEFAULT_WINDOW_NANOS) {
         val sampler = ThreadCpuClock.currentCpuNanos()
         val jit = JitClock.nanos()
         refreshThreads(now)
-        val next = HashMap<Long, Long>(Profiler.slotCeiling() * 2 + 8)
+        val next = HashMap<Long, Long>(Profiler.platformCeiling() * 2 + 8)
         var cpu = 0L
         var wall = 0L
         var threadsPaused = 0L
         var counted = 0
         var hidden = 0.0
-        Profiler.forEachSlot { s ->
+        Profiler.forEachPlatformSlot { s ->
             val c = ThreadCpuClock.cpuNanos(s.threadId)
             // -1 means the thread died between the walk and the read. It contributes to neither
             // side: a thread with no CPU baseline would otherwise add wall time and no CPU, which
             // is precisely the direction that would invent a stall that never happened.
-            if (c < 0) return@forEachSlot
+            if (c < 0) return@forEachPlatformSlot
             next[s.threadId] = c
             // From the last boundary, or from when a thread new since then was first seen.
             val first = if (s.threadId in prevCpu) null else firstSeen[s.threadId]
-            val p = prevCpu[s.threadId] ?: first?.cpu ?: return@forEachSlot
+            val p = prevCpu[s.threadId] ?: first?.cpu ?: return@forEachPlatformSlot
             val span = now - (first?.nanos ?: prevWall)
-            if (span <= 0) return@forEachSlot
+            if (span <= 0) return@forEachPlatformSlot
             // A thread seen partway through the window: its share of the pause. See [lateInWindow].
             val itsPause = when {
                 first == null -> paused

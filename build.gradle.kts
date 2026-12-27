@@ -68,7 +68,9 @@ tasks.register<JavaExec>("cli") {
 // fill nearly all of its coarse ids.
 val ownJvm = listOf(
     "com/ticksnick/JavaCallerTest*", "com/ticksnick/CallsPerParentTest*", "com/ticksnick/AllocationsTest*", "com/ticksnick/ContextTest*",
-    "com/ticksnick/ParallelismLensTest*", "com/ticksnick/StrandCasesTest*", "com/ticksnick/LoadAheadTest*",
+    "com/ticksnick/ParallelismLensTest*", "com/ticksnick/StrandCasesTest*", "com/ticksnick/LoadAheadTest*", "com/ticksnick/VirtualThreadTest*", "com/ticksnick/FirstOpTest*",
+    "com/ticksnick/SameProgramTest*", "com/ticksnick/RandomProgramTest*", "com/ticksnick/MistakesTest*", "com/ticksnick/SessionEdgesTest*",
+    "com/ticksnick/HttpServerTest*", "com/ticksnick/SoakTest*",
 )
 
 val ownJvmTest by tasks.registering(Test::class) {
@@ -77,6 +79,19 @@ val ownJvmTest by tasks.registering(Test::class) {
     classpath = sourceSets.test.get().runtimeClasspath
     include(ownJvm)
     forkEvery = 1
+    // `-Psoak=30 --tests '*SoakTest*'`: random programs for so many minutes. Skipped otherwise.
+    providers.gradleProperty("soak").orNull?.let { systemProperty("soak", it) }
+}
+
+// `./gradlew virtualTest`: the suites about what one thread does, each test on a virtual thread of its own.
+val virtualTest by tasks.registering(Test::class) {
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    include("com/ticksnick/ContextTest*", "com/ticksnick/MountTest*", "com/ticksnick/TreeTest*", "com/ticksnick/DerivableTest*", "com/ticksnick/RegistryTest*")
+    forkEvery = 1
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
+    onlyIf("virtual threads need Java 21") { javaLauncher.get().metadata.languageVersion.asInt() >= 21 }
 }
 
 tasks.test {

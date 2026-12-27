@@ -79,7 +79,7 @@ internal fun OpSlot.mount(c: Strand): Boolean {
         return false
     }
     // The calls and bytes so far belong to what the thread was inside.
-    flushCounts(executionOpaque())
+    flushCounts(callsIn())
     // A fine op stays in one strand: one open here would have [c]'s work billed to it. It is shown
     // again when [c] comes off.
     val fine = getOpaque()
@@ -114,6 +114,8 @@ internal fun OpSlot.takeBack(c: Strand, type: Int = -1, opened: Boolean = true) 
     val o = Strand.ON.getAcquire(c) as OpSlot?
     if (o === this) return
     if (o == null && Strand.ON.compareAndSet(c, null, this)) {
+        // Made before the strand was taken: the other thread may have left what they ran in.
+        flushCounts(insideStrand)
         // Back from waiting: the sampler counts it on no thread until it reads this.
         if (Strand.PARKED_ON.getOpaque(c) != null) note(c)
         return
@@ -189,8 +191,7 @@ internal fun OpSlot.takeOff(c: Strand) {
         setOpaque(frame.savedCurrent)
         depth = frame.savedDepth
     }
-    // The calls so far go to what the sampler counts this thread in: another thread may have taken the strand.
-    flushCounts(Strand.INNERMOST.getOpaque(sampledContext(context)) as Execution?)
+    flushCounts(callsIn())
     for (i in top downTo f) {
         val fi = frames[i]!!
         val ci = fi.context!!

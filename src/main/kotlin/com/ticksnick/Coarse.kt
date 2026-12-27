@@ -292,10 +292,9 @@ internal object SpanHistogram {
  *
  * **Memory follows the executions.** The exact array grows by doubling and is never larger than
  * the histogram that replaces it, so a node executed three times holds a few longs rather than a
- * 21 KB histogram. That is what makes a thread per request affordable: each
- * virtual thread has a tree of its own, and most of its nodes run once.
+ * 21 KB histogram.
  *
- * Written by the owning thread only, read when the report is taken, with no fence - the bargain
+ * Written by the owning thread only, or the one that has claimed a shared tree, read when the report is taken, with no fence - the bargain
  * every span field here makes. A merge into a report's tree reads the array and its length once
  * each, so a read racing a write can miss the newest execution and never read past the array.
  */
@@ -416,7 +415,8 @@ internal class Spans internal constructor() {
  * `load`: with a shared operation the figures under each of its callers would be one slot, printed
  * twice. Here every row the report draws is a stat of its own.
  *
- * **One tree per thread, single writer, merged by path when the report is taken.** Entry steps to a child, creating it the first time; exit
+ * **One tree per platform thread, single writer, merged by path when the report is taken**; the virtual threads share a
+ * few, each written by the one that has claimed it. Entry steps to a child, creating it the first time; exit
  * records the span into the node the execution carries. An execution borrowed from another thread
  * carries a node of that thread's tree, so the borrowing thread resolves the path in its own tree
  * instead - the rare case, and a walk of at most [MAX_COARSE_DEPTH].
@@ -430,8 +430,8 @@ internal class CoarsePath(
     /** The coarse type at this node, [ROOT] for the root of a tree. */
     @JvmField val type: Int,
     @JvmField val parent: CoarsePath?,
-    /** The slot whose tree this is, or null for a merged tree. */
-    @JvmField val owner: OpSlot?,
+    /** The tree this node is in, or null for a merged one. */
+    @JvmField internal val owner: CoarseTree?,
     /**
      * Whether this is a type's overflow node: where its executions past [MAX_COARSE_DEPTH] are
      * recorded, one per type under the root, so the per-type totals stay exact and the row can
@@ -528,6 +528,11 @@ internal class CoarsePath(
     /** Of [ownFine], the samples whose thread was runnable. */
     @JvmField var ownFineRunning: LongArray? = null
     /**
+     * Time an execution on this path waited off thread with a fine op open, by fine label: only a virtual thread can, and
+     * that wait is in [offOwnTicks], none of it the fine op's. Null where there was none. See `Kind.FINE_WAITED`.
+     */
+    @JvmField var fineOff: LongArray? = null
+    /**
      * Fine ops, and last work in no op, of forks of an execution on this path that have no coarse op of their own open: their samples, one per
      * execution per tick of those, the runnable ones, and their calls. They run beside the execution, not in it, so
      * none of it is in [ownFine]. See `Run.forkRowsOf`.
@@ -588,9 +593,15 @@ internal class CoarsePath(
         spans.record(nanos)
     }
 
-    /** Keeps one execution of [nanos] opened with [key] if it is among the slowest. */
+    /** Keeps one execution of [nanos] opened with [key] if it is among the slowest, in a shared tree once it is claimed. */
     @PublishedApi
     internal fun recordSlow(nanos: Long, key: String) {
+        val t = owner
+        if (t == null || !t.shared) return keepSlow(nanos, key)
+        t.whole { keepSlow(nanos, key) }
+    }
+
+    private fun keepSlow(nanos: Long, key: String) {
         val ns = slowNanos ?: LongArray(SLOWEST_KEPT).also { slowNanos = it }
         val ks = slowKeys ?: arrayOfNulls<String>(SLOWEST_KEPT).also { slowKeys = it }
         if (slowCount < SLOWEST_KEPT) {
@@ -654,6 +665,7 @@ internal class CoarsePath(
             for (i in f.indices) f[i] += or[i]
         }
         ownPausedNanos += o.ownPausedNanos
+        fineOff = added(fineOff, o.fineOff)
         forkFine = added(forkFine, o.forkFine)
         forkFineCovered = added(forkFineCovered, o.forkFineCovered)
         forkFineRunning = added(forkFineRunning, o.forkFineRunning)
@@ -667,7 +679,7 @@ internal class CoarsePath(
         // seen here: one not yet visible is skipped, never a NullPointerException out of stop().
         val ons = o.slowNanos
         val oks = o.slowKeys
-        if (ons != null && oks != null) for (i in 0 until minOf(o.slowCount, SLOWEST_KEPT)) recordSlow(ons[i], oks[i] ?: continue)
+        if (ons != null && oks != null) for (i in 0 until minOf(o.slowCount, SLOWEST_KEPT)) keepSlow(ons[i], oks[i] ?: continue)
         o.children?.let { ocs -> for (t in ocs.indices) ocs[t]?.let { child(t).mergeFrom(it) } }
         o.forks?.let { ofs -> for (t in ofs.indices) ofs[t]?.let { fork(t).mergeFrom(it) } }
         o.overflow?.let { oos -> for (t in oos.indices) oos[t]?.let { deeper(t).mergeFrom(it) } }
@@ -702,6 +714,7 @@ internal class CoarsePath(
         ownFine?.fill(0L)
         ownFineCovered?.fill(0L)
         ownFineRunning?.fill(0L)
+        fineOff?.fill(0L)
         calls?.fill(0L)
         forkFine?.fill(0L)
         forkFineCovered?.fill(0L)
@@ -742,6 +755,124 @@ internal class CoarsePath(
 
     companion object {
         const val ROOT = -1
+    }
+}
+
+/**
+ * A calling-context tree and the way into it: a platform thread's own, or one of [Profiler.trees], which the virtual
+ * threads share ([shared]), each claiming it for a record and letting it go.
+ */
+internal class CoarseTree(
+    /** Its place in [Profiler.trees], or -1 for a platform thread's own. */
+    @JvmField val number: Int,
+) {
+    val shared: Boolean get() = number >= 0
+
+    @JvmField val root = CoarsePath(CoarsePath.ROOT, null, this)
+
+    /** 1 while a virtual thread has a shared one claimed. */
+    @JvmField var busy: Int = 0
+
+    /**
+     * [resolve]'s scratch, one per tree: made on every call, it would be billed to the execution's
+     * `Allocated` as if the user's code had allocated it.
+     */
+    private val types = IntArray(MAX_COARSE_DEPTH)
+
+    /**
+     * Takes a shared tree for this thread alone, false if another has it. Everything written before [free] is then seen.
+     * The first look is an opaque read, since a plain one in a loop may be made only once.
+     */
+    fun claim(): Boolean = BUSY.getOpaque(this) as Int == 0 && BUSY.compareAndSet(this, 0, 1)
+
+    fun free() = BUSY.setRelease(this, 0)
+
+    /** [claim], once it is let go. */
+    fun await() {
+        var tries = 0
+        while (!claim()) pause(++tries)
+    }
+
+    /** Runs [action] on the tree of a shared one, claimed. For what is rare: it waits for this tree and takes no other. */
+    inline fun whole(action: (CoarsePath) -> Unit) {
+        await()
+        try {
+            action(root)
+        } finally {
+            free()
+        }
+    }
+
+    /** The node of a new execution of [type] under [parent], opened in [context]. See [OpSlot.pathFor]. */
+    fun pathFor(parent: Execution?, type: Int, context: Strand?): CoarsePath {
+        val under = if (parent == null) root else nodeOf(parent)
+        // Past the depth bound everything goes to one overflow node under the root, so recursion
+        // cannot grow the tree without limit - and stays there: an execution opened under the
+        // overflow node is still past the bound, not the start of a new tree beneath it. The
+        // sampler's inclusive walk stops at the same depth.
+        return if (under.depth >= MAX_COARSE_DEPTH || under.past) root.deeper(type) else under.child(type, forks(parent, context))
+    }
+
+    /**
+     * What [pathFor] would return, if it is there already, else null; it makes nothing, so a shared tree need not be
+     * claimed for it. A node is seen whole by whoever sees it at all: what is read of it here is final. Null past the
+     * depth bound too.
+     */
+    fun find(parent: Execution?, type: Int, forked: Boolean): CoarsePath? {
+        val under = if (parent == null) root else {
+            val p = parent.path
+            when {
+                p != null && p.owner === this -> p
+                parent.depth >= MAX_COARSE_DEPTH -> return null
+                else -> find(parent.parent, parent.type, forks(parent.parent, parent.context)) ?: return null
+            }
+        }
+        if (under.depth >= MAX_COARSE_DEPTH || under.past) return null
+        return (if (forked) under.forks else under.children)?.get(type)
+    }
+
+    /** This tree's node for [ctx]'s path. */
+    fun nodeOf(ctx: Execution): CoarsePath {
+        val p = ctx.path
+        return if (p != null && p.owner === this) p else resolve(ctx)
+    }
+
+    /**
+     * The node for [ctx]'s path in this tree, when the execution was opened in another: one borrowed from a
+     * pool's caller, or closed by a thread that did not open it.
+     * Walks the chain and creates the path, bounded by [MAX_COARSE_DEPTH]: on every execution directly
+     * under a borrowed one, about 2 ns, allocating nothing.
+     */
+    private fun resolve(ctx: Execution): CoarsePath {
+        val types = types
+        var n = 0
+        var c: Execution? = ctx
+        // Each type with whether it forks from the one above, in its lowest bit: the path [pathFor] made.
+        while (c != null && n < MAX_COARSE_DEPTH) {
+            types[n++] = c.type * 2 + if (forks(c.parent, c.context)) 1 else 0
+            c = c.parent
+        }
+        if (c != null) return root.deeper(ctx.type)
+        var node = root
+        while (n > 0) {
+            val t = types[--n]
+            node = node.child(t / 2, t % 2 == 1)
+        }
+        return node
+    }
+
+    companion object {
+        /**
+         * Between a thread's looks for a free tree, [tries] of them so far: a few in a row, and then it lets another thread have
+         * its core. A virtual thread that has a tree may have lost its platform thread, in a lock of the JDK's as it makes a
+         * node, and never gets one again if those that wait for the tree keep them all.
+         */
+        fun pause(tries: Int) = if (tries < SPINS) Thread.onSpinWait() else Thread.yield()
+
+        private const val SPINS = 16
+
+        @JvmStatic
+        private val BUSY: VarHandle = MethodHandles.lookup().findVarHandle(CoarseTree::class.java, "busy", Int::class.javaPrimitiveType)
     }
 }
 
@@ -883,7 +1014,7 @@ internal fun OpSlot.exitEntered(type: Int, key: Any?) {
  * it may wait on no thread.
  */
 internal fun OpSlot.openInStrand(c: Strand, type: Int) {
-    flushCounts(executionOpaque())
+    flushCounts(callsIn())
     var e: Execution
     do {
         val parent = Strand.INNERMOST.getAcquire(c) as Execution?

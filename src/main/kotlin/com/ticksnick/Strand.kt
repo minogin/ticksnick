@@ -33,6 +33,9 @@ import java.util.function.Supplier
  * closes as the last one open in its own strand**; closed anywhere else, the run fails, since its time
  * went to the wrong op. A close in a strand with nothing open is ignored and counted. An op left open at `stop()` is named there.
  *
+ * **Virtual threads** are strands by themselves, with no `Strand` to hold: one that waits is on no thread, and what it
+ * opens first is a fork of the op it was started in. A strand mounted on one waits and runs with it.
+ *
  * **Coroutines:** `TickSnick`, from ticksnick-co, in a scope's context makes each coroutine a strand, taken off its
  * thread when it suspends, so a coarse `op { }` may hold suspend calls; a fine one may not, and fails the run. Without it, keep them out of `op { }`: a coroutine can
  * resume on another thread, and another coroutine can run on this one meanwhile. Out of `mount { }` always.

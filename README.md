@@ -1284,7 +1284,7 @@ Every line and column of the report is in [docs/report.md](docs/report.md), and 
 | `tickMillis` | 1.0 | the time between two samples. Raise it for very many threads |
 | `wait` | `SPIN` with 4 or more processors, else `PARK` | how the sampler waits. `SPIN` keeps a core busy and the tick exact. `PARK` and `SLEEP` leave the core free, and the tick is longer and less regular |
 | `jitter` | 0.5 | moves each sample at random by up to this part of a tick, so that sampling does not fall in step with a loop in your program |
-| `sampleState` | true | records whether each thread was running or blocked, for `Running`, `Blocked` and `Waiting` |
+| `sampleState` | true | records whether each thread was running or blocked, for `Running`, `Blocked` and `Waiting`, and whether a virtual thread waits |
 | `allocations` | false | counts the bytes allocated in each coarse op, for the Memory lens |
 | `tags` | none | see [Tags and setup](#tags-and-setup) |
 

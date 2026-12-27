@@ -1984,11 +1984,12 @@ object Profiler {
      * A sample counts for the time its tick actually stood for, so the jitter biases no figure.
      *
      * [sampleState] records with each sample whether its thread was running or blocked, for the report's
-     * `Running` and `Blocked`: on by default.
+     * `Running` and `Blocked`: on by default. Off, a virtual thread that waits is not told from one that works: its
+     * `- off thread` time reads as time on a thread.
      *
      * [allocations] counts the bytes allocated under each coarse path, for the report's `Allocated`
      * column. Off by default: it adds two reads to every coarse execution. Where the JVM cannot
-     * report them the session runs without, and the report says so. A thread counts from its first
+     * report them the session runs without, and the report says so; on a virtual thread it cannot, and the ops there read `?`. A thread counts from its first
      * coarse boundary in the session, so an execution already open at [start] misses what it
      * allocates up to that boundary, and one still open at [stop] misses what came after its last.
      *

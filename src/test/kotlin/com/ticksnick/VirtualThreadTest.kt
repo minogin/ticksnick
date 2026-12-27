@@ -400,6 +400,22 @@ class VirtualThreadTest {
         }
     }
 
+    /** With no states sampled nobody asks whether a virtual thread waits: all its op's time reads as on a thread. */
+    @Test
+    fun `with sampleState off a virtual thread that waits reads as on a thread`() {
+        needsVirtualThreads()
+        val case = { Thread.startVirtualThread { op(request) { busy(WORK_MS); Thread.sleep(WAIT_MS) } }.join() }
+        case()
+        Profiler.start(sampleState = false)
+        case()
+        val r = Profiler.stop()
+        assertEquals(null, r.failure)
+        val n = r.node("vt-request")
+        assertEquals(1L, n.count)
+        near(n.spanSumNanos / 1e6, r.onThread(n), ENDS, "on a thread")
+        near(0.0, r.off(n), ENDS, "off thread")
+    }
+
     /** A lock met now and then is no reason for a word: under 1% of the request's time. */
     @Test
     fun `a fine op that hardly waits is not warned about`() {

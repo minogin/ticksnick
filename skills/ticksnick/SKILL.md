@@ -158,7 +158,7 @@ The same from code: `Profile.load(folder).render()`, `Profile.diff(before, after
 | `- op` | a fine op, a part of the time of the op above it |
 | `> op` | a fork: it ran beside the op above, on another strand. Not a part of that op's time |
 | `- unlabelled` | the op's own time on a thread, under no other label. A platform thread that only waits is here too |
-| `- off thread` | the op waited on no thread |
+| `- off thread` | the op waited on no thread, or its thread was in another strand: a part it did itself, or one of another op |
 | `- paused` | the JVM had stopped every thread, mostly for GC |
 
 **How long one execution takes is `Mean`,** from its start to its end, with its waiting. `Wall` is the op's part of the time that passed:

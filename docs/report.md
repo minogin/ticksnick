@@ -50,7 +50,7 @@ batch                          |  1.25s |          |         20              | 6
 | `- op` | a fine op that ran inside the op above it, coarse or fine |
 | `> op` | a [fork](../README.md#child-ops-and-forks): it ran beside the op above it, on a strand of its own |
 | `- unlabelled` | the op's own time on a thread, in no child op. Under a fine op: its time in none of the fine ops inside it |
-| `- off thread` | the op's own time on no thread: it waited for a reply, or for a free thread |
+| `- off thread` | the op's own time on no thread: it waited for a reply, for a free thread, or for its thread to come back from another strand mounted over it |
 | `- paused` | the op's own time while the JVM had stopped every thread, mostly for garbage collection |
 | `> unlabelled` | what the op's forks did in no op, such as a coroutine that a library started inside your op |
 | `x, deeper than 16, not followed` | the tree is followed 16 levels deep. Deeper executions of `x` are gathered here, at the top of the tree |

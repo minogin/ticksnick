@@ -1503,7 +1503,28 @@ internal class Sampler(
         }
     }
 
-    /** Counts [c]'s open executions on no thread this tick, if neither the walk nor the tables counted them. See [catchMoves]. */
+    /**
+     * Counts, on no thread, the strands on [s]'s thread other than [top], the one it was found in: each has another mounted
+     * over it, and waits until that one comes off. The thread's own work is one of them. Not in the tables: they hold what
+     * is on no thread, and these have not been taken off theirs.
+     */
+    private fun catchCovered(s: OpSlot, top: Strand?, w: Long) {
+        val n = OpSlot.FRAME_COUNT.getAcquire(s) as Int
+        if (n == 0) return
+        val own = s.own
+        if (own !== top) catchMissed(own, w)
+        val fs = s.frames
+        for (i in 0 until minOf(n, fs.size)) {
+            val c = fs[i]?.context ?: continue
+            // One another thread has taken is counted where it is.
+            if (c !== top && Strand.ON.getOpaque(c) === s) catchMissed(c, w)
+        }
+    }
+
+    /**
+     * Counts [c]'s open executions on no thread this tick, if neither the walk nor the tables counted them. See [catchMoves]
+     * and [catchCovered].
+     */
     private fun catchMissed(c: Strand, w: Long) {
         val bottom = c.bottom
         var top = Strand.INNERMOST.getOpaque(c) as Execution? ?: return
@@ -1935,6 +1956,7 @@ internal class Sampler(
                     val off = away[v]
                     if (off != null) {
                         if (momN > 0 && !still[v]) creditLate(off)
+                        if (askedContext[v] !== off.own) catchCovered(off, askedContext[v], w)
                         continue
                     }
                 }
@@ -2185,6 +2207,7 @@ internal class Sampler(
                     mineSelf += closedMine
                 }
                 if (inCoarse > 0) coarseSampleHits += inCoarse
+                if (paired) catchCovered(s, pairedContext, w)
                 // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
                 if (paired && c >= 0 && inCoarse < w) labelledOutsideCoarse += w - inCoarse
                 // In no op what no coarse execution of its own strand took as its own.

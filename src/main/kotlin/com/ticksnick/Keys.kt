@@ -137,7 +137,7 @@ private fun wallKeys(tables: List<Table>, view: View, lenses: Set<Lens>, diff: D
         if (all.any { it.forked && it.own && it.name == UNLABELLED_ROW })
             add(Key("$FORK_MARK $UNLABELLED_ROW", "a fork's work in no op: your code you can label, or a library's"))
         if (part(UNLABELLED_ROW)) add(Key("$SPLIT_MARK $UNLABELLED_ROW", "the op's own time on a thread, in no child op, coarse or fine"))
-        if (part(OFF_THREAD_ROW)) add(Key("$SPLIT_MARK $OFF_THREAD_ROW", "the op's own time on no thread: it waited for a reply or for a free thread"))
+        if (part(OFF_THREAD_ROW)) add(Key("$SPLIT_MARK $OFF_THREAD_ROW", "the op's own time on no thread: it waited for a reply or for a free thread, or its thread was in another strand"))
         if (part(PAUSED_ROW)) add(Key("$SPLIT_MARK $PAUSED_ROW", "the op's own time when every thread was stopped, as by GC"))
         (if (diff == null) all.firstOrNull { it.parents > 1 }?.let { "${it.parents} parents" } else diff.parentsShown())?.let {
             add(Key("($it)", "the op has a row under each of them; its whole is in \"Under multiple parents\""))

@@ -101,6 +101,8 @@ batch                          |  1.25s |          |         20              | 6
 | `Thread load` | how many threads were inside the op at once, on average over its time: `Running` and `Blocked` together |
 | `Running` | of those, the threads that ran or were ready to run |
 | `Blocked` | of those, the threads that waited: for a lock, for another task, in a sleep |
+| `Fork work` | how long threads worked in the ops of the op's forks, added up over the threads, for one execution on average. Its own work is not in it. `?` if more than 1% of the forks waited on no thread, changed threads, had another strand mounted over them, or were still open when the op closed |
+| `Busiest thread` | of `Fork work`, the part of the thread that did the most, found in each execution. Near `Mean`: that thread is what the op waited for. Far over `Fork work` / the number of threads: the work was shared out unevenly |
 
 - **`Thread load` is not a speedup.** It also counts threads that only wait.
 - **On a row marked `-`** it is for one execution, during that part only. So a fork that has 4.0, because four
@@ -142,6 +144,7 @@ runs' percentiles, and `Max` the mean of the runs' longest.
 |---|---|
 | `Executions`, `Per parent`, `Concurrent` | the op's own executions |
 | `Wall`, `% parent`, `Mean`, `Paused`, `p50` to `Max` | the op with its child ops |
+| `Fork work`, `Busiest thread` | the op's forks alone |
 | `Waiting`, `Wait efficiency`, `Thread load`, `Running`, `Blocked`, `Allocated`, `Per execution` | the op with its child ops and its forks |
 
 So in the example, `batch` has a `Thread load` of 2.1: its own thread, which waits, and on average 1.1 threads that work

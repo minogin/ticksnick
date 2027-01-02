@@ -74,7 +74,7 @@ internal const val MAX_SPAN_DEPTH = 64
  * from the list fails `LoadAheadTest`, which names it.
  */
 private val LOAD_AHEAD = listOf(
-    "Execution", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
+    "Execution", "ForkWork", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
     "SlotTable", "CoarseTree", "DutyCycle\$FirstSight", "JitClock", "StrandScope", "Strand\$CloseWhenDone", "Sampler\$WhenMappings", "FinePaths", "FinePathsKt",
 )
 
@@ -745,7 +745,36 @@ internal class OpSlot(
         // TickSnick's own object, this execution, made at its start, is not the user's bytes: taken out when
         // it was made inside the session, as its bytes were then counted. 0 without `Allocated`.
         if (ctx.startNanos >= Profiler.startedAt) node.allocated -= Profiler.executionBytes
+        if (node.forked) recordFork(node, ctx, nanos)
+        val work = Execution.FORK_WORK.getAcquire(ctx) as ForkWork?
+        if (work != null) recordForks(node, work)
         return node
+    }
+
+    /**
+     * The fork [ctx] has closed after [nanos]: its length is the work of this thread for the execution it was forked from,
+     * if this thread ran it from start to end and that one is still open. Otherwise it is counted as left out.
+     */
+    private fun recordFork(node: CoarsePath, ctx: Execution, nanos: Long) {
+        val from = ctx.parent!!
+        // What a virtual thread did includes its waits on no thread. A strand closed from another thread ran on none here.
+        if (virtual || ctx.split || ctx.context !== context || from.isClosed()) node.parent!!.forksLeftOut++
+        // TickSnick's own object is not the user's bytes, as in [record].
+        else if (from.addForkWork(this, nanos)) node.allocated -= Profiler.forkWorkBytes
+    }
+
+    /** The forks of an execution at [node] that has closed: their [work], all of it, and the busiest thread's. */
+    private fun recordForks(node: CoarsePath, work: ForkWork) {
+        var all = 0L
+        var most = 0L
+        var w: ForkWork? = work
+        while (w != null) {
+            all += w.nanos
+            if (w.nanos > most) most = w.nanos
+            w = w.next
+        }
+        node.forkWorkNanos += all
+        node.busiestNanos += most
     }
 
     fun countOf(id: Int): Long = counts.let { if (id + COUNT_PAD < it.size) it[id + COUNT_PAD] else 0L }
@@ -1125,6 +1154,9 @@ object Profiler {
     /** One coarse execution's bytes on this JVM, measured at [start], 0 without `Allocated`. See [OpSlot.recordSpan]. */
     @JvmField @field:JvmSynthetic
     internal var executionBytes = 0L
+
+    /** As [executionBytes], for a [ForkWork]. */
+    internal var forkWorkBytes = 0L
 
     private var allocationsMissing = false
 
@@ -2048,6 +2080,7 @@ object Profiler {
         }
         allocationSession = if (allocations && allocationsAvailable) ++sessions else 0
         executionBytes = if (allocationSession != 0) AllocationClock.executionBytes() else 0L
+        forkWorkBytes = if (allocationSession != 0) AllocationClock.forkWorkBytes() else 0L
         allocationsMissing = allocations && !allocationsAvailable
         startedAt = System.nanoTime()
         gcAtStart = GcPauseClock.pauseNanos()
@@ -2162,6 +2195,7 @@ object Profiler {
             instanceTicks = n.instanceTicks, coveredTicks = n.coveredTicks,
             offOwnTicks = n.offOwnTicks, workingTicks = n.workingTicks,
             forkWaitTicks = n.forkWaitTicks, forkWaitRemovableTicks = n.forkWaitRemovableTicks,
+            forkWorkNanos = n.forkWorkNanos, busiestNanos = n.busiestNanos, forksLeftOut = n.forksLeftOut,
             // Zeros rather than empty for a path never caught in its own time: empty means a run
             // saved without these, and such a path still has its calls to show.
             ownFine = n.ownFine ?: LongArray(MAX_OPERATIONS + 1), ownFineCovered = n.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1),

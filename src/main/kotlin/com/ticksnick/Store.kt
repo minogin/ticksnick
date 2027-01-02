@@ -252,6 +252,9 @@ internal object RunStore {
             if (n.workingTicks >= 0) line(k + "workingTicks", n.workingTicks)
             if (n.forkWaitTicks >= 0) line(k + "forkWaitTicks", n.forkWaitTicks)
             if (n.forkWaitRemovableTicks >= 0) line(k + "forkWaitRemovableTicks", n.forkWaitRemovableTicks)
+            if (n.forkWorkNanos >= 0) line(k + "forkWorkNanos", n.forkWorkNanos)
+            if (n.busiestNanos >= 0) line(k + "busiestNanos", n.busiestNanos)
+            if (n.forksLeftOut > 0) line(k + "forksLeftOut", n.forksLeftOut)
             if (n.ownFine.isNotEmpty()) sparse(k + "ownFine", n.ownFine)
             if (n.ownFineCovered.isNotEmpty()) sparse(k + "ownFineCovered", n.ownFineCovered)
             if (n.ownFineRunning.isNotEmpty()) sparse(k + "ownFineRunning", n.ownFineRunning)
@@ -425,6 +428,10 @@ internal object RunStore {
                 // Optional: without them Wait efficiency is unknown.
                 forkWaitTicks = m[k + "forkWaitTicks"]?.toLong() ?: -1L,
                 forkWaitRemovableTicks = m[k + "forkWaitRemovableTicks"]?.toLong() ?: -1L,
+                // Optional: without them Fork work and Busiest thread are unknown.
+                forkWorkNanos = m[k + "forkWorkNanos"]?.toLong() ?: -1L,
+                busiestNanos = m[k + "busiestNanos"]?.toLong() ?: -1L,
+                forksLeftOut = m[k + "forksLeftOut"]?.toLong() ?: 0L,
                 // Optional: without them a fine row under a coarse one has no calls (see Run.ownRowsOf).
                 calls = if (k + "calls" in m) sparse(k + "calls", MAX_OPERATIONS) else LongArray(0),
                 // Optional: a run saved without them has no row for a fork's fine op, nor for a pause.

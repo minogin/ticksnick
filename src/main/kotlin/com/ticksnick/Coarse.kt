@@ -141,11 +141,67 @@ class Execution @PublishedApi internal constructor(
     @JvmField @field:JvmSynthetic
     internal var closed: Boolean = false
 
+    /**
+     * Whether this execution, the first of a fork, was not all the time on one thread with its strand on top: it waited on
+     * no thread, changed threads, or had another strand mounted over it. Its length is then not the work of one thread.
+     * See [ForkWork].
+     */
+    @JvmField @field:JvmSynthetic
+    internal var split: Boolean = false
+
+    /** The work of this execution's forks that have closed, one for each thread that did any; null for none. */
+    @JvmField @field:JvmSynthetic
+    internal var forkWork: ForkWork? = null
+
     internal companion object {
+        @JvmStatic
+        val FORK_WORK: VarHandle = MethodHandles.lookup()
+            .findVarHandle(Execution::class.java, "forkWork", ForkWork::class.java)
+
         @JvmStatic
         val CLOSED: VarHandle = MethodHandles.lookup()
             .findVarHandle(Execution::class.java, "closed", Boolean::class.javaPrimitiveType)
     }
+}
+
+/**
+ * What one thread did of the forks of one execution, for `Fork work` and `Busiest thread`: the lengths of those it ran from
+ * start to end, added up. Made by that thread, [thread], at its first, and written by it alone; read as the execution
+ * closes, which comes after its forks' closes if it waited for them.
+ */
+internal class ForkWork(@JvmField val thread: OpSlot, @JvmField val next: ForkWork?) {
+    @JvmField var nanos = 0L
+}
+
+/** Adds [nanos] of work on [slot]'s thread to the forks of this execution. True if that made a [ForkWork]. */
+internal fun Execution.addForkWork(slot: OpSlot, nanos: Long): Boolean {
+    var w = Execution.FORK_WORK.getAcquire(this) as ForkWork?
+    while (w != null) {
+        if (w.thread === slot) {
+            w.nanos += nanos
+            return false
+        }
+        w = w.next
+    }
+    while (true) {
+        val first = Execution.FORK_WORK.getAcquire(this) as ForkWork?
+        val mine = ForkWork(slot, first)
+        mine.nanos = nanos
+        if (Execution.FORK_WORK.compareAndSet(this, first, mine)) return true
+    }
+}
+
+/** Marks the fork whose strand this is, if it has an execution open, as not done by one thread in one go. See [Execution.split]. */
+internal fun Strand.splitFork() {
+    val from = bottom ?: return
+    var e = Strand.INNERMOST.getOpaque(this) as Execution? ?: return
+    if (e === from) return
+    while (true) {
+        val p = e.parent ?: return
+        if (p === from) break
+        e = p
+    }
+    e.split = true
 }
 
 /**
@@ -465,6 +521,13 @@ internal class CoarsePath(
     @JvmField var minNanos: Long = Long.MAX_VALUE
     @JvmField var maxNanos: Long = 0
     @JvmField val spans = Spans()
+    /**
+     * Of the closed executions here: the work of their forks, and of that the part of the thread that did the most, taken
+     * in each execution and added up. [forksLeftOut]: forks here whose work is in neither. See [ForkWork].
+     */
+    @JvmField var forkWorkNanos: Long = 0
+    @JvmField var busiestNanos: Long = 0
+    @JvmField var forksLeftOut: Long = 0
 
     // The sampled half: written by the sampling thread.
     @JvmField var inclusiveHits: Long = 0
@@ -639,6 +702,9 @@ internal class CoarsePath(
         if (o.minNanos < minNanos) minNanos = o.minNanos
         if (o.maxNanos > maxNanos) maxNanos = o.maxNanos
         spans.addAll(o.spans)
+        forkWorkNanos += o.forkWorkNanos
+        busiestNanos += o.busiestNanos
+        forksLeftOut += o.forksLeftOut
         allocated += o.allocated
         if (o.allocatedUnknown) allocatedUnknown = true
         inclusiveHits += o.inclusiveHits
@@ -716,6 +782,9 @@ internal class CoarsePath(
         minNanos = Long.MAX_VALUE
         maxNanos = 0
         spans.clear()
+        forkWorkNanos = 0
+        busiestNanos = 0
+        forksLeftOut = 0
         allocated = 0
         allocatedUnknown = false
         inclusiveHits = 0
@@ -1038,6 +1107,8 @@ internal fun OpSlot.openInStrand(c: Strand, type: Int) {
     do {
         val parent = Strand.INNERMOST.getAcquire(c) as Execution?
         e = Execution(type, parent, System.nanoTime(), pathFor(parent, type, c), c, byEnter = true)
+        // Opened with its strand on no thread, or on another's.
+        e.split = true
     } while (!Strand.INNERMOST.compareAndSet(c, parent, e))
     flushCounts(e)
     tellSampler(c)

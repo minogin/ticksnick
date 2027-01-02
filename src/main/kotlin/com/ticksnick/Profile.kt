@@ -423,6 +423,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 THREADS to overAll { _, n -> n.threads },
                 RUNNING to overAll { i, n -> if (runs[i].stateSampled) n.running else Double.NaN },
                 BLOCKED to overAll { i, n -> if (runs[i].stateSampled) n.threads - n.running else Double.NaN },
+                FORK_WORK to overAll { _, n -> n.forkWork },
+                BUSIEST_THREAD to overAll { _, n -> n.busiestThread },
                 WALL to wall(m),
                 PARENT_SHARE to estimateOf(m) { i, n ->
                     val parent = parents[i]
@@ -440,7 +442,9 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 // A fork runs beside its parent op, and no part of its time is the parent's: the share does not apply.
                 .filterKeys { it != PARENT_SHARE || !m.forked }
                 // Wait efficiency applies to a row whose forks waited; on any other it is blank, and `?` only in a run saved without it.
-                .filterKeys { it != WAIT_EFFICIENCY || nodes.any { i -> m.nodes[i]!!.forkWaitTicks != 0L } },
+                .filterKeys { it != WAIT_EFFICIENCY || nodes.any { i -> m.nodes[i]!!.forkWaitTicks != 0L } }
+                // And these to a row with forks.
+                .filterKeys { it != FORK_WORK && it != BUSIEST_THREAD || nodes.any { i -> m.nodes[i]!!.forkCount > 0L } },
             nodes.size,
             children = (children + drawn).sortedByDescending { r -> r.figures[WALL]?.mean?.takeIf { !it.isNaN() } ?: 0.0 },
             slowest = m.nodes.flatMap { it?.slowest.orEmpty() }.sortedByDescending { it.nanos }.take(m.nodes.maxOf { it?.slowest?.size ?: 0 }),
@@ -602,11 +606,14 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     THREADS to of { _, _, n -> perCovered(n) { it.inclusiveHits } },
                     RUNNING to of { i, _, n -> if (runs[i].stateSampled) perCovered(n) { it.runningInclusiveHits } else Double.NaN },
                     BLOCKED to of { i, _, n -> if (runs[i].stateSampled) perCovered(n) { it.inclusiveHits - it.runningInclusiveHits } else Double.NaN },
+                    FORK_WORK to of { _, _, n -> perExecution(n) { it.forkWorkNanos } },
+                    BUSIEST_THREAD to of { _, _, n -> perExecution(n) { it.busiestNanos } },
                     WAITING to of { _, _, n -> waitingOf(n) },
                     WAIT_EFFICIENCY to of { _, _, n -> waitEfficiencyOf(n) },
                 ).filterKeys { it != PARENT_SHARE || with.none { i -> nodes[i][name]!!.any { it in pastFork[i] } } }  // past a fork: no part of the root
                     .filterKeys { it != WAITING && it != WAIT_EFFICIENCY || flat }
                     .filterKeys { it != WAIT_EFFICIENCY || !every { _, n -> n.forkWaitTicks == 0L } }  // as in the tree
+                    .filterKeys { it != FORK_WORK && it != BUSIEST_THREAD || !every { _, n -> n.forkCount == 0L } }
                     .filterKeys { it != PARENT_SHARE || !flat || !every { i, n -> n in runs[i].coarseTree } },  // a root op is a share of nothing
                 with.size,
                 slowest = if (!flat) emptyList() else nodes.flatMap { of -> of[name].orEmpty().flatMap { it.slowest } }.sortedByDescending { it.nanos }
@@ -626,6 +633,13 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         val waited = nodes.sumOf { it.forkWaitTicks }
         return if (waited <= 0L || nodes.any { it.forkWaitTicks < 0 || it.forkWaitRemovableTicks < 0 }) Double.NaN
         else (1 - nodes.sumOf { it.forkWaitRemovableTicks }.toDouble() / waited) * 100
+    }
+
+    /** [f], of the forks' work, over the executions of all [nodes]; NaN when one of them with forks does not know it. */
+    private fun perExecution(nodes: List<CoarseNode>, f: (CoarseNode) -> Long): Double {
+        val count = nodes.sumOf { it.count }
+        return if (count == 0L || nodes.any { it.forkCount > 0 && !it.forkWorkKnown }) Double.NaN
+        else nodes.sumOf { f(it).coerceAtLeast(0L) }.toDouble() / count
     }
 
     /** [f] summed over [nodes], at once: over the ticks a parent execution had one of them open. NaN if none did. */

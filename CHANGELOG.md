@@ -24,6 +24,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   never overlap could show a `Concurrent` of up to 2, and a `Wall` too small by as much. All threads are now read at nearly one moment.
 - **An op whose thread runs another strand meanwhile waits, and the report says so:** in `- off thread`, and in `Waiting` if nothing else under the op
   runs. That time was in no row, and `Waiting` was too low: for an op that waits for its tasks and runs another's meanwhile.
+- **How the work of an op's forks was shared out:** `Fork work` and `Busiest thread` in the Parallelism lens, for one execution on average. Measured,
+  not sampled, so they hold for phases of microseconds too.
 - `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
   0.11.0 must be compiled again.
 

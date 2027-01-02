@@ -108,7 +108,10 @@ job.strand.close(JOB);                                       // when it ends
 
 Coroutines are this case. The artifact `ticksnick-co`, with `TickSnick` in their context, makes their strands.
 
-No fine op may be open on a thread when a strand is mounted on it or taken off it.
+- `strand()` gives a `com.ticksnick.Strand`, started under the op open here; `strand(null)`, under none.
+- A strand may be mounted over another one. The one below waits until it comes off, and then goes on.
+- A strand may hold several ops, one after another: one strand for a thread's whole share of the parts is as good as one for each part.
+- No fine op may be open on a thread when a strand is mounted on it or taken off it.
 
 ## A session, a profile, a diff
 
@@ -157,6 +160,7 @@ The same from code: `Profile.load(folder).render()`, `Profile.diff(before, after
 | `op` | a coarse op, inside the op above it |
 | `- op` | a fine op, a part of the time of the op above it |
 | `> op` | a fork: it ran beside the op above, on another strand. Not a part of that op's time |
+| `> unlabelled` | a fork's work under no op of its own: between its mount and its op, say |
 | `- unlabelled` | the op's own time on a thread, under no other label. A platform thread that only waits is here too |
 | `- off thread` | the op waited on no thread, or its thread was in another strand: a part it did itself, or one of another op |
 | `- paused` | the JVM had stopped every thread, mostly for GC |
@@ -179,9 +183,36 @@ thread, so it is not CPU time. `*` marks an op whose whole time is in the first 
 | lens | |
 |---|---|
 | parallelism | `Running`, `Blocked`: threads inside the op, working or waiting for a lock, a task or a sleep. A thread that spins is `Running` |
+| parallelism | `Fork work`: what threads worked in the parts of one execution, added up; `Busiest thread`: the most one of them did of it. Both compare with `Mean` on the row. `?`: parts waited on no thread, or ended after the op |
 | concurrency | `Concurrent`: how many executions were open at once under one execution of the op above, on average over the time when at least one was. Over the whole of the op above it is less: `Mean` x `Per parent` / the `Mean` of the op above. `Waiting`: the share of the op's time when nothing under it ran. `Wait efficiency`: under 100%, forks waited one after another |
 | memory | `Paused`; `Allocated` with `allocations = true` |
 | latency | `p50` to `Max`, the slowest executions by key |
+
+**Where the time of an op that splits its work goes,** from its row in the parallelism lens, for one execution. Say `Mean` 21.3us, `Fork work` 49.7us,
+`Busiest thread` 18.2us, and 4 threads:
+
+| | | |
+|---|---|---|
+| the work, shared out evenly | `Fork work` / threads | 12.4us |
+| lost to an uneven share | `Busiest thread` - that | 5.8us |
+| handing out, waiting, the op's own work | `Mean` - `Busiest thread` | 3.1us |
+
+The number of threads is from the code, TickSnick does not know it: those that may take a part of this op, this thread too if it does parts, and no more
+than there are parts. A pool of 3 and this thread are 4; a pool of 8 with 2 parts is 2.
+
+An op is never shorter than its longest part, however the work is shared: see `p90` to `Max` of the part in the latency lens.
+
+**Work apart from spinning.** A thread that asks in a loop whether its work is there keeps a processor busy and is `Running`; without a label its time is in
+`(no op)`. Give the loop an op of its own, and the sleep after it another one:
+
+```java
+try (var o = Profiler.coarse(WORKER_SPINS)) { while (round == last && spins-- > 0) Thread.onSpinWait(); }
+try (var o = Profiler.coarse(WORKER_SLEEPS)) { while (round == last) LockSupport.park(this); }
+```
+
+In OWN THREAD-TIME the row `worker spins` is then the processor time that did nothing, and the work's own rows are the rest. The op goes around the whole
+wait, not around one turn of the loop. Where one call both asks for work and does it, close the op before the call that finds work, or the work is counted
+as spinning. Many waits shorter than about 2.5 us read short.
 
 ## What it does not know
 

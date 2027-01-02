@@ -75,6 +75,7 @@ internal enum class Covers(val title: String) {
     OWN("the op's own executions"),
     CHILDREN("with its child ops"),
     FORKS("with its child ops and forks"),
+    FORKS_ONLY("its forks alone, for one execution"),
 }
 
 /** How a column's figures read. Text only: a [Row] holds raw values, so that another writer can take them. */
@@ -146,6 +147,14 @@ internal val BLOCKED = Column(
     "Blocked", Form.ONE_DECIMAL, measures = MeasureGroup.PARALLELISM, head = "Blocked]", covers = Covers.FORKS,
     meaning = "of those threads, the ones that waited or were blocked",
 )
+internal val FORK_WORK = Column(
+    "Fork work", Form.TIME, measures = MeasureGroup.PARALLELISM, covers = Covers.FORKS_ONLY,
+    meaning = "how long threads worked in the ops of its forks, added up over the threads, on average; not its own work",
+)
+internal val BUSIEST_THREAD = Column(
+    "Busiest thread", Form.TIME, measures = MeasureGroup.PARALLELISM, covers = Covers.FORKS_ONLY,
+    meaning = "of Fork work, the part of the thread that did the most in that execution, on average",
+)
 internal val WALL = Column(
     "Wall", Form.TIME, measures = MeasureGroup.TIME, covers = Covers.CHILDREN,
     meaning = "the op's part of its root op's wall time; executions at the same time share that time", key = "time",
@@ -192,8 +201,8 @@ internal val MAX = Column(
  * then the lenses Parallelism, Memory, Latency.
  */
 internal val WALL_COLUMNS = listOf(
-    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, IN_FLIGHT, WAITING, WAIT_EFFICIENCY, THREADS, RUNNING, BLOCKED, PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION,
-    P50, P90, P99, MAX,
+    WALL, PARENT_SHARE, EXECUTIONS, PER_PARENT, MEAN, IN_FLIGHT, WAITING, WAIT_EFFICIENCY, THREADS, RUNNING, BLOCKED, FORK_WORK, BUSIEST_THREAD,
+    PAUSED, ALLOCATED, ALLOCATED_PER_EXECUTION, P50, P90, P99, MAX,
 )
 
 /** The columns only a run that counted its allocations has. */

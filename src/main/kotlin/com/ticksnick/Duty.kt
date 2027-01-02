@@ -160,11 +160,16 @@ internal object AllocationClock {
      * so [EXECUTION_PROBES] of them over the counter's difference is exact, rounded to the 8 bytes objects
      * align to. 0 where it cannot be read, a virtual thread among them.
      */
-    fun executionBytes(): Long {
+    fun executionBytes(): Long = bytesOf { Execution(0, null, 0L) }
+
+    /** As [executionBytes], for a [ForkWork]. */
+    fun forkWorkBytes(): Long = Profiler.slot().let { slot -> bytesOf { ForkWork(slot, null) } }
+
+    private inline fun bytesOf(make: () -> Any): Long {
         if (!available) return 0
-        val keep = arrayOfNulls<Execution>(EXECUTION_PROBES)
+        val keep = arrayOfNulls<Any>(EXECUTION_PROBES)
         val before = currentBytes()
-        for (i in keep.indices) keep[i] = Execution(0, null, 0L)
+        for (i in keep.indices) keep[i] = make()
         val after = currentBytes()
         if (before < 0 || after < 0 || keep.isEmpty()) return 0
         return Math.round((after - before).toDouble() / EXECUTION_PROBES / 8) * 8

@@ -87,6 +87,9 @@ internal fun OpSlot.mount(c: Strand): Boolean {
         Profiler.failFineSwitch(Profiler.nameOf(innermostOf(fine)), c.describe())
         setPath(NO_PATH)
     }
+    // A fork covered from here on, and one that comes back with an execution open, are not one thread's work in one go.
+    context.splitFork()
+    c.splitFork()
     pushFrame(c, fine)
     setContextOpaque(c)
     // Back from waiting: the sampler counts it on no thread until it reads this, then leaves it to the walk.

@@ -11,6 +11,12 @@ import kotlin.math.sqrt
 internal const val SPLIT_MARK = "-"
 
 /**
+ * The share of an op's forks that may be missing from `Fork work` and `Busiest thread` with the two still shown: past it
+ * they are unknown. Under it, they are short by about as much.
+ */
+internal const val FORKS_LEFT_OUT = 0.01
+
+/**
  * Executions at once under which a row reads 1.0, in `Concurrent` and in what Wall is divided by. Sampled
  * figures, so a tenth over one is noise rather than work running side by side. See [parallelFigure].
  */
@@ -820,6 +826,12 @@ internal class CoarseNode internal constructor(
     val forkWaitTicks: Long = -1,
     /** Of [forkWaitTicks], the ticks the forks waiting all together would have removed; -1 as above. */
     val forkWaitRemovableTicks: Long = -1,
+    /** The work of the forks of the executions on this path, every thread's; -1 in a run saved without it. See [forkWork]. */
+    val forkWorkNanos: Long = -1,
+    /** Of [forkWorkNanos], the busiest thread's in each execution, added up; -1 as above. */
+    val busiestNanos: Long = -1,
+    /** Forks of the executions on this path whose work is not in [forkWorkNanos]. */
+    val forksLeftOut: Long = 0,
     /**
      * This path's own time by fine label, last entry no label: samples whose innermost execution was
      * one here, and of those, one per execution per tick. Empty in a run saved without
@@ -891,6 +903,24 @@ internal class CoarseNode internal constructor(
      * caught open, or a run saved without it.
      */
     val working: Double get() = if (instanceTicks == 0L || workingTicks < 0) Double.NaN else workingTicks.toDouble() / instanceTicks
+
+    /** The forks with an op of their own under this path's executions. */
+    internal val forkCount: Long get() = children.sumOf { if (it.forked) it.count else 0L }
+
+    /**
+     * Whether [forkWorkNanos] can be told: not in a run saved without it, nor when more than [FORKS_LEFT_OUT] of the forks
+     * are not in it - they waited on no thread, changed threads, or were still open when the op closed.
+     */
+    internal val forkWorkKnown: Boolean get() = forkWorkNanos >= 0 && forksLeftOut <= FORKS_LEFT_OUT * forkCount
+
+    /** **`Fork work`: how long threads worked in the forks of one execution,** added up over the threads, on average. NaN if unknown. */
+    val forkWork: Double get() = if (count == 0L || !forkWorkKnown) Double.NaN else forkWorkNanos.toDouble() / count
+
+    /**
+     * **`Busiest thread`: of [forkWork], the part of the thread that did the most.** Found in each execution, where it may be
+     * another thread each time, then averaged. NaN if unknown.
+     */
+    val busiestThread: Double get() = if (count == 0L || !forkWorkKnown) Double.NaN else busiestNanos.toDouble() / count
 
     /**
      * **`Wait efficiency`: the shortest its forks' waiting on no thread could be, had they all waited together, over what

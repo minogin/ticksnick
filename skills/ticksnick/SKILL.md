@@ -7,7 +7,7 @@ description: Measure where the time goes in a JVM program (Java, Kotlin) with th
 
 A JVM profiler. It measures the operations you label, **ops**, and not methods. Needs Java 17. Everything is in `com.ticksnick`.
 This page has facts only: how to call it, when a figure is false, what the report's words mean, what it cannot see. It is all you need: the
-README and `docs/report.md`, which the report names, say the same at length, for people.
+README and `docs/report.md` are for people.
 
 Gradle: `implementation("com.ticksnick:ticksnick:0.11.0")`.
 
@@ -31,7 +31,7 @@ Ops nest: coarse in coarse, fine in coarse, fine in fine. A coarse op inside a f
 | coarse op | `try (var c = Profiler.coarse(LOAD)) { ... }` | `op(LOAD) { ... }` |
 | fine op | `try (var f = Profiler.fine(FIND)) { ... }` | `op(FIND) { ... }` |
 | a loop of n ops too short for a label each | `try (var f = Profiler.fine(FIND, n)) { loop }` | `op(FIND, times = n) { loop }` |
-| count without timing: how often a branch was taken | `try (var f = Profiler.fine(TAKEN)) { }`, for n at once `Profiler.fine(TAKEN, n)`; read `Calls` | `op(TAKEN) { }`, `op(TAKEN, times = n) { }` |
+| count without timing: how often a branch was taken | `try (var f = Profiler.fine(TAKEN)) { }`, for n at once `Profiler.fine(TAKEN, n)`; read its calls in `OPS` | `op(TAKEN) { }`, `op(TAKEN, times = n) { }` |
 | start and end in different methods | `Profiler.enterCoarse(LOAD)`, `Profiler.exitCoarse(LOAD)`; `enterFine`, `exitFine` | `enter(LOAD)`, `exit(LOAD)`; `enterFine`, `exitFine` |
 | name the slowest executions | `Profiler.coarse(LOAD, key)` | `op(LOAD, key = { id }) { ... }` |
 
@@ -131,22 +131,21 @@ A folder of runs of the same code and load is a profile. Without a session a lab
 that says so, and `save` writes nothing. So the labels can stay in the project: one build, with the flag to time the program itself, without it to
 profile. It is read once, as the JVM starts.
 
+**Use only `--view ai`.** It is the report for you: everything TickSnick measured, as short text. The other views are for people.
+
 ```
-java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli [options] render profiles/a
-java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli [options] diff profiles/a profiles/b
+java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --view ai render profiles/a
+java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli --view ai diff profiles/a profiles/b
 ```
 
 | option, before `render` or `diff` | |
 |---|---|
-| `--lens parallelism`, `concurrency`, `latency`, `memory` | the columns for one more question, see Lenses; repeat it for several |
-| `--view ai` | every lens at once, each fact by its name on the op's line, no tables to read; a diff of what moved only. What a row does not say is small or usual, by the rules on top of it |
-| `--view full` | every column and every interval, in wide tables |
-| `--filter "wall.time >= 10ms"`, `--filter "change(own.time) <= -5%"` | fewer rows; `wall` is the first table, `own` the second |
-| `--sort own.calls` | another order; one for each table |
-| `--wall-flat` | the first table without the tree, one row for each op |
+| `--filter "wall.time >= 10ms"`, `--filter "change(own.time) <= -5%"` | fewer ops; `wall` is `TREE`, `own` is `OPS` |
+| `--sort own.calls` | another order; one for each of the two |
+| `--wall-flat` | `TREE` without the tree, one line for each op |
 
-The same from code: `Profile.load(folder).render()`, `Profile.diff(before, after)`. `Profiler.start` takes settings; in Kotlin
-`Profiler.start(allocations = true)` counts allocated bytes, for the memory lens.
+The same from code: `Profile.load(folder).render(false, View.AI)`, `Profile.diff(before, after, false, View.AI)`. `Profiler.start` takes settings; in Kotlin
+`Profiler.start(allocations = true)` counts allocated bytes.
 
 ## When a figure is false or worth little
 
@@ -156,15 +155,33 @@ The same from code: `Profile.load(folder).render()`, `Profile.diff(before, after
 - **The JIT** is in the figures if the session starts before the code is warm.
 - **Labels slow the program.** The report warns when they may add more than 1% to the work inside them.
 - **The sampler keeps one core busy** when there are 4 processors or more.
-- **More threads that want to run than cores:** a thread that waits for a core looks like one that works, so times are too long. The `Cores` line
+- **More threads that want to run than cores:** a thread that waits for a core looks like one that works, so times are too long. The `cores` line
   gives the share of the time it was so, and a warning names the ops.
 - **`FAILED`:** an op was closed in the wrong place. Such a run has no figures.
 
 ## The report
 
-**`NESTED WALL TIME`,** the tree:
+Lines of text, no tables. First the runs, the wall time, the cores and the warnings (`!`), then the meanings of the words used, then `OPS` and `TREE`.
 
-| row | |
+An op is one line: its main figures, always in the order of the heading, and after them facts, each after its name:
+
+```
+OPS: own thread-time, out of 40.0s
+op  time  share  calls  each
+put  8.20s +-5.0%  20.5%  10,000,000  820ns +-5.0%   blocked time 5.20s  thread load 1.90
+```
+
+**A fact that is not there is an answer:** `blocked time`, `off thread`, `paused`, `waiting` are then under 1% of the op's time; `p50`, `p90`, `p99`, `max`
+within 2x of its mean, or the op ran too few times for one; `thread load` and `concurrent` are 1. Small ops are one line with their names and counts:
+`2 more, each under 1%: log 1,000, close 3`.
+
+**`OPS`,** one line for each op, wherever it ran: its time without the ops inside it, summed over threads. It includes waiting on a thread, so it is not
+CPU time: that is close to the time less `blocked time`. `(no op)` is the time of known threads under no label; ``- after `task` `` under it is the part on
+threads whose last coarse op was `task`, until their next one: the code to look at is what follows `task`. Shown from 5% of all thread-time on.
+
+**`TREE`,** wall time, each op with the ops inside it:
+
+| line | |
 |---|---|
 | `op` | a coarse op, inside the op above it |
 | `- op` | a fine op, a part of the time of the op above it |
@@ -174,51 +191,46 @@ The same from code: `Profile.load(folder).render()`, `Profile.diff(before, after
 | `- off thread` | the op waited on no thread, or its thread was in another strand: a part it did itself, or one of another op |
 | `- paused` | the JVM had stopped every thread, mostly for GC |
 
-**How long one execution takes is `Mean`,** from its start to its end, with its waiting. `Wall` is the op's part of the time that passed:
-executions that ran at once share it, so `Wall` divided by `Executions` is less than `Mean`. `% parent` is its share of the op above. A fine op with
-fine ops inside has its whole time; the rows inside it have no count there, see `Calls` in the other table.
-
-**`OWN THREAD-TIME`,** one row for each op, wherever it ran: its time without the ops inside it, summed over threads. It includes waiting on a
-thread, so it is not CPU time. `*` marks an op whose whole time is in the first table. `(no op)` is the time of known threads under no label;
-``- after `task` `` under it is the part on threads whose last coarse op was `task`, until their next one: the code to look at is what follows `task`. Shown from 5% of all thread-time on.
+**How long one execution takes is the mean,** from its start to its end, with its waiting. The time is the op's part of the time that passed: executions that ran
+at once share it, so the time divided by the executions is less than the mean.
 
 | figure | |
 |---|---|
-| `6.34s` | the 95% interval is within 20% of it |
+| `6.34s`, `6.34s +-5.0%` | the 95% interval is within 20% of it |
 | `370..560ms` | the two ends of a wider interval |
 | `?` | unknown: too few samples, or runs that differ too much |
-| `<1%` | practically 0 |
-| in a diff: `-40%`, `-8..-62%`, `=`, `?` | changed by this much; by something in this range; did not change; unknown |
+| `<100ms`, `<1%` | practically 0 |
+| in a diff: `(-40%)`, `(-8..-62%)`, `(=)`, `(?)` | changed by this much; by something in this range; did not change; unknown |
 
-**Lenses.** Without one, both tables show how long an op took, its share, how often it ran and what one execution cost. Each lens adds columns to both that
-answer another question:
+**A diff** has the ops that moved and the ops around them; the others are named in one line. `gone, was 1.00s` and `new, 2.00s` are ops of one side only.
 
-| lens | the question | columns |
-|---|---|---|
-| `parallelism` | did the threads work or wait, how many at once, and how was the work shared out | `Thread load`: threads in the op at once, `Running` + `Blocked`. `Running`: worked, spun in a loop, or were ready to run. `Blocked`: waited for a lock, a task or a sleep. `Fork work`: what threads worked in the parts of one execution, added up. `Busiest thread`: the most one of them did of it. `Peak threads`. In the second table `Running time` and `Blocked time`, the two parts of `Thread-time` |
-| `concurrency` | what ran or waited at the same time, on a thread or not | `Concurrent`: executions open at once under one execution of the op above, over the time when at least one was. `Waiting`: the share of the op's time when nothing under it ran. `Wait efficiency`: under 100%, forks waited one after another. `Off thread` |
-| `latency` | are all executions alike, or are a few slow | `p50`, `p90`, `p99`, `Max`, the slowest executions by key; for a fine op `Long calls`, over 1 ms |
-| `memory` | what did it allocate, and how long did the JVM stop every thread | `Paused`; `Allocated`, `Per execution` with `allocations = true` |
+| fact | |
+|---|---|
+| `thread load`, `running` | threads in the op at once; those of them that worked, spun in a loop or were ready to run. Numbers of threads, not times: `running 0.4` of 1 waited most of the time |
+| `blocked time` | the threads waited for a lock, a task or a sleep |
+| `long calls`, `long time`, `longest` | calls of a fine op over 1 ms |
+| `concurrent` | executions open at once under one execution of the op above, over the time when at least one was |
+| `waiting` | the share of the op's time when nothing under it ran |
+| `wait efficiency` | under 100%, forks waited one after another |
+| `off thread` | the time it waited on no thread |
+| `fork work`, `busiest thread` | what threads worked in the parts of one execution, added up; the most one of them did of it. `?`: parts waited on no thread, or ended after the op |
+| `allocated`, `per execution` | bytes, with `allocations = true` |
 
-- `Running` and `Blocked` are numbers of threads, not times: `Running` 1.93 of `Thread load` 1.93 worked all the time, 0.01 of 1.00 slept.
-  The times are in OWN THREAD-TIME: `Running time` is close to the processor time of the op, its waits for a core included. `--sort own.runningTime` puts first
-  what keeps the processors busy; an op whose threads slept is then at the end. GC and JIT are in no op, see the `Cores` line.
-- `Fork work` and `Busiest thread` compare with `Mean` on the row. `?`: parts waited on no thread, or ended after the op.
-- Over the whole of the op above, fewer executions are open at once than `Concurrent`: `Mean` x `Per parent` / the `Mean` of the op above.
+GC and JIT are in no op, see the `cores` line. A key given to a coarse op names its slowest executions.
 
-**Where the time of an op that splits its work goes,** from its row in the parallelism lens, for one execution. Say `Mean` 21.3us, `Fork work` 49.7us,
-`Busiest thread` 18.2us, and 4 threads:
+**Where the time of an op that splits its work goes,** from its line in `TREE`, for one execution. Say mean 21.3us, `fork work` 49.7us,
+`busiest thread` 18.2us, and 4 threads:
 
 | | | |
 |---|---|---|
-| the work, shared out evenly | `Fork work` / threads | 12.4us |
-| lost to an uneven share | `Busiest thread` - that | 5.8us |
-| handing out, waiting, the op's own work | `Mean` - `Busiest thread` | 3.1us |
+| the work, shared out evenly | `fork work` / threads | 12.4us |
+| lost to an uneven share | `busiest thread` - that | 5.8us |
+| handing out, waiting, the op's own work | mean - `busiest thread` | 3.1us |
 
 The number of threads is from the code, TickSnick does not know it: those that may take a part of this op, this thread too if it does parts, and no more
 than there are parts. A pool of 3 and this thread are 4; a pool of 8 with 2 parts is 2.
 
-An op is never shorter than its longest part, however the work is shared: see `p90` to `Max` of the part in the latency lens.
+An op is never shorter than its longest part, however the work is shared: see `p90` to `max` of the part.
 
 **Work apart from spinning.** A thread that asks in a loop whether its work is there keeps a processor busy and is `Running`; without a label its time is in
 `(no op)`. Give the loop an op of its own, and the sleep after it another one:
@@ -228,7 +240,7 @@ try (var o = Profiler.coarse(WORKER_SPINS)) { while (round == last && spins-- > 
 try (var o = Profiler.coarse(WORKER_SLEEPS)) { while (round == last) LockSupport.park(this); }
 ```
 
-In OWN THREAD-TIME the `Running time` of `worker spins` is then the processor time that did nothing, and the work's own rows are the rest. The op goes around the whole
+In `OPS` the time of `worker spins`, less its `blocked time`, is then the processor time that did nothing, and the work's own lines are the rest. The op goes around the whole
 wait, not around one turn of the loop. Where one call both asks for work and does it, close the op before the call that finds work, or the work is counted
 as spinning. Many waits shorter than about 2.5 us read short.
 

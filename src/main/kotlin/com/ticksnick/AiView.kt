@@ -17,9 +17,6 @@ private val OWN_CELLS = listOf(THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL)
 private val WALL_CELLS = listOf(WALL, PARENT_SHARE, EXECUTIONS, MEAN)
 private val SPREAD = listOf(P50, P90, P99, MAX)
 
-/** The columns this view does not have, by where they are. */
-private const val AI_LEFT_OUT = "Not in this view: Per parent, Wall-time, Peak threads (--view full)"
-
 /**
  * **A report and a diff for an AI agent** ([View.AI]): every lens at once, as text with no columns to fill. An op is one line,
  * its main figures in the same order on each, and after them the facts that are not usual, each by its name. What is left out
@@ -271,13 +268,13 @@ internal class AiText(columns: List<Column>) {
             "What a row does not say: blocked time, off thread, paused, waiting are under 1% of the op's time; p50, p90, p99, max are within " +
                     "${fixed(AI_SPREAD, 0)}x of its mean, or it ran too few times for one; thread load and concurrent are 1; long calls could be preemption.",
             "x +-5%: 95% interval. x alone: known within 20%. a..b: loose, between the two. ?: unknown, measured too little. " +
-                    "Marks: - a fine op or a part of the op's own time, > a fork. $AI_LEFT_OUT",
+                    "Marks: - a fine op or a part of the op's own time, > a fork.",
         )
 
         /** The same of a diff. */
         val DIFF_LEFT_OUT = listOf(
             "before -> after (change). -20..-36%: it moved, the 95% interval of the change. =: within 5%. ?: unknown, within the noise. a..b: a loose figure.",
-            "What a row does not say did not move, or its change is not known, or it is small on both sides: blocked time, off thread, paused, waiting under 1% of the op's time. $AI_LEFT_OUT",
+            "What a row does not say did not move, or its change is not known, or it is small on both sides: blocked time, off thread, paused, waiting under 1% of the op's time.",
         )
     }
 }

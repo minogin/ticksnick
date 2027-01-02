@@ -66,6 +66,16 @@ internal object RunStore {
         line("stateSampled", p.stateSampled)
         line("idleWaitingHits", p.idleWaitingHits)
         if (p.noOpActiveTicks >= 0) line("noOpActiveTicks", p.noOpActiveTicks)
+        p.noOpAfter?.let { after ->
+            line("noOpAfter", after.size)
+            after.forEachIndexed { i, a ->
+                val k = "noOpAfter.$i."
+                if (a.op != null) text(k + "op", a.op)
+                line(k + "hits", a.hits)
+                line(k + "runningHits", a.runningHits)
+                line(k + "activeTicks", a.activeTicks)
+            }
+        }
         line("openAtEnd", p.openAtEnd)
         line("untrackedSlots", p.untrackedSlots)
         if (p.virtualRunHits > 0) {
@@ -463,6 +473,12 @@ internal object RunStore {
             stateSampled = bool("stateSampled"), idleWaitingHits = long("idleWaitingHits"),
             // Absent from a run saved before it was counted: the no-op row's Wall-time and Concurrency unknown.
             noOpActiveTicks = m["noOpActiveTicks"]?.toLong() ?: -1L,
+            noOpAfter = m["noOpAfter"]?.toInt()?.let { n ->
+                (0 until n).map { i ->
+                    val k = "noOpAfter.$i."
+                    NoOpAfter(if (k + "op" in m) text(k + "op") else null, long(k + "hits"), long(k + "runningHits"), long(k + "activeTicks"))
+                }
+            },
             openAtEnd = int("openAtEnd"), untrackedSlots = int("untrackedSlots"), reclaimedSlots = int("reclaimedSlots"),
             virtualRunHits = m["virtualRunHits"]?.toLong() ?: 0L,
             virtualReadyHits = m["virtualReadyHits"]?.toLong() ?: 0L,

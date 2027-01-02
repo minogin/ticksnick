@@ -26,6 +26,12 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   runs. That time was in no row, and `Waiting` was too low: for an op that waits for its tasks and runs another's meanwhile.
 - **How the work of an op's forks was shared out:** `Fork work` and `Busiest thread` in the Parallelism lens, for one execution on average. Measured,
   not sampled, so they hold for phases of microseconds too.
+- **`(no op)` is split by what the threads did last:** a row ``- after `task` `` under it is the time without a label on threads whose last coarse op was
+  `task`. So it says where in the code to put the next label. The three largest and the rest in one row; all in the full view. Not in a diff.
+- **How long the threads of an op ran, and how long they waited:** `Running time` and `Blocked time` in the Parallelism lens of the own table, the two
+  parts of `Thread-time`. `--sort own.runningTime` puts first what keeps the processors busy.
+- **No warning about too short calls for a fine op with under 1% of all thread-time.** An op closed as soon as it is opened, to count how often a
+  branch was taken, no longer fills the warnings. What the labels cost together is still warned about.
 - `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
   0.11.0 must be compiled again.
 

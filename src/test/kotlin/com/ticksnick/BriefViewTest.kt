@@ -215,7 +215,7 @@ class BriefViewTest {
             val wallHeads = listOf("Wall v", "% parent", "Executions", "Per parent", "Mean") +
                     if (full) listOf("Concurrent", "Thread load", "[Running", "Blocked]", "Paused", "p50", "p90", "p99", "Max") else emptyList()
             val ownHeads = listOf("Thread-time v", "Thread-time%", "Calls", "Thread-time per call") +
-                    if (full) listOf("Wall-time", "Thread load", "[Running", "Blocked]", "Peak threads", "Long calls", "Long time", "Longest") else emptyList()
+                    if (full) listOf("Wall-time", "Thread load", "[Running", "Blocked]", "Peak threads", "[Running time", "Blocked time]", "Long calls", "Long time", "Longest") else emptyList()
             val wallBand = basis + if (full) listOf("Parallelism", "Memory", "Latency") else emptyList()
             val ownBand = basis + if (full) listOf("Parallelism", "Latency") else emptyList()
             for (text in listOf(b.render(view = view), Profile.diff(b, a, view = view))) {

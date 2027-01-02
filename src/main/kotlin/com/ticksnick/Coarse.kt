@@ -1050,6 +1050,7 @@ internal inline fun OpSlot.closeOp(ctx: Execution, recorded: (CoarsePath?, Long)
  */
 @PublishedApi
 internal inline fun OpSlot.closeCoarse(ctx: Execution, recorded: (CoarsePath?, Long) -> Unit = { _, _ -> }) {
+    lastOp = ctx.type
     // Restored before the span is recorded, so the recording itself is never billed to the
     // execution it is closing.
     setExecutionOpaque(ctx.parent)

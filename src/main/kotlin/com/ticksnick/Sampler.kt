@@ -492,6 +492,31 @@ internal class Sampler(
         }
     }
 
+    /**
+     * The time in no op by the coarse op its thread closed last ([OpSlot.lastOp]): the type's at `type + 1`, at 0 that of threads that
+     * closed none. All of it, the part with the thread running, and once per tick.
+     */
+    val afterHits = LongArray(MAX_COARSE_TYPES + 1)
+    val afterRunningHits = LongArray(MAX_COARSE_TYPES + 1)
+    val afterActiveTicks = LongArray(MAX_COARSE_TYPES + 1)
+    private val afterSeenAt = LongArray(MAX_COARSE_TYPES + 1) { -1L }
+    private val afterMax = LongArray(MAX_COARSE_TYPES + 1)
+
+    /** [q] of a thread's time in no op this tick, its last coarse op being of type [last]. */
+    private fun noOpAfter(last: Int, q: Long, waiting: Boolean) {
+        val i = if (last in 0 until MAX_COARSE_TYPES) last + 1 else 0
+        afterHits[i] += q
+        if (!waiting) afterRunningHits[i] += q
+        if (afterSeenAt[i] != ticks) {
+            afterSeenAt[i] = ticks
+            afterMax[i] = q
+            afterActiveTicks[i] += q
+        } else if (q > afterMax[i]) {
+            afterActiveTicks[i] += q - afterMax[i]
+            afterMax[i] = q
+        }
+    }
+
     /** The most a type, its own work, and no op stood for this tick, for the counts once per tick. */
     private val coarseActiveMax = LongArray(MAX_COARSE_TYPES)
     private val coarseSelfMax = LongArray(MAX_COARSE_TYPES)
@@ -1827,6 +1852,7 @@ internal class Sampler(
     private var shotPath = LongArray(64)
     private var shotStrand = arrayOfNulls<Strand>(64)
     private var shotTop = arrayOfNulls<Execution>(64)
+    private var shotLast = IntArray(64)
     private var shotWaits = BooleanArray(64)
 
     /**
@@ -1843,6 +1869,7 @@ internal class Sampler(
             shotPath = LongArray(n)
             shotStrand = arrayOfNulls(n)
             shotTop = arrayOfNulls(n)
+            shotLast = IntArray(n)
             shotWaits = BooleanArray(n)
         }
         for (i in 0 until ceiling) {
@@ -1855,6 +1882,7 @@ internal class Sampler(
                 val strand = OpSlot.CONTEXT.getOpaque(s) as Strand
                 val inOwn = Strand.INNERMOST.getOpaque(own) as Execution?
                 val inStrand = OpSlot.INSIDE.getOpaque(s) as Execution?
+                val last = s.lastOp
                 val waits = sampleState && s.thread.get()?.let { it.state != State.RUNNABLE } ?: false
                 VarHandle.loadLoadFence()
                 if (s.changesOpaque() != before) continue
@@ -1863,6 +1891,7 @@ internal class Sampler(
                 shotPath[i] = path and PATH_ALL
                 shotStrand[i] = strand
                 shotTop[i] = if (strand === own) inOwn else inStrand
+                shotLast[i] = last
                 shotWaits[i] = waits
                 break
             }
@@ -1983,6 +2012,7 @@ internal class Sampler(
                 var pairedContext: Strand? = null
                 var paired = false
                 var fromShot = false
+                var pairedLast = s.lastOp
                 // The count of changes the chain was read at: an execution closed after it is in the chain.
                 var pairedBefore = 0
                 if (v >= 0 && askedWhole[v]) {
@@ -2005,6 +2035,7 @@ internal class Sampler(
                                 pairedFine = shotPath[i]
                                 pairedContext = c
                                 pairedExecution = shotTop[i]
+                                pairedLast = shotLast[i]
                                 paired = true
                                 fromShot = true
                                 break
@@ -2015,6 +2046,7 @@ internal class Sampler(
                         // Its top strand, unless another thread has taken it: then what it ran below it.
                         pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
                         pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
+                        pairedLast = s.lastOp
                         VarHandle.loadLoadFence()
                         if (s.changesOpaque() == before) {
                             paired = true
@@ -2211,7 +2243,10 @@ internal class Sampler(
                 // Labelled work, under no coarse span at all. See labelledOutsideCoarse.
                 if (paired && c >= 0 && inCoarse < w) labelledOutsideCoarse += w - inCoarse
                 // In no op what no coarse execution of its own strand took as its own.
-                if (c < 0 && mineSelf < w) noOpFor(w - mineSelf)
+                if (c < 0 && mineSelf < w) {
+                    noOpFor(w - mineSelf)
+                    noOpAfter(pairedLast, w - mineSelf, waiting)
+                }
 
                 val idx = s.index
                 if (idx < 0) continue           // cannot happen: only indexed slots are in the walk

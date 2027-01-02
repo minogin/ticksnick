@@ -662,6 +662,13 @@ internal class OpSlot(
     var executionChanges: Int = 0
 
     /**
+     * The type of the coarse op this thread closed last, [NO_OP] for none yet: what its time in no op comes after. Written by the
+     * owner before it raises [executionChanges] for that close, so the sampler takes the two as one instant.
+     */
+    @JvmField
+    var lastOp: Int = NO_OP
+
+    /**
      * This thread's calling-context tree of coarse executions, or null if it has entered none.
      *
      * Lazily allocated so that a program using only the fine tier pays nothing for this — not the
@@ -2232,6 +2239,9 @@ object Profiler {
             reclaimedSlots = (reclaimedSlots() - reclaimedAtStart).coerceAtLeast(0),
             idleWaitingHits = s.idleWaitingHits,
             noOpActiveTicks = s.noOpActiveTicks,
+            noOpAfter = s.afterHits.indices.filter { s.afterHits[it] > 0 }.map {
+                NoOpAfter(if (it == 0) null else coarseNameOf(it - 1), s.afterHits[it], s.afterRunningHits[it], s.afterActiveTicks[it])
+            },
             coarse = coarse,
             openExecutionsAtEnd = openExecutions(),
             labelledOutsideCoarse = s.labelledOutsideCoarse,

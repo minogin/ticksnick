@@ -98,8 +98,8 @@ private fun keyWord(name: String): String =
  *
  * @param measures the group its measure belongs to, by use: the band over the heads names it, a table keeps a
  * group's columns together, and the brief view shows the basis and the lenses opened.
- * @param head the column's head, its [name] unless it carries a bracket: `[Running` and `Blocked]` around the one
- * sum that always holds, `Thread load = Running + Blocked`.
+ * @param head the column's head, its [name] unless it carries a bracket, which is around the parts of another column:
+ * `[Running` and `Blocked]` of `Thread load`, `[Running time` and `Blocked time]` of `Thread-time`.
  * @param covers whose work its figure holds.
  * @param key what a [Filter] and a [Sort] call it, after its table's name and a dot: its [name] as one word, letters and
  * digits only, but `time` and `share` for a table's main ones.
@@ -260,13 +260,23 @@ internal val PEAK_THREADS = Column(
     "Peak threads", Form.WHOLE, measures = MeasureGroup.PARALLELISM, covers = Covers.OWN,
     meaning = "the most threads seen in the op at once",
 )
+internal val RUNNING_TIME = Column(
+    "Running time", Form.TIME, measures = MeasureGroup.PARALLELISM, head = "[Running time", covers = Covers.OWN,
+    meaning = "the part of Thread-time in which the threads ran or were ready to, spinning in a loop too",
+)
+internal val BLOCKED_TIME = Column(
+    "Blocked time", Form.TIME, measures = MeasureGroup.PARALLELISM, head = "Blocked time]", covers = Covers.OWN,
+    meaning = "the rest of Thread-time: the threads waited or were blocked",
+)
 /** The own table's columns a sample is needed for: unknown on an operation called and never sampled. */
 internal val SAMPLED_COLUMNS = setOf(
-    THREAD_SHARE, THREAD_TIME, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS,
+    THREAD_SHARE, THREAD_TIME, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS, RUNNING_TIME, BLOCKED_TIME,
 )
 
 /** Each sum the tables bracket, before its parts. */
-private val SUMS = listOf(listOf(THREADS, RUNNING, BLOCKED), listOf(OWN_THREADS, OWN_RUNNING, OWN_BLOCKED))
+private val SUMS = listOf(
+    listOf(THREADS, RUNNING, BLOCKED), listOf(OWN_THREADS, OWN_RUNNING, OWN_BLOCKED), listOf(THREAD_TIME, RUNNING_TIME, BLOCKED_TIME),
+)
 
 /** The flat wall table's columns: those that do not ask about one parent op. */
 internal val FLAT_COLUMNS = WALL_COLUMNS - setOf(PER_PARENT, IN_FLIGHT)
@@ -279,7 +289,7 @@ internal fun View.shows(lens: Lens, lenses: Set<Lens>): Boolean = this == View.F
  * those [asked] for by a sort or a filter, whose work could not be seen without them.
  */
 internal fun shownIn(view: View, columns: List<Column>, lenses: Set<Lens> = emptySet(), asked: Set<Column> = emptySet()): List<Column> {
-    // `Thread load = Running + Blocked` is one bracket over three columns: a part of it brings the rest.
+    // A sum and its bracket, `Thread load = Running + Blocked`, are read together: a part of it brings the rest.
     val whole = asked + SUMS.filter { sum -> sum.drop(1).any { it in asked } }.flatten()
     return columns.filter { it in whole || it.measures.lens.let { lens -> lens == null || view.shows(lens, lenses) } }
 }
@@ -302,7 +312,8 @@ internal fun lensesLine(view: View, columns: List<Column>, lenses: Set<Lens> = e
 
 /** The own table's columns, in the same order of groups as [WALL_COLUMNS]. */
 internal val OWN_COLUMNS = listOf(
-    THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS, LONG_CALLS, LONG_TIME, LONGEST,
+    THREAD_TIME, THREAD_SHARE, CALLS, PER_CALL, OWN_OFF_THREAD, WALL_TIME, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS,
+    RUNNING_TIME, BLOCKED_TIME, LONG_CALLS, LONG_TIME, LONGEST,
 )
 
 /**

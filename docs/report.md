@@ -243,9 +243,13 @@ tables](../README.md#the-two-tables).
 | `op` | a fine op |
 | `op *` | a coarse op, or a fine op with other fine ops inside it. Its whole time is in the wall table |
 | `(no op)` | the time of threads that were in no op |
+| ``- after `op` `` | the part of `(no op)` on threads whose last coarse op was this one, until their next. Summed over the threads, as every time in this table |
 
 - **TickSnick knows a thread from its first op or strand on,** until the thread ends. A thread that never calls
   TickSnick is in no row, not even in `(no op)`.
+- **The rows under `(no op)` say where in your code to look:** 1.2 s after `task` is what threads did between the end of a `task` and their next
+  coarse op. The three with the most time have a row each and the others share one; `--view full` has them all. With `(no op)` under 5% of the time
+  there are none. `after no coarse op` is for threads that have closed none yet, or that use only fine ops.
 - **`(no op)` with much `Running`** is work that you have not labelled. With much `Blocked`, it is threads that have
   nothing to do.
 - **0** for an op marked `*` means that all of its time was in child ops, or that it only waited on no thread. **`?`** means
@@ -276,6 +280,7 @@ tables](../README.md#the-two-tables).
 | `Thread load` | how many threads were in it at once, on average, while there was any |
 | `Running`, `Blocked` | the two parts of `Thread load`, as in the wall table |
 | `Peak threads` | the most threads that one sample saw in the op. There may have been more between two samples |
+| `Running time`, `Blocked time` | the two parts of `Thread-time`. Sort by `own.runningTime` to see first what keeps the processors busy |
 
 **`Thread load` can differ between the two tables.** The wall table takes it over the whole time an execution was open,
 with child ops, forks and waiting on no thread. This table takes it only over the op's own time on a thread.
@@ -408,7 +413,7 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 
 | warning | why | what to do |
 |---|---|---|
-| `its calls are shorter than the recommended 50ns` | the label is a visible part of the op's time | label the loop around the calls, with `times = n`, or remove the label |
+| `its calls are shorter than the recommended 50ns` | the label is a visible part of the op's time. Only for an op with 1% of all thread-time or more | label the loop around the calls, with `times = n`, or remove the label |
 | `its executions ... are shorter than the recommended 3.0us` | the op is too short to be timed one by one | register it fine |
 | `timing its executions costs ... of the run` | they are too short and too many | register it fine, or label a batch of them |
 | `it waited on virtual threads for ...` | a fine op waited, for a lock or a reply. The wait is in the `- off thread` row of the coarse op around it, not in the fine op's | register it coarse |

@@ -1,6 +1,7 @@
 package com.ticksnick
 
 import java.nio.file.Files
+import java.nio.file.Path
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -261,6 +262,37 @@ class RunTest {
         assertTrue(text.contains("tiny"), "the below-floor label was not named")
         assertTrue(text.contains("  `tiny`: its calls are shorter than the recommended 50ns, so the label itself is a visible part of their time"), "no floor warning in the report: $text")
         assertTrue(r.ok, "a below-floor label invalidated the report")
+    }
+
+    /** The op that slept the longest is first by Thread-time and last by what it kept a processor busy for; the two parts make the whole. */
+    @Test
+    fun `Running time and Blocked time are the parts of Thread-time, and a sort ranks by them`() {
+        val run = report(listOf(stat("sleeps", hits = 3_000, calls = 5, waiting = 2_990), stat("spins", hits = 2_000, calls = 5), stat("half", hits = 1_000, calls = 5, waiting = 500)))
+        val profile = Profile("p", listOf(Path.of("0.tsr")), listOf(run))
+        for (row in profile.ownTable.rows.filter { it.name in setOf("sleeps", "spins", "half") }) {
+            fun of(c: Column) = row.figures.getValue(c).mean
+            assertEquals(of(THREAD_TIME), of(RUNNING_TIME) + of(BLOCKED_TIME), 1.0, row.name)
+        }
+        fun rows(text: String) = text.lines().dropWhile { !it.startsWith("$OWN_TITLE -") }.map { it.substringBefore('|').trim() }.filter { it in setOf("sleeps", "spins", "half") }
+        assertEquals(listOf("sleeps", "spins", "half"), rows(profile.render()))
+        val sorted = profile.render(sort = Sort.by("own.runningTime"))
+        assertEquals(listOf("spins", "half", "sleeps"), rows(sorted), sorted)
+        assertTrue("[Running time v" in sorted && "Blocked time]" in sorted && "Peak threads" !in sorted, sorted)
+        val stateless = Profile("p", listOf(Path.of("0.tsr")), listOf(report(listOf(stat("op", hits = 1_000, calls = 5)), state = false)))
+        assertEquals(0, stateless.ownTable.rows.single { it.name == "op" }.figures.getValue(RUNNING_TIME).n, "unknown, not all of it")
+    }
+
+    /** An op that is there for its calls alone has next to no time, which nobody reads, and says nothing; its calls are in the table. */
+    @Test
+    fun `a below-floor label warns from 1% of the time on`() {
+        fun warned(hits: Long) = report(listOf(stat("counted", hits = hits, calls = 31_497_063), stat("work", hits = 100_000 - hits, calls = 1_000)))
+            .render().let { text ->
+                assertTrue("31,497,063" in text, "the calls are in the table")
+                "`counted`: its calls are shorter" in text
+            }
+        assertFalse(warned(0))
+        assertFalse(warned(900))
+        assertTrue(warned(1_100))
     }
 
     /**

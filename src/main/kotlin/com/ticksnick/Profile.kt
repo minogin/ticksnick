@@ -26,6 +26,15 @@ private const val Z95 = 1.959964
  */
 internal const val RUNS_CLOCK_SPREAD = 0.10
 
+/** How many coarse ops the brief view splits `(no op)` by, the others being one row. */
+internal const val AFTER_ROWS = 3
+
+/** The share of all thread-time, in percent, under which the brief view does not split `(no op)`: there is little to look for in it. */
+internal const val AFTER_MIN_SHARE = 5.0
+
+/** The time in no op of threads that had closed no coarse op yet. */
+internal const val AFTER_NONE = "after no coarse op"
+
 /**
  * The fewest runs a report asks for: two give an interval of 12.7 times their spread over the root of two,
  * which leaves nearly every figure unknown; three give 4.30 over the root of three.
@@ -354,7 +363,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         val wallFiltered = filterRows(filter, TableName.WALL_TABLE, wallSorted.columns, wallSorted.rows, wallSorted.shared)
         val ownFiltered = filterRows(filter, TableName.OWN_TABLE, ownSorted.columns, ownSorted.rows, emptyList())
         val wallShown = wallSorted.with(wallFiltered)
-        val ownShown = ownSorted.with(ownFiltered)
+        val ownShown = withAfterRows(ownSorted.with(ownFiltered), view)
         val wall = TableText(wallShown, wallTitle(wallFlat), OP_HEAD, WALL_NAME_WIDTH, view, lenses, wallFiltered.notShown, wallFiltered.sharedNotShown)
         val own = TableText(ownShown, OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, view, lenses, ownFiltered.notShown)
         val pageWidth = maxOf(wall.width, own.width)
@@ -775,6 +784,8 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                     OWN_RUNNING to of { p, r -> if (p.stateSampled) r.running else Double.NaN },
                     OWN_BLOCKED to of { p, r -> if (p.stateSampled) r.concurrency - r.running else Double.NaN },
                     PEAK_THREADS to of { _, r -> r.peakThreads },
+                    RUNNING_TIME to of { p, r -> if (p.stateSampled) r.runningHits * p.sampleNanos else Double.NaN },
+                    BLOCKED_TIME to of { p, r -> if (p.stateSampled) (r.hits - r.runningHits) * p.sampleNanos else Double.NaN },
                     // Time outside every operation was not called and has no peak: its time, its clock time, and
                     // how many threads were in it at once while any was, running or blocked. A coarse op's executions are
                     // timed in the wall table, so the long calls of a fine op do not apply to it.
@@ -786,7 +797,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                         !sampled -> (if (row.coarse) it - setOf(LONG_CALLS, LONG_TIME, LONGEST) else it - OWN_OFF_THREAD)
                             .mapValues { (c, f) -> if (c in SAMPLED_COLUMNS) Estimate(emptyList()) else f }
                         row.name == Run.NO_OPERATION ->
-                            it.filterKeys { c -> c == THREAD_SHARE || c == THREAD_TIME || c == WALL_TIME || c == OWN_THREADS || c == OWN_RUNNING || c == OWN_BLOCKED }
+                            it - setOf(CALLS, PER_CALL, OWN_OFF_THREAD, LONG_CALLS, LONG_TIME, LONGEST, PEAK_THREADS)
                         // Never on a thread: threads at once do not apply.
                         outer && present.all { i -> rows[i][label]!!.hits == 0L } ->
                             it - setOf(OWN_OFF_THREAD, OWN_THREADS, OWN_RUNNING, OWN_BLOCKED, PEAK_THREADS)
@@ -801,7 +812,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
                 coarse = rows[present.first()][label]!!.coarse,
                 // One thread for the whole run: its active time, and that time as a share of all threads' time.
                 outer = outer,
-                wholes = listOf(THREAD_TIME, OWN_OFF_THREAD, WALL_TIME, LONG_TIME).associateWith { active } + (THREAD_SHARE to activeShare),
+                wholes = listOf(THREAD_TIME, OWN_OFF_THREAD, WALL_TIME, RUNNING_TIME, BLOCKED_TIME, LONG_TIME).associateWith { active } + (THREAD_SHARE to activeShare),
             )
         }
         Table(
@@ -817,6 +828,45 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             ),
             runs.size, THREAD_TIME,
         )
+    }
+
+    /**
+     * [table], the own table, with the time in no op split by the coarse op its thread closed last: where in the code to look for what has no
+     * label. The [AFTER_ROWS] with the most time and the others in one row, which makes the rows add up; all of them in the full view.
+     * In the brief view only where `(no op)` has [AFTER_MIN_SHARE] of the time. None with a run that did not count it.
+     */
+    private fun withAfterRows(table: Table, view: View): Table {
+        val noOp = table.rows.find { it.name == Run.NO_OPERATION } ?: return table
+        val brief = view == View.BRIEF
+        if (runs.any { it.noOpAfter == null } || brief && (noOp.figures[THREAD_SHARE]?.mean ?: 0.0) < AFTER_MIN_SHARE) return table
+        val of = runs.map { r -> r.noOpAfter!!.associateBy { it.op } }
+        fun time(hits: List<Long>) = mapOf(
+            THREAD_TIME to Estimate(runs.mapIndexed { i, r -> hits[i] * r.sampleNanos }),
+            THREAD_SHARE to Estimate(runs.mapIndexed { i, r -> hits[i] * 100.0 / r.allHits.coerceAtLeast(1) }),
+        )
+        fun hitsOf(op: String?) = of.map { it[op]?.hits ?: 0L }
+        val ops = of.flatMap { it.keys }.distinct().sortedByDescending { op -> time(hitsOf(op)).getValue(THREAD_TIME).mean }
+        // One left over is a row as short as the line that would stand for it.
+        val shown = if (brief && ops.size > AFTER_ROWS + 1) ops.take(AFTER_ROWS) else ops
+        val rows = shown.map { op ->
+            fun threads(f: (NoOpAfter) -> Double) = Estimate(of.mapNotNull { m -> m[op]?.takeIf { it.activeTicks > 0 }?.let(f) })
+            val state = runs.all { it.stateSampled }
+            val figures = time(hitsOf(op)) + mapOf(
+                WALL_TIME to Estimate(runs.mapIndexed { i, r -> (of[i][op]?.activeTicks ?: 0L) * r.sampleNanos }),
+                OWN_THREADS to threads { it.hits.toDouble() / it.activeTicks },
+                OWN_RUNNING to if (state) threads { it.runningHits.toDouble() / it.activeTicks } else Estimate(emptyList()),
+                OWN_BLOCKED to if (state) threads { (it.hits - it.runningHits).toDouble() / it.activeTicks } else Estimate(emptyList()),
+                RUNNING_TIME to if (state) Estimate(runs.mapIndexed { i, r -> (of[i][op]?.runningHits ?: 0L) * r.sampleNanos }) else Estimate(emptyList()),
+                BLOCKED_TIME to if (state) Estimate(runs.mapIndexed { i, r -> (of[i][op]?.let { it.hits - it.runningHits } ?: 0L) * r.sampleNanos }) else Estimate(emptyList()),
+            )
+            Row(if (op == null) AFTER_NONE else "after `$op`", figures, runs.size, own = true, wholes = noOp.wholes)
+        }
+        val sorted = table.sortedBy?.let { sortedRows(rows, it) } ?: rows
+        val left = ops.size - shown.size
+        val others = if (left == 0) emptyList() else listOf(
+            Row("after $left other ops", time(runs.mapIndexed { i, r -> (r.unlabelledHits - shown.sumOf { hitsOf(it)[i] }).coerceAtLeast(0) }), runs.size, own = true, wholes = noOp.wholes)
+        )
+        return table.with(table.rows.map { if (it === noOp) it.with(sorted + others, it.notShown) else it }, table.shared)
     }
 
     /**

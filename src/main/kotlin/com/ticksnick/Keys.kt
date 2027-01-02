@@ -167,6 +167,8 @@ private fun ownKeys(tables: List<Table>, view: View, lenses: Set<Lens>, noise: S
             )
         )
         if (all.any { it.name == Run.NO_OPERATION }) add(Key(Run.NO_OPERATION, "the time of known threads in no op"))
+        if (all.any { r -> r.name == Run.NO_OPERATION && r.children.isNotEmpty() })
+            add(Key("$SPLIT_MARK after `op`", "the part of it on threads whose last coarse op was this one, until their next: look in the code after it"))
     }
     return keysUnder(tables, view, lenses, rows, grouped = false, more = mapOf(LONG_TIME to noise), diff)
 }

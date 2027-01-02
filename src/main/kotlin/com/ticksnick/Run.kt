@@ -61,6 +61,12 @@ internal const val ASKED_STEP_TOLERANCE = 0.05
 internal const val FINE_FLOOR_BODIES = 2.0
 
 /**
+ * The share of all thread-time from which a fine op under its floor is warned about. Under it nobody reads its time, and it may be there
+ * for its calls alone: an op closed as soon as it is opened counts how often a branch was taken. What all labels cost is warned about apart.
+ */
+internal const val FINE_FLOOR_MIN_SHARE = 0.01
+
+/**
  * The shortest a coarse operation may be, in bodies, with nothing opted into and `nanoTime` at
  * [FLOOR_NANOTIME_BODIES]: under it its share of the samples stops holding, since part of the hook
  * runs inside the span and a short execution loses samples. See [coarseFlatFloorBodies].
@@ -1091,6 +1097,8 @@ class Run internal constructor(
     internal val idleWaitingHits: Long = 0,
     /** Ticks at which at least one thread was in no op; -1 in a run saved before it was counted. */
     internal val noOpActiveTicks: Long = -1,
+    /** The time in no op by the coarse op its thread closed last, for each that has any; null in a run saved before it was counted. */
+    internal val noOpAfter: List<NoOpAfter>? = null,
     /** Threads still inside a hand-placed label when the session ended. */
     internal val openAtEnd: Int = 0,
     /**
@@ -2011,8 +2019,8 @@ class Run internal constructor(
                 )
             )
             // A label below the floor cannot move a ranking, so it is a warning and never a failure:
-            // every offender is named; the reader decides.
-            for (op in tooSmall()) add(
+            // every offender whose time is worth reading is named; the reader decides.
+            for (op in tooSmall().filter { it.hits + it.outerHits >= FINE_FLOOR_MIN_SHARE * allHits }) add(
                 Warning(Kind.FINE_UNDER_FLOOR, words(code(op.name)), figure(fineFloorNanos, ::limitText))
             )
             for (op in operations.filter { it.cutHits > 0 }) add(
@@ -2147,3 +2155,6 @@ class Run internal constructor(
  * [w] as read, so that a real fault shows.
  */
 internal fun cappedToWall(w: Double, wall: Double): Double = if (w > wall && w <= wall * (1 + SAMPLED_OVER_WALL)) wall else w
+
+/** Time of threads in no op, by the coarse op they closed last, [op]; null for threads that had closed none. Hits as in [Run]. */
+internal class NoOpAfter(val op: String?, val hits: Long, val runningHits: Long, val activeTicks: Long)

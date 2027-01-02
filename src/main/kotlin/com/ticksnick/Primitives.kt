@@ -30,7 +30,7 @@ package com.ticksnick
  * A virtual thread needs none: it is under the execution its starter was inside, unless it was started with
  * `inheritInheritableThreadLocals(false)`.
  */
-fun strand(parent: Execution? = currentExecution()): Strand = Strand(MADE, parent)
+fun strand(parent: Execution? = currentExecution()): Strand = if (Labels.OFF) Strand.NONE else Strand(MADE, parent)
 
 /**
  * The strand mounted on this thread now, or null when none is: then the thread runs its own work, which is
@@ -40,6 +40,7 @@ fun strand(parent: Execution? = currentExecution()): Strand = Strand(MADE, paren
  * `Profiler.currentStrand()`.
  */
 fun currentStrand(): Strand? {
+    if (Labels.OFF) return null
     val slot = Profiler.slot()
     val c = slot.context
     return if (c === slot.own) null else c
@@ -53,7 +54,7 @@ fun currentStrand(): Strand? {
  * the thread is inside now. On a virtual thread with nothing open it is the one the thread was started in.
  * Java: `Profiler.currentExecution()`.
  */
-fun currentExecution(): Execution? = Profiler.slot().executionOpaque()
+fun currentExecution(): Execution? = if (Labels.OFF) null else Profiler.slot().executionOpaque()
 
 /**
  * Enters the coarse op [op] until a matching [exit]: where this thread's work in it begins, in the strand
@@ -65,6 +66,7 @@ fun currentExecution(): Execution? = Profiler.slot().executionOpaque()
  * thread does afterwards is billed to it. See `Profiler.expectBalanced()`. Java: `Profiler.enterCoarse(op)`.
  */
 fun enter(op: CoarseOp) {
+    if (Labels.OFF) return
     // From Java a handle is an int, and a fine one past the coarse ids would otherwise reach the
     // sampler's arrays and stop it.
     require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
@@ -81,6 +83,7 @@ fun enter(op: CoarseOp) {
  * `Profiler.exitCoarse(op, key)`.
  */
 fun exit(op: CoarseOp, key: Any? = null) {
+    if (Labels.OFF) return
     val slot = Profiler.slot()
     if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
 }
@@ -99,6 +102,7 @@ fun exit(op: CoarseOp, key: Any? = null) {
  * `finally`, so this is not hypothetical. Java: `Profiler.enterFine(op)`, `Profiler.enterFine(op, times)`.
  */
 fun enterFine(op: FineOp, times: Int = 1) {
+    if (Labels.OFF) return
     val s = Profiler.slot()
     val prev = s.pathOpaque()
     s.pushEntered(op.id, prev)
@@ -125,6 +129,7 @@ fun enterFine(op: FineOp, times: Int = 1) {
  * thread and exited in another, and the run fails then. Java: `Profiler.exitFine(op)`.
  */
 fun exitFine(op: FineOp) {
+    if (Labels.OFF) return
     val s = Profiler.slot()
     val id = op.id
     val current = s.getOpaque()

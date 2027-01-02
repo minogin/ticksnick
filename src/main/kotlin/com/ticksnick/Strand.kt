@@ -106,6 +106,7 @@ class Strand @PublishedApi internal constructor(
      * left open at [unmount], fails the run. A failure is never thrown.
      */
     fun mount(): StrandScope {
+        if (Labels.OFF) return StrandScope.REFUSED
         if (!Profiler.slot().mount(this)) return StrandScope.REFUSED
         return scope ?: StrandScope(this).also { scope = it }
     }
@@ -115,7 +116,9 @@ class Strand @PublishedApi internal constructor(
      * [mount]. Called on another thread than the one it was mounted on, it fails the run, and so it does with
      * another strand mounted on top, which comes off too. On no thread, it is ignored.
      */
-    fun unmount() = Profiler.slot().takeOff(this)
+    fun unmount() {
+        if (!Labels.OFF) Profiler.slot().takeOff(this)
+    }
 
     /**
      * Opens an execution of [op] in this strand, under its innermost open op, from any thread, and puts the
@@ -129,6 +132,7 @@ class Strand @PublishedApi internal constructor(
      */
     @JvmName("open")
     fun open(op: CoarseOp) {
+        if (Labels.OFF) return
         // From Java a handle is an int, and a fine one past the coarse ids would otherwise reach the
         // sampler's arrays and stop it.
         require(op.id in 0 until MAX_COARSE_TYPES) { "not a coarse operation: ${op.id}" }
@@ -153,6 +157,7 @@ class Strand @PublishedApi internal constructor(
     @JvmName("close")
     @JvmOverloads
     fun close(op: CoarseOp, key: Any? = null) {
+        if (Labels.OFF) return
         val slot = Profiler.slot()
         if (slot.context === this && Strand.ON.getOpaque(this) === slot) {
             if (key == null) slot.exitEntered(op.id) else slot.exitEntered(op.id, key)
@@ -174,6 +179,7 @@ class Strand @PublishedApi internal constructor(
      */
     @JvmName("opAsync")
     fun <T> opAsync(op: CoarseOp, async: Supplier<CompletableFuture<T>>): CompletableFuture<T> {
+        if (Labels.OFF) return async.get()
         open(op)
         val reply = try {
             async.get()
@@ -193,6 +199,9 @@ class Strand @PublishedApi internal constructor(
     }
 
     internal companion object {
+        /** What `strand()` gives with the labels off: one for all, as nothing is ever done with it. */
+        val NONE = Strand(MADE, null)
+
         @JvmStatic
         val ON: VarHandle = MethodHandles.lookup().findVarHandle(Strand::class.java, "on", OpSlot::class.java)
 

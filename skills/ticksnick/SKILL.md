@@ -127,6 +127,10 @@ Profiler.stop().save(Path.of("profiles", "a"));    // a new file in the folder, 
 
 A folder of runs of the same code and load is a profile. Without a session a label still costs what the table says.
 
+**`-Dticksnick=off` turns every call off,** labels, strands and the session: the JIT leaves them out of the compiled code, `start()` prints a line
+that says so, and `save` writes nothing. So the labels can stay in the project: one build, with the flag to time the program itself, without it to
+profile. It is read once, as the JVM starts.
+
 ```
 java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli [options] render profiles/a
 java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli [options] diff profiles/a profiles/b

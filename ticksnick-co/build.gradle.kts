@@ -27,8 +27,20 @@ kotlin {
     jvmToolchain(21)
 }
 
+// The labels switched off: a property read as the program starts, so a JVM that has it from the start.
+val labelsOff = "com/ticksnick/co/LabelsOffTest*"
+val labelsOffTest by tasks.registering(Test::class) {
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    include(labelsOff)
+    systemProperty("ticksnick", "off")
+}
+
 tasks.test {
     useJUnitPlatform()
+    exclude(labelsOff)
+    dependsOn(labelsOffTest)
 }
 
 // How it is published is in the root build file.

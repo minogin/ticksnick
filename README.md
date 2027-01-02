@@ -1152,8 +1152,19 @@ A **session** is the time between `Profiler.start()` and `Profiler.stop()`.
 Requests still open at `stop()` are left out of their ops' figures, and a warning says how many. In a server that is
 normal: a few open requests among thousands change nothing. Only one session can run at a time.
 
-The labels stay in the code. Without a session there is no sampler and no report, but each label still costs up to what
-[What it costs](#what-it-costs) says: under 2 ns for a fine one, about 50 ns for a coarse one.
+### Labels that stay in the code
+
+Without a session there is no sampler and no report, but each label still costs up to what [What it costs](#what-it-costs)
+says: under 2 ns for a fine one, about 50 ns for a coarse one. To turn all of it off, start the program with
+
+```
+java -Dticksnick=off ...
+```
+
+Every call of TickSnick then returns at once, and the JIT leaves it out of the compiled code. `Profiler.start()` prints a line
+that says so, and `save` writes nothing. So one build is enough: with the flag to run fast, without it to profile.
+
+The flag is read once, as the program starts.
 
 ### Saving runs
 

@@ -2052,10 +2052,10 @@ class Run internal constructor(
      * Writes this run as a new file in [folder], named by the time it is saved - `<folder>/<time>.tsr` - and
      * returns the file. Creates [folder] if needed, and never overwrites: a name taken gets `-2`. A folder
      * holds the runs of one profile, and is what [Profile.load] reads: the only way to look at a run is to
-     * save it and load its folder.
+     * save it and load its folder. With the labels off, `-Dticksnick=off`, there is nothing to write: it returns [folder] as it is.
      */
     fun save(folder: java.nio.file.Path): java.nio.file.Path =
-        RunStore.saveNew(this, folder).also { Logo.once() }
+        if (Labels.OFF) folder else RunStore.saveNew(this, folder).also { Logo.once() }
 
     companion object {
         /**

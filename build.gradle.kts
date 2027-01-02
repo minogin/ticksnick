@@ -94,10 +94,21 @@ val virtualTest by tasks.registering(Test::class) {
     onlyIf("virtual threads need Java 21") { javaLauncher.get().metadata.languageVersion.asInt() >= 21 }
 }
 
+// The labels switched off: a property read as the program starts, so a JVM that has it from the start.
+val labelsOff = "com/ticksnick/LabelsOffTest*"
+val labelsOffTest by tasks.registering(Test::class) {
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    include(labelsOff)
+    systemProperty("ticksnick", "off")
+}
+
 tasks.test {
     useJUnitPlatform()
     exclude(ownJvm)
-    dependsOn(ownJvmTest)
+    exclude(labelsOff)
+    dependsOn(ownJvmTest, labelsOffTest)
 }
 
 // `./gradlew publishToMavenCentral` uploads a signed deployment; "Publish" on

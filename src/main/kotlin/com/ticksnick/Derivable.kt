@@ -29,12 +29,12 @@ package com.ticksnick
  * says which ops are. Java: `try (var c = Profiler.coarse(op))`.
  */
 inline fun <T> op(op: CoarseOp, key: () -> Any? = { null }, body: () -> T): T {
-    val slot = Profiler.slot()
-    val ctx = slot.openCoarse(op.id)
+    val slot = if (Labels.OFF) null else Profiler.slot()
+    val ctx = slot?.openCoarse(op.id)
     try {
         return body()
     } finally {
-        slot.closeOp(ctx) { node, nanos ->
+        if (slot != null && ctx != null) slot.closeOp(ctx) { node, nanos ->
             if (node != null && nanos > node.slowFloor) keyOf(key)?.let { node.recordSlow(nanos, it) }
         }
     }
@@ -61,19 +61,19 @@ inline fun <T> op(op: CoarseOp, key: () -> Any? = { null }, body: () -> T): T {
  * `op(probe, times = keys.size) { for (k in keys) table.find(k) }` reports the probe, not the loop.
  */
 inline fun <T> op(op: FineOp, times: Int = 1, body: () -> T): T {
-    val slot = Profiler.slot()
-    val prev = slot.pathOpaque()
-    slot.setPath(finePath(prev, op.id))
+    val slot = if (Labels.OFF) null else Profiler.slot()
+    val prev = slot?.pathOpaque() ?: NO_PATH
+    slot?.setPath(finePath(prev, op.id))
     // After the label, deliberately. Before it, the increment would be billed to the caller and
     // would add to the attribution bias; after it, the time lands on the operation it belongs to.
     // That inflates busy operations by calls x counterCost - the one distortion that can be
     // subtracted exactly, since the counter measures precisely the quantity the correction needs.
     // One unit takes the plain count, which writes nothing for batches.
-    if (times == 1) slot.count(op.id) else slot.count(op.id, times)
+    if (times == 1) slot?.count(op.id) else slot?.count(op.id, times)
     try {
         return body()
     } finally {
-        slot.setPath(prev)
+        slot?.setPath(prev)
     }
 }
 
@@ -89,12 +89,12 @@ inline fun <T> op(op: FineOp, times: Int = 1, body: () -> T): T {
  */
 @JvmSynthetic
 inline fun <T> Strand.mount(body: () -> T): T {
-    val slot = Profiler.slot()
-    val mounted = slot.mount(this)
+    val slot = if (Labels.OFF) null else Profiler.slot()
+    val mounted = slot != null && slot.mount(this)
     try {
         return body()
     } finally {
-        if (mounted) slot.unmount(this)
+        if (mounted) slot?.unmount(this)
     }
 }
 

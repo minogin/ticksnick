@@ -118,7 +118,7 @@ class CoarseEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val
  * what the thread was inside before - so its close needs no stack and no look-up; [Profiler.fine] makes
  * one for each call, and the JIT removes it where the `try` is compiled.
  */
-class FineScope internal constructor(private val slot: OpSlot, private val id: Int, private val prev: Long) : AutoCloseable {
+class FineScope internal constructor(private val slot: OpSlot?, private val id: Int, private val prev: Long) : AutoCloseable {
     private var closed = false
 
     /**
@@ -127,7 +127,8 @@ class FineScope internal constructor(private val slot: OpSlot, private val id: I
      * scope stays open; with another op open on top, it fails the run and still leaves the op.
      */
     override fun close() {
-        val s = slot
+        if (Labels.OFF) return
+        val s = slot!!
         if (s.threadId != currentThreadId()) {
             Profiler.stray(Profiler.strayFine, id)
             return
@@ -150,5 +151,8 @@ class FineScope internal constructor(private val slot: OpSlot, private val id: I
  */
 class CoarseScope internal constructor(private val id: Int, private val key: Any? = null) : AutoCloseable {
     /** Closes the execution, as `Profiler.exitCoarse` does, with the key it was opened with. */
-    override fun close() = Profiler.exit(CoarseOp(id), key)
+    override fun close() {
+        if (Labels.OFF) return
+        Profiler.exit(CoarseOp(id), key)
+    }
 }

@@ -892,6 +892,7 @@ internal const val PATH_OPS = 7
 internal const val PATH_MASK = (1L shl PATH_BITS) - 1
 
 /** The path of a thread in no fine op. */
+@PublishedApi
 internal const val NO_PATH = 0L
 
 /** The path inside op [id], entered in [prev]: see [PATH_BITS]. */
@@ -987,6 +988,10 @@ object Profiler {
      * The slots the sampler walks: a platform thread's under an index below [MAX_SLOTS], a virtual thread's from there
      * on. Apart, since only a platform thread has a CPU clock, and a program has few of those and any number of the others.
      */
+    /** What Java's blocks hold with the labels off: one for all, and its close does nothing. */
+    private val NO_FINE = FineScope(null, 0, 0)
+    private val NO_COARSE = CoarseScope(0)
+
     private val platformSlots = SlotTable(0, MAX_SLOTS)
     private val virtualSlots = SlotTable(MAX_SLOTS, MAX_VIRTUAL_SLOTS)
 
@@ -1539,6 +1544,7 @@ object Profiler {
     @JvmName("fine")
     @JvmOverloads
     fun fine(op: FineOp, times: Int = 1): FineScope {
+        if (Labels.OFF) return NO_FINE
         val s = slot()
         val id = op.id
         val prev = s.pathOpaque()
@@ -1559,6 +1565,7 @@ object Profiler {
     @JvmName("coarse")
     @JvmOverloads
     fun coarse(op: CoarseOp, key: Any? = null): CoarseScope {
+        if (Labels.OFF) return NO_COARSE
         val scope = if (key == null) coarseScopes[op.id] else CoarseScope(op.id, key)
         enter(op)
         return scope
@@ -1793,6 +1800,7 @@ object Profiler {
      */
     @JvmStatic
     fun expectBalanced(): Boolean {
+        if (Labels.OFF) return true
         val s = local.get()
         val c = s.context
         val top = s.executionOpaque()
@@ -1947,6 +1955,7 @@ object Profiler {
     // makes an op look longer, and cannot manufacture an accusation.
     @JvmStatic
     fun release() {
+        if (Labels.OFF) return
         val s = local.get()
         val table = if (s.virtual) virtualSlots else platformSlots
         if (s.index >= 0) table.remove(s.index, s)
@@ -2040,6 +2049,9 @@ object Profiler {
      * There is no switch to profile anyway. An op still open at [stop] is a warning, and so is work that went
      * on in an op after it ended, which is left out.
      *
+     * With `-Dticksnick=off` on the command line the labels are off: every call of TickSnick returns at once, this one prints a line that
+     * says so, and nothing is measured or saved. So the labels can stay in the code.
+     *
      * [tickMillis] is the time between ticks, a tick being one wake-up of the sampler: 1 ms by default.
      *
      * [wait] is how the sampler waits between ticks: [WaitStrategy.SPIN] from 4 processors and
@@ -2073,6 +2085,10 @@ object Profiler {
         allocations: Boolean = false,
         tags: Map<String, Any> = emptyMap(),
     ) {
+        if (Labels.OFF) {
+            println(LABELS_OFF_LINE)
+            return
+        }
         require(tickMillis > 0 && tickMillis.isFinite()) { "tickMillis must be above 0: $tickMillis" }
         require(jitter >= 0 && jitter < 1) { "jitter must be at least 0 and under 1: $jitter" }
         Logo.once()
@@ -2116,16 +2132,18 @@ object Profiler {
      */
     @JvmStatic
     fun tag(name: String, value: Any) {
+        if (Labels.OFF) return
         check(sampler != null) { "not sampling" }
         synchronized(sessionTags) { sessionTags[name] = value.toString() }
     }
 
     /**
      * Stops the session and returns its run, to save with [Run.save]. With no session running it throws
-     * [IllegalStateException].
+     * [IllegalStateException]. With the labels off, see [start], it returns an empty run, which [Run.save] does not write.
      */
     @JvmStatic
     fun stop(): Run {
+        if (Labels.OFF) return emptyRun(LABELS_OFF_LINE)
         Logo.once()
         val s = checkNotNull(sampler) { "not sampling" }
         s.shutdown()

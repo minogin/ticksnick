@@ -32,6 +32,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   parts of `Thread-time`. `--sort own.runningTime` puts first what keeps the processors busy.
 - **No warning about too short calls for a fine op with under 1% of all thread-time.** An op closed as soon as it is opened, to count how often a
   branch was taken, no longer fills the warnings. What the labels cost together is still warned about.
+- **Labels can stay in the code at no cost:** started with `-Dticksnick=off`, every call returns at once and the JIT leaves it out. `start()` prints a
+  line that says so, and `save` writes nothing. Kotlin code must be compiled again for it.
 - `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
   0.11.0 must be compiled again.
 

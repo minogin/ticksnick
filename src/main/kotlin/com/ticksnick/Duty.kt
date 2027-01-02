@@ -1006,6 +1006,16 @@ internal class Duty internal constructor(
     }
 }
 
+/** The run of a session that measured nothing, [reason] why. */
+internal fun emptyRun(reason: String): Run = Run(
+    operations = emptyList(), idleHits = 0, ticks = 0, samplingSpanNanos = 0, durationNanos = 0, threads = 0,
+    duty = Duty(
+        labelledDuty = Double.NaN, invisibleOffCpu = Double.NaN, labelledFraction = Double.NaN, reason = reason, resolutionNanos = 0,
+        windowNanos = 0, windows = 0, threads = 0, cpuNanos = 0, wallNanos = 0, minWindowDuty = Double.NaN, maxWindowDuty = Double.NaN,
+        anomalies = 0, maxSampleNanos = 0,
+    ),
+)
+
 /** From this share of the run on, a shortage of cores is a warning: a shorter one moves no figure a reader acts on. */
 internal const val SHORT_OF_CORES_MIN_SHARE = 0.05
 

@@ -35,6 +35,8 @@ package com.ticksnick
 /**
  * A registered fine operation: something short and hot, measured by sampling a slot.
  *
+ * Fine ops can run inside each other: the outer one's row in the wall table is its whole time, with theirs under it.
+ *
  * Obtained from [Profiler.registerFine] and nowhere else - the constructor is internal, so a handle
  * always names something that was registered. From Java a `FineOp` is a plain `int`.
  */
@@ -116,7 +118,7 @@ class CoarseEnumOps<E : Enum<E>> @PublishedApi internal constructor(internal val
  * what the thread was inside before - so its close needs no stack and no look-up; [Profiler.fine] makes
  * one for each call, and the JIT removes it where the `try` is compiled.
  */
-class FineScope internal constructor(private val slot: OpSlot, private val id: Int, private val prev: Int) : AutoCloseable {
+class FineScope internal constructor(private val slot: OpSlot, private val id: Int, private val prev: Long) : AutoCloseable {
     private var closed = false
 
     /**
@@ -137,7 +139,7 @@ class FineScope internal constructor(private val slot: OpSlot, private val id: I
             Profiler.fineScopeClosedWrong(s, id, current)
             if (current < 0) return
         }
-        s.setOpaque(prev)
+        s.setPath(prev)
     }
 }
 

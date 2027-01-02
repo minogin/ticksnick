@@ -11,7 +11,7 @@ fast](../README.md#making-your-application-fast).
 - [Warnings](#warnings): each one, and what to do
 - [Failed runs](#failed-runs)
 - [The lines above the tables](#the-lines-above-the-tables)
-- [Views](#views), [filters](#filters)
+- [Views](#views), [filters](#filters), [sorts](#sorts)
 
 Columns come in groups. **Time, Share, Work** and **Cost** are always shown. **Concurrency, Parallelism, Memory** and
 **Latency** are [lenses](../README.md#lenses): you see them when you open them, or in the full view.
@@ -47,16 +47,16 @@ batch                          |  1.25s |          |         20              | 6
 | row | what it is |
 |---|---|
 | `op` | a coarse op. Under another op: a child op, which ran inside it |
-| `- op` | a fine op that ran inside the op above it |
+| `- op` | a fine op that ran inside the op above it, coarse or fine |
 | `> op` | a [fork](../README.md#child-ops-and-forks): it ran beside the op above it, on a strand of its own |
-| `- unlabelled` | the op's own time on a thread, in no child op |
+| `- unlabelled` | the op's own time on a thread, in no child op. Under a fine op: its time in none of the fine ops inside it |
 | `- off thread` | the op's own time on no thread: it waited for a reply, or for a free thread |
 | `- paused` | the op's own time while the JVM had stopped every thread, mostly for garbage collection |
 | `> unlabelled` | what the op's forks did in no op, such as a coroutine that a library started inside your op |
 | `x, deeper than 16, not followed` | the tree is followed 16 levels deep. Deeper executions of `x` are gathered here, at the top of the tree |
 | `slowest:` | the longest executions with their [keys](../README.md#naming-the-slowest-executions), at most 5. Latency lens |
 
-- **The rows marked `-` add up to the op's own time,** the time outside its coarse child ops. They are sampled and
+- **The rows marked `-` right under a coarse op add up to its own time,** the time outside its coarse child ops. They are sampled and
   `Wall` is timed, so the sum may be a few percent off.
 - **A platform thread that waits is `- unlabelled`, not `- off thread`.** In the example, `batch` holds its thread the whole time
   only to wait for the requests: its `- unlabelled` row has 1.0 `Blocked`.
@@ -152,6 +152,22 @@ on its requests.
 - Their calls are counted, but their time is sampled. `?` for the time means that the op was called here, but too
   briefly to be seen.
 - Their `Mean` is the time divided by the calls. No single call was timed.
+- **A fine op with others inside it has its whole time,** and a row under it for each of them:
+
+```text
+time steps                     |  1.91s |          |          2              |  957ms
+  - move agents                |  1.26s |      66% |    420,000      210,000 | 3.00us
+  - events after step          |  648ms |      34% |    420,000      210,000 | 1.54us
+    - event to text            |  260ms |      40% |                         |
+    - handle events            |  200ms |      31% |                         |
+    - unlabelled               | 95.2ms |      15% |                         |
+    - wait for events          | 92.7ms |      14% |                         |
+```
+
+- The rows under it add up to it, and `% parent` is their share of it. `- unlabelled` is its own time.
+- Calls are counted by coarse op, not by the fine op around them. So a row inside a fine op has no `Executions` and no
+  `Mean`: see `Calls` in the own table. An op that ran both inside another fine op and outside it has `?` in its outer row.
+- An op that calls itself is one row. Fine ops are followed 7 deep.
 
 ### Ops with several parents
 
@@ -184,6 +200,33 @@ Op                             | Wall v |   % root | Executions              |  
 `visit` took 206 ms in `plan` and 100 ms in `cleanup`, 306 ms in all. `% root` is its share of the root op, here
 `batch`. If there are several root ops, it is the share of all of them together.
 
+### The flat wall table
+
+`render(wallFlat = true)`, or `--wall-flat`, prints the wall table without the tree: one row for each op, summed over every
+place it ran in, as in the block above. This is the same run, sorted with `--sort wall.executions`:
+
+```text
+-------------------------------+--------+--------+--------------+-------
+WALL TIME                      |  Time  | Share  |     Work     |  Cost
+Op                             |   Wall | % root | Executions v |   Mean
+-------------------------------+--------+--------+--------------+-------
+- rule                         |  680ms |    60% |        3,400 |  200us
+- visit                        |  306ms |    27% |        1,100 |  278us
+- rare                         | 99.3ms |     9% |          510 |  195us
+- tiny                         |  <11ms |    <1% |           20 |  201us
+plan                           |  986ms |    87% |           10 | 98.6ms
+cleanup                        |  150ms |    13% |           10 | 15.0ms
+batch                          |  1.14s |        |            1 |  1.14s
+-------------------------------+--------+--------+--------------+-------
+```
+
+- **The rows do not add up.** The time of `rule` is in `plan` too, and the time of `plan` in `batch`.
+- `op` is a coarse op and `- op` a fine one. There are no rows for the time in no op, such as `- unlabelled`: see the tree.
+- `% root` stands in place of `% parent`. It is empty for a root op, and for an op that ran in a fork.
+- There is no `Per parent` and no `Concurrent`: both are about one parent op.
+- **An op inside another fine op has its `Executions` and `Mean` here,** which the tree cannot give.
+- In a diff an op is matched by its name.
+
 ## The own table
 
 `OWN THREAD-TIME` has one row for each op, wherever it ran, with only its **own** time: without its child ops and
@@ -195,14 +238,14 @@ tables](../README.md#the-two-tables).
 | row | what it is |
 |---|---|
 | `op` | a fine op |
-| `op *` | a coarse op. Its whole time is in the wall table |
+| `op *` | a coarse op, or a fine op with other fine ops inside it. Its whole time is in the wall table |
 | `(no op)` | the time of threads that were in no op |
 
 - **TickSnick knows a thread from its first op or strand on,** until the thread ends. A thread that never calls
   TickSnick is in no row, not even in `(no op)`.
 - **`(no op)` with much `Running`** is work that you have not labelled. With much `Blocked`, it is threads that have
   nothing to do.
-- **0** for a coarse op means that all of its time was in child ops, or that it only waited on no thread. **`?`** means
+- **0** for an op marked `*` means that all of its time was in child ops, or that it only waited on no thread. **`?`** means
   that the op was called, but never seen in a sample. An op that was never called has 0 calls.
 
 ### Its columns
@@ -280,7 +323,7 @@ The interval is a 95% interval by Student's t, and each run counts as one sample
 ## The diff
 
 A diff has the same tables, rows and columns. In the wall table an op is matched by its place in the tree, in the own
-table by its name. The own table is sorted by the change.
+table by its name. The own table is sorted by the change. A [sort](#sorts) changes the order of either.
 
 In the brief view, a row is one line, as in [One round, from start to end](../README.md#one-round-from-start-to-end). In
 the full view it is three: before, after, and the change:
@@ -367,6 +410,7 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 | `it waited on virtual threads for ...` | a fine op waited, for a lock or a reply. The wait is in the `- off thread` row of the coarse op around it, not in the fine op's | register it coarse |
 | `of its time is in calls longer than ...` | a fine op has long calls, and its time per call hides them | register it coarse |
 | `of the fine ops' time ... ran inside no coarse op` | often a task on another thread that TickSnick cannot tie to your op | make a [strand](../README.md#tasks-started-inside-an-op) for the task. If no coarse op should be there, it is fine |
+| `caught inside more fine ops than ...` | fine ops are followed 7 deep. Deeper than that, the outermost ones miss the time | nest fewer fine ops |
 | `at the top of a coroutine pool thread` | a coroutine was started without `TickSnick` in its context | add it, see [Coroutines](../README.md#coroutines) |
 | `runs both nested in ... and as a fork of it` | the op was started in two ways, so it has two rows | if it is the same work, start it in the same way |
 | `has no row in the wall table` | a bug in TickSnick | please report it |
@@ -451,12 +495,26 @@ that moved.
 
 The conditions are in [Filtering rows](../README.md#filtering-rows). In detail:
 
-- **A figure passes when either end of its interval does.** `wall >= 5ms` shows `2..6ms` and hides `2..4ms`.
-- **In a diff, a row passes when either side does.** `wall >= 5ms` shows `2ms -> 6ms`.
-- **`change(wall)` looks at the interval of the change.** So an unknown change, `?`, passes if one end of its interval
+- **A figure passes when either end of its interval does.** `wall.time >= 5ms` shows `2..6ms` and hides `2..4ms`.
+- **In a diff, a row passes when either side does.** `wall.time >= 5ms` shows `2ms -> 6ms`.
+- **`change(wall.time)` looks at the interval of the change.** So an unknown change, `?`, passes if one end of its interval
   does, and it is often wide enough. An op that only one side has does not pass.
 - **An op stays while one of its child ops passes,** so that you can still read the tree.
 - **Nothing disappears silently.** A line above the table says how many rows are left out, not counting those below
-  them, and each op ends with the names of the rows it hides: `not shown: via (with 5 rows below it)`.
-- **A table that does not have the column** stays as it is, and its line says why. The own table has no `Wall`, for
-  example.
+  them, and each op ends with the names of the rows it hides: `not shown: via (with 5 rows below it)`. The own table and the
+  flat wall table name them at the end.
+- **A condition is for the table it names.** The other one stays as it is, and its line says so. So does a table that does
+  not have the column, such as `Allocated` in a run that did not count it.
+- **The column of a condition is shown** even if its lens is closed. So is the column of a sort.
+
+## Sorts
+
+The keys are those of the filters, one for each table: see [Sorting rows](../README.md#sorting-rows). In detail:
+
+- **The largest is first,** and `v` marks the column. An unknown figure, `?`, comes after the known ones, and an empty cell
+  last. A loose figure counts by its middle.
+- **In the tree** the rows under one op are sorted. In the own table and the flat wall table, all rows are.
+- **In a diff** a column is sorted by its figure after, or before for an op that is gone.
+- **`change(wall.time)` sorts by how much it changed,** up or down, in time and not in percent: `1s -> 2s` comes before
+  `1ms -> 5ms`. An op that only one side has counts with its whole figure.
+- **A sort that a table cannot do** leaves it as it is, and a line above the table says why.

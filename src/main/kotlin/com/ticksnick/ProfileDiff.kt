@@ -43,9 +43,12 @@ internal fun signedPercent(f: Double): String = if (f.isNaN()) "" else unjudgedC
  * [before] -> [after] as text. The banner of each side's failed runs leads; a side whose runs all failed
  * has no profile, so the diff is the banners and nothing else.
  */
-internal fun diffText(before: Profile, after: Profile, view: View = View.FULL, lenses: Set<Lens> = emptySet(), filter: Filter = Filter.NONE): String =
+internal fun diffText(
+    before: Profile, after: Profile, view: View = View.FULL, lenses: Set<Lens> = emptySet(), filter: Filter = Filter.NONE,
+    sort: Sort = Sort.NONE, wallFlat: Boolean = false,
+): String =
     if (before.runs.isEmpty() || after.runs.isEmpty()) before.failedBanner(named = true) + after.failedBanner(named = true)
-    else ProfileDiff(before, after, view, lenses, filter).render()
+    else ProfileDiff(before, after, view, lenses, filter, sort, wallFlat).render()
 
 /**
  * **Two profiles compared**: each side a folder of runs (see [Profile]), each figure the mean of its
@@ -58,34 +61,50 @@ internal fun diffText(before: Profile, after: Profile, view: View = View.FULL, l
  *
  * [view] is what the two tables show, with the [lenses] opened, as in [Profile.render]; every other line is the same
  * in every view. [filter] is which rows, as in [Profile.render]: a row passes when either side may, or its change may.
+ * [sort] is their order, and [wallFlat] the wall table's form, as in [Profile.diff].
  */
 internal class ProfileDiff(
     val before: Profile, val after: Profile, private val view: View = View.FULL, private val lenses: Set<Lens> = emptySet(),
-    filter: Filter = Filter.NONE,
+    filter: Filter = Filter.NONE, private val sort: Sort = Sort.NONE, private val wallFlat: Boolean = false,
 ) {
+    private val wallBefore = before.wallTableOf(wallFlat)
+    private val wallAfter = after.wallTableOf(wallFlat)
+    private val wallColumns = (wallBefore.columns + wallAfter.columns).distinct()
+    private val ownColumns = (before.ownTable.columns + after.ownTable.columns).distinct()
+    private val wallSort = sort.applied(TableName.WALL_TABLE, wallColumns, diff = true)
+    private val ownSort = sort.applied(TableName.OWN_TABLE, ownColumns, diff = true)
+
+    private fun List<DiffRow>.by(key: SortKey?): List<DiffRow> = if (key == null) this else sortedDiffRows(this, key)
+
     private val wallFiltered = filterDiffRows(
-        filter, (before.wallTable.columns + after.wallTable.columns).distinct(),
-        paired(before.wallTable.rows, after.wallTable.rows), paired(before.wallTable.shared, after.wallTable.shared),
+        filter, TableName.WALL_TABLE, wallColumns, paired(wallBefore.rows, wallAfter.rows).by(wallSort), paired(wallBefore.shared, wallAfter.shared).by(wallSort),
     )
 
-    /** What moved most on top, whether it went up or down. */
+    /** What moved most on top, whether it went up or down, unless a sort says otherwise. */
     private val ownFiltered = filterDiffRows(
-        filter, (before.ownTable.columns + after.ownTable.columns).distinct(),
+        filter, TableName.OWN_TABLE, ownColumns,
         paired(before.ownTable.rows, after.ownTable.rows).sortedByDescending { r ->
             fun time(row: Row?) = row?.figures?.get(THREAD_TIME)?.mean?.takeIf { !it.isNaN() } ?: 0.0
             abs(time(r.after) - time(r.before))
-        },
+        }.by(ownSort),
         emptyList(),
     )
 
     private val wallText = DiffText(
-        before.wallTable, after.wallTable, wallFiltered.rows, wallFiltered.shared, WALL_TITLE, OP_HEAD, WALL_NAME_WIDTH, WALL, view, lenses,
-        wallFiltered.notShown, wallFiltered.sharedNotShown,
+        wallBefore, wallAfter, wallFiltered.rows, wallFiltered.shared, wallTitle(wallFlat), OP_HEAD, WALL_NAME_WIDTH, wallSort?.column ?: WALL, view, lenses,
+        wallFiltered.notShown, wallFiltered.sharedNotShown, asked(wallSort, wallFiltered),
     )
     private val ownText = DiffText(
-        before.ownTable, after.ownTable, ownFiltered.rows, emptyList(), OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, THREAD_TIME, view, lenses, ownFiltered.notShown,
+        before.ownTable, after.ownTable, ownFiltered.rows, emptyList(), OWN_TITLE, OP_HEAD, OWN_NAME_WIDTH, ownSort?.column ?: THREAD_TIME, view, lenses,
+        ownFiltered.notShown, asked = asked(ownSort, ownFiltered),
     )
     private val width = maxOf(wallText.width, ownText.width)
+
+    /** The columns a sort and a filter are by: shown in every view. */
+    private fun asked(key: SortKey?, f: Filtered<DiffRow>): Set<Column> = (listOfNotNull(key?.column) + f.applied.map { it.column }).toSet()
+
+    /** What the rows are sorted by, as a table's heading says it. */
+    private fun sortedText(key: SortKey): String = if (key.change) "the change of ${key.column.name}" else "${key.column.name} after"
 
     // Only with both sides over runs: a side of one run leaves the change no interval, and fewRunsLines says so instead.
     private val overRuns = if (before.runs.size > 1 && after.runs.size > 1) ". Each side is the mean of its runs, and each change has its 95% interval" else ""
@@ -170,12 +189,15 @@ internal class ProfileDiff(
         if (before.runs.any { it.coarseTree.isNotEmpty() } || after.runs.any { it.coarseTree.isNotEmpty() }) {
             appendLine()
             appendLine(
-                "$WALL_TITLE${sym.dash}$WALL_TIMED. An op is matched between the sides by its place in the tree: its parent op," +
-                        " that op's parent op, up to the root op$overRuns"
+                "${wallTitle(wallFlat)}${sym.dash}$WALL_TIMED. " +
+                        (if (wallFlat) "$FLAT_ROWS. An op is matched between the sides by its name"
+                        else "An op is matched between the sides by its place in the tree: its parent op, that op's parent op, up to the root op") +
+                        (wallSort?.let { ", and " + (if (wallFlat) "the rows" else "the ops under one parent op") + " are sorted by ${sortedText(it)}" } ?: "") + overRuns
             )
             fewRuns.forEach { appendLine(it) }
             appendLine(lensesLine(view, wallText.allColumns, lenses))
-            filterLine(wallFiltered, diff = true)?.let { appendLine(it) }
+            filterLine(wallFiltered, diff = true, tree = !wallFlat)?.let { appendLine(it) }
+            sortLine(sort, TableName.WALL_TABLE, wallColumns, diff = true)?.let { appendLine(it) }
             with(wallText) { rows() }
             if (wallFiltered.shared.isNotEmpty() || wallFiltered.sharedNotShown.isNotEmpty()) {
                 appendLine(SHARED_HEADING)
@@ -185,10 +207,11 @@ internal class ProfileDiff(
             wallKeys(wallText, view, lenses).forEach { appendLine(it) }
         }
         appendLine()
-        appendLine("$OWN_TITLE${sym.dash}$OWN_TIMED. An op is matched between the sides by its name, and the rows are sorted by the change$overRuns")
+        appendLine("$OWN_TITLE${sym.dash}$OWN_TIMED. An op is matched between the sides by its name, and the rows are sorted by ${ownSort?.let { sortedText(it) } ?: "the change"}$overRuns")
         fewRuns.forEach { appendLine(it) }
         appendLine(lensesLine(view, ownText.allColumns, lenses))
-        filterLine(ownFiltered, diff = true)?.let { appendLine(it) }
+        filterLine(ownFiltered, diff = true, tree = false)?.let { appendLine(it) }
+        sortLine(sort, TableName.OWN_TABLE, ownColumns, diff = true)?.let { appendLine(it) }
         with(ownText) { rows() }
         if (ownFiltered.context) appendLine(FILTER_CONTEXT_NOTE)
         ownKeys(ownText, view, lenses, longCallsNoise()).forEach { appendLine(it) }

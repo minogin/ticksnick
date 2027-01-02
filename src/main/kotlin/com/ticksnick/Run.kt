@@ -737,6 +737,10 @@ internal class OperationStat internal constructor(
      * n)` being one entry and n calls. -1 for a run saved without it, read as [calls].
      */
     internal val entries: Long = -1,
+    /** Hits that caught another fine op inside this one: with [hits], the operation's whole time. */
+    val outerHits: Long = 0,
+    /** Hits this operation was the outermost of as many as a slot holds, when it is known to run inside others. See [Sampler.cutHits]. */
+    val cutHits: Long = 0,
 ) {
     /** See [entries]: the hook's runs, or [calls] where a run did not record them. */
     val hookEntries: Long get() = if (entries < 0) calls else entries
@@ -838,6 +842,12 @@ internal class CoarseNode internal constructor(
     internal val forkFineCovered: LongArray = LongArray(0),
     internal val forkFineRunning: LongArray = LongArray(0),
     internal val forkCalls: LongArray = LongArray(0),
+    /**
+     * The same samples by path of fine ops, [NEST_FIELDS] each, by its id in [Run.finePaths]: the path's own time as a
+     * row's part, and with the ops inside it. Empty where there were none, or no fine op was seen inside another.
+     */
+    internal val nested: LongArray = LongArray(0),
+    internal val forkNested: LongArray = LongArray(0),
     /** Pauses in this path's own time, its executions' summed; 0 in a run saved without it. The `- paused` row. */
     val ownPausedNanos: Long = 0,
     /** Of [offOwnTicks], the ticks a fine op was open meanwhile, by fine label; empty where none was. See [Run.fineWaits]. */
@@ -1105,6 +1115,8 @@ class Run internal constructor(
     internal val pause: Pauses = Pauses.NONE,
     /** The coarse tree: the roots, each with what ran under it. Empty when no coarse label was placed. */
     internal val coarseTree: List<CoarseNode> = emptyList(),
+    /** The paths of fine ops [CoarseNode.nested] is by; none when no fine op was seen inside another. */
+    internal val finePaths: FinePathTable = FinePathTable.NONE,
     /** The CPU clock over the session; [ClockTrace.NOT_RECORDED] for a run saved before it was. */
     internal val clock: ClockTrace = ClockTrace.NOT_RECORDED,
     /** How the sampler waited; null for a run saved before it was recorded. See [samplingLine]. */
@@ -1280,8 +1292,9 @@ class Run internal constructor(
      * here, since it would make an innocent operation look smaller than it is.
      */
     internal fun tooSmall(): List<OperationStat> = operations
+        // Its whole time, the fine ops inside it too: its own may be next to none.
         // Per entry, not per call: the hook runs once for a batch label's n calls.
-        .filter { isTooSmall(Math.round(samplesOf(it.hits)), it.hookEntries, stepNanos, fineFloorNanos) }
+        .filter { isTooSmall(Math.round(samplesOf(it.hits + it.outerHits)), it.hookEntries, stepNanos, fineFloorNanos) }
         .sortedByDescending { it.calls }
 
     /**
@@ -1455,7 +1468,19 @@ class Run internal constructor(
     internal class OwnRow internal constructor(
         val name: String, val wallNanos: Double, val threads: Double, val share: Double,
         val calls: Long = -1, val perCallNanos: Double = Double.NaN, val running: Double = Double.NaN,
-    )
+        /**
+         * For a fine op, the parts of its time, each with its share of it: the fine ops inside it, and its own as
+         * [UNLABELLED_ROW]. That one alone when none was seen inside it.
+         */
+        val children: List<OwnRow> = emptyList(),
+        /** The op's calls on the coarse row's path wherever they were, -1 unknown: [calls] is unknown where it has several rows. */
+        val callsAnywhere: Long = calls,
+        /** Its thread-time. */
+        val threadNanos: Double = 0.0,
+    ) {
+        /** The rows of [op] here, this one or inside it, none inside another of them. */
+        fun outermost(op: String): List<OwnRow> = if (name == op) listOf(this) else children.flatMap { it.outermost(op) }
+    }
 
     /**
      * **The fine labels in a coarse row's own time,** outside its coarse children, heaviest first - or
@@ -1470,8 +1495,11 @@ class Run internal constructor(
      *
      * Not the leaf's samples split by label and applied to its wall, which holds only while every
      * part of the leaf runs at the same parallelism: a leaf half `compute` on its own thread and half
-     * `assist` on two helpers would read compute 25%, the parked wait 26%, assist 49%. Own time only:
-     * a fine label inside another shows its own part.
+     * `assist` on two helpers would read compute 25%, the parked wait 26%, assist 49%.
+     *
+     * A fine label inside another is a part of that one, in its [OwnRow.children], and the outer one's figures
+     * are its whole time. Calls are counted by coarse row, not by the fine op around them, so a label inside
+     * another has none, nor has one that ran both inside another and by itself.
      *
      * A label with calls on the path and no sample there is a row too, at no time: too short or too
      * rare to be caught, and still run here. Without it a label that ran under two rows would look
@@ -1488,7 +1516,7 @@ class Run internal constructor(
         if (n.ownFineCovered.isEmpty()) return null
         val d = divisors[n] ?: return null
         val wall = n.spanSumNanos / d
-        val labels = labelRows(n.ownFine, n.ownFineCovered, n.ownFineRunning, n.calls, d) { w -> cappedToWall(w, wall).let { it to if (wall > 0) it / wall else Double.NaN } }
+        val labels = labelRows(n.ownFine, n.ownFineCovered, n.ownFineRunning, n.calls, n.nested, d) { w -> cappedToWall(w, wall).let { it to if (wall > 0) it / wall else Double.NaN } }
         val off = if (n.offOwnTicks > 0) cappedToWall(n.offOwnTicks * sampleNanos / d, wall).let { w ->
             listOf(OwnRow(OFF_THREAD_ROW, w, Double.NaN, if (wall > 0) w / wall else Double.NaN))
         } else emptyList()
@@ -1505,32 +1533,59 @@ class Run internal constructor(
      */
     internal fun forkRowsOf(n: CoarseNode): List<OwnRow> {
         val d = divisors[n] ?: return emptyList()
-        return labelRows(n.forkFine, n.forkFineCovered, n.forkFineRunning, n.forkCalls, d) { it to Double.NaN }
+        return labelRows(n.forkFine, n.forkFineCovered, n.forkFineRunning, n.forkCalls, n.forkNested, d) { it to Double.NaN }
             .sortedByDescending { it.wallNanos }
     }
 
     /**
      * A row per fine label sampled or called: [hits], [covered] and [running] its samples, [calls] its calls, each empty
-     * where there are none. [d] is the row's divisor, and [wallAndShare] gives a label's wall as shown and its share.
+     * where there are none. [nest] is the same by path, empty with no label inside another. [d] is the row's divisor, and
+     * [wallAndShare] gives a label's wall as shown and its share.
      */
     private fun labelRows(
-        hits: LongArray, covered: LongArray, running: LongArray, calls: LongArray, d: Double, wallAndShare: (Double) -> Pair<Double, Double>,
+        hits: LongArray, covered: LongArray, running: LongArray, calls: LongArray, nest: LongArray, d: Double,
+        wallAndShare: (Double) -> Pair<Double, Double>,
     ): List<OwnRow> {
         fun callsOf(f: Int): Long = if (f < calls.size) calls[f] else -1L
         fun coveredOf(f: Int): Long = if (f < covered.size) covered[f] else 0L
-        return (0..MAX_OPERATIONS).filter { coveredOf(it) > 0 || callsOf(it) > 0 }.map { f ->
-            val name = if (f == NO_OP_INDEX) UNLABELLED_ROW else operations.firstOrNull { it.id == f }?.name ?: "#$f"
-            val c = callsOf(f)
-            val ticks = coveredOf(f)
-            if (ticks == 0L) OwnRow(name, 0.0, Double.NaN, 0.0, c)
-            else {
-                val (w, share) = wallAndShare(ticks * sampleNanos / d)
-                OwnRow(
-                    name, w, hits[f].toDouble() / ticks, share, c, if (c > 0) hits[f] * sampleNanos / c else Double.NaN,
-                    if (stateSampled && running.isNotEmpty()) running[f].toDouble() / ticks else Double.NaN,
+        fun nameOf(f: Int): String = if (f == NO_OP_INDEX) UNLABELLED_ROW else operations.firstOrNull { it.id == f }?.name ?: "#$f"
+        fun row(
+            name: String, h: Long, ticks: Long, r: Long, c: Long, anywhere: Long, place: (Double) -> Pair<Double, Double>, parts: (Double) -> List<OwnRow>,
+        ): OwnRow {
+            if (ticks == 0L) return OwnRow(name, 0.0, Double.NaN, 0.0, c, callsAnywhere = anywhere)
+            val (w, share) = place(ticks * sampleNanos / d)
+            val time = h * sampleNanos
+            return OwnRow(
+                name, w, h.toDouble() / ticks, share, c, if (c > 0) time / c else Double.NaN,
+                if (stateSampled && running.isNotEmpty()) r.toDouble() / ticks else Double.NaN, parts(w), anywhere, time,
+            )
+        }
+        /** Where a part of a row of wall [whole] stands: in it, with its share of it. */
+        fun partOf(whole: Double): (Double) -> Pair<Double, Double> = { w -> minOf(w, whole).let { it to if (whole > 0) it / whole else Double.NaN } }
+
+        val paths = (0 until nest.size / NEST_FIELDS).filter { nest[it * NEST_FIELDS + NEST_COVERED] > 0 }
+        val inside = paths.groupBy { finePaths.parents[it] }
+        val rowsOf = paths.groupingBy { finePaths.ops[it] }.eachCount()
+        fun pathRow(id: Int, place: (Double) -> Pair<Double, Double>): OwnRow {
+            fun of(field: Int) = nest[id * NEST_FIELDS + field]
+            val f = finePaths.ops[id]
+            val c = if (finePaths.parents[id] < 0 && rowsOf[f] == 1) callsOf(f) else -1L
+            return row(nameOf(f), of(NEST_HITS), of(NEST_COVERED), of(NEST_RUNNING), c, callsOf(f), place) { w ->
+                val own = if (of(NEST_OWN_COVERED) == 0L) emptyList() else listOf(
+                    row(UNLABELLED_ROW, of(NEST_OWN_HITS), of(NEST_OWN_COVERED), of(NEST_OWN_RUNNING), -1, -1, partOf(w)) { emptyList() }
                 )
+                (inside[id].orEmpty().map { pathRow(it, partOf(w)) } + own).sortedByDescending { it.wallNanos }
             }
         }
+        // By path what was sampled in an op, by op the rest: no op, and the labels called and never sampled.
+        return inside[-1].orEmpty().map { pathRow(it, wallAndShare) } +
+                (0..MAX_OPERATIONS).filter { it !in rowsOf && (coveredOf(it) > 0 || callsOf(it) > 0) }.map { f ->
+                    val r = if (running.isEmpty()) 0L else running[f]
+                    val h = if (hits.isEmpty()) 0L else hits[f]
+                    row(nameOf(f), h, coveredOf(f), r, callsOf(f), callsOf(f), wallAndShare) { w ->
+                        if (f == NO_OP_INDEX) emptyList() else listOf(row(UNLABELLED_ROW, h, coveredOf(f), r, -1, -1, partOf(w)) { emptyList() })
+                    }
+                }
     }
 
     /** This run as a folder of one: a run's report is its profile's. */
@@ -1691,7 +1746,7 @@ class Run internal constructor(
         val name: String,
         val coarse: Boolean,
         val hits: Long,
-        /** Samples anywhere inside the span, for a coarse row; equal to [hits] for a fine one. */
+        /** Samples anywhere inside the op, its child ops included. */
         val inclusiveHits: Long,
         val runningHits: Long,
         val activeTicks: Long,
@@ -1709,6 +1764,8 @@ class Run internal constructor(
          * without them.
          */
         val offOwnTicks: Long = 0,
+        /** A fine row with other fine ops seen inside it: its time here is only its own. */
+        val outer: Boolean = false,
     ) {
         /**
          * Whether `Long calls`, `Long time` and `Longest` are known for this fine row. With no long call they are 0 for
@@ -1722,7 +1779,7 @@ class Run internal constructor(
         /** Whether the sampler ever caught it, in its own time or in a child op's. */
         val sampled: Boolean get() = inclusiveHits > 0 || offOwnTicks > 0
 
-        /** The name as printed: a star marks a row whose full span is in the wall table. */
+        /** What tells the rows apart: a coarse op's name may be a fine op's too. */
         val label: String get() = if (coarse) "$name *" else name
 
         /**
@@ -1761,7 +1818,7 @@ class Run internal constructor(
     internal fun rows(): List<OperationRow> =
         operations.map {
             OperationRow(
-                it.name, coarse = false, hits = it.hits, inclusiveHits = it.hits, runningHits = it.hits - it.waitingHits,
+                it.name, coarse = false, hits = it.hits, inclusiveHits = it.hits + it.outerHits, outer = it.outerHits > 0, runningHits = it.hits - it.waitingHits,
                 activeTicks = it.activeTicks, peakInside = it.peakInside,
                 calls = it.calls, stuckShare = it.stuckShare,
                 stuckInstances = it.stuckInstances, stuckHits = it.stuckHits, longestStuckTicks = it.longestStuckTicks,
@@ -1913,6 +1970,9 @@ class Run internal constructor(
             // every offender is named; the reader decides.
             for (op in tooSmall()) add(
                 Warning(Kind.FINE_UNDER_FLOOR, words(code(op.name)), figure(fineFloorNanos, ::limitText))
+            )
+            for (op in operations.filter { it.cutHits > 0 }) add(
+                Warning(Kind.FINE_TOO_DEEP, words(code(op.name)), figure(PATH_OPS.toDouble(), ::countText))
             )
             // The same boundary from the other side, exact: the duration it compares is measured.
             for (c in coarseTooSmall()) {

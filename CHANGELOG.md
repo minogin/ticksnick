@@ -2,6 +2,25 @@
 
 Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
+## Unreleased
+
+- **A fine op with other fine ops inside it shows its whole time,** in the wall table, with a row for each of them under it. So a
+  step too short to be coarse has its total. It showed only its own time, and the ops inside it stood beside it. In the own table its
+  row is still its own time, and is marked `*`. Nothing changes in the code that labels. Fine ops are followed 7 deep, and a warning
+  says when they went deeper. A saved run from before has them side by side, as it did.
+- **An op inside another fine op has no `Executions` and no `Mean` in the wall table:** its calls are counted by coarse op. They are in the
+  own table.
+- **A fine label costs up to 0.6 ns more,** under 2 ns in all.
+- **A sort for each table:** `render(sort = Sort.by("wall.mean", "own.calls"))`, the same on `Profile.diff`, and the CLI's `--sort
+  wall.mean`. In a diff `change(wall.time)` puts what changed most first. In the tree the ops under one parent op are sorted.
+- **The wall table without the tree:** `render(wallFlat = true)`, `--wall-flat`. One row for each op, summed over every place it ran in, so
+  that a sort ranks all of them.
+- **A filter takes every column of both tables,** and its key names the table: `own.calls >= 1000`, `wall.p99 >= 5ms`. **`wall >= 100ms` is
+  now `wall.time >= 100ms`, and `change(wall)` is `change(wall.time)`**; the old ones are refused, with a hint. A filter's column is shown even if
+  its lens is closed.
+- `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
+  0.11.0 must be compiled again.
+
 ## 0.11.0 - 2026-12-27
 
 - **Java 17 is enough,** where 21 was needed: the same artifacts, for `ticksnick` and `ticksnick-co` alike.

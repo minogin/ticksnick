@@ -151,9 +151,10 @@ public final class JavaCaller {
     static String reportWithArguments(Run run, Path folder) {
         run.save(folder);
         Profile runs = Profile.load(folder);
-        Filter filter = Filter.of("wall >= 1ns");
-        return runs.render(false, View.BRIEF, Set.of(Lens.LATENCY), filter)
-            + Profile.diff(runs, runs, false, View.BRIEF, Set.of(Lens.LATENCY), filter);
+        Filter filter = Filter.of("wall.time >= 1ns");
+        Sort sort = Sort.by("wall.mean", "own.calls");
+        return runs.render(false, View.BRIEF, Set.of(Lens.LATENCY), filter, sort, true)
+            + Profile.diff(runs, runs, false, View.BRIEF, Set.of(Lens.LATENCY), filter, sort, true);
     }
 
     /** Saves {@code profile} into {@code folder} and renders the folder, alone and against itself. */

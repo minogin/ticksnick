@@ -116,6 +116,9 @@ internal enum class Kind(val text: (List<String>) -> String) {
         "${g[0]} opened ${if (g[1] == "1") "once" else "${g[1]} times"} at the top of a coroutine pool thread, in coroutines TickSnick does not follow, " +
                 "so not under the labels that started them${sym.dash}put `TickSnick`, from ticksnick-co, in the context of the scope that starts them"
     }),
+    FINE_TOO_DEEP({ g ->
+        "${g[0]}: caught inside more fine ops than the ${g[1]} TickSnick follows, so some of its time is not under the ops around it${sym.dash}nest fewer fine ops"
+    }),
     OUTSIDE_COARSE({ g ->
         "${g[0]} of the fine ops' time${if (g[1].isEmpty()) "" else ", mostly ${g[1]},"} ran inside no coarse op${sym.dash}" +
                 "that is expected where no coarse label encloses the code; for a task on another thread, make a `strand()` where you hand it over and run the task in its `mount { }`"

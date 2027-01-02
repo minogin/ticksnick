@@ -62,8 +62,8 @@ inline fun <T> op(op: CoarseOp, key: () -> Any? = { null }, body: () -> T): T {
  */
 inline fun <T> op(op: FineOp, times: Int = 1, body: () -> T): T {
     val slot = Profiler.slot()
-    val prev = slot.getOpaque()
-    slot.setOpaque(op.id)
+    val prev = slot.pathOpaque()
+    slot.setPath(finePath(prev, op.id))
     // After the label, deliberately. Before it, the increment would be billed to the caller and
     // would add to the attribution bias; after it, the time lands on the operation it belongs to.
     // That inflates busy operations by calls x counterCost - the one distortion that can be
@@ -73,7 +73,7 @@ inline fun <T> op(op: FineOp, times: Int = 1, body: () -> T): T {
     try {
         return body()
     } finally {
-        slot.setOpaque(prev)
+        slot.setPath(prev)
     }
 }
 

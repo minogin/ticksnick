@@ -14,7 +14,7 @@
 
 - **Your operations, not methods.** You see `parse` or `load user`, the names you gave, not `HashMap.get`.
 - **Nanosecond operations, every call counted.** An operation can be as short as 50 ns. The count is exact, and marking
-  a call costs about 1 ns.
+  a call costs under 2 ns.
 - **Concurrency.** You see what ran in parallel, what waited, and for which operation: with threads, virtual threads,
   callbacks or coroutines.
 - **Figures you can act on.** Compare two versions, and TickSnick says whether the change is real or just noise. If
@@ -59,7 +59,7 @@ change how you use it: put the label around your call, or in the callbacks the l
 
 - [Installation](#installation) and [Quick start](#quick-start)
 - [Labels](#labels): coarse or fine, ops inside ops, families, naming the slowest executions
-- [The report](#the-report): the two tables, warnings, lenses, filtering
+- [The report](#the-report): the two tables, warnings, lenses, filtering, sorting
 - [Parallelism](#parallelism): many threads, tasks in a pool
 - [Concurrency](#concurrency): strands, async calls, virtual threads, coroutines
 - [Runs and comparison](#runs-and-comparison): in short, why several runs, a good measurement, saving runs, comparing
@@ -219,7 +219,7 @@ kind when you register the op, `registerCoarse` or `registerFine`. Wrapping code
 | recommended length | from about 2.5 µs * | from about 50 ns * |
 | how it is measured | each execution is timed | calls are counted, time is sampled |
 | what you get | percentiles, the slowest executions, which ops ran inside | the number of calls, the cost of one |
-| what a label costs | about 50 ns | about 1 ns |
+| what a label costs | about 50 ns | under 2 ns |
 
 \* On a recent CPU with turbo on. With turbo off, the same one needs about 125 ns and 6 µs. You do not have to work this
 out: TickSnick measures how fast your CPU is during the run, and warns you about ops that are too short for it. See [The
@@ -262,7 +262,18 @@ request
 - The time of a child op is part of its parent's time. So `% parent` says which part of `request` went to `render`.
 - What is left is the parent's own time, most of it in the row `- unlabelled`.
 - The same op can run inside different parents. It then has a row under each of them.
-- A fine op, marked `-`, has no rows under it. If one fine op runs inside another, the time goes to the inner one.
+- A fine op, marked `-`, can have other fine ops inside it. Its row is then its whole time, with a row for each of them
+  under it. So a step that is too short to be coarse still shows its total:
+
+  ```text
+  - handle message
+    - parse
+    - look up
+    - unlabelled
+  ```
+
+  The calls of `handle message` are counted. Those of `parse` and `look up` are not split by the fine op around them: their
+  number is in the own table. Fine ops are followed 7 deep.
 - Do not put a coarse op inside a fine one: it does not appear under it, and its time goes to the fine op too.
 - The tree is followed 16 levels deep.
 
@@ -402,7 +413,7 @@ the largest `Wall` down. This is the table shown in the [Quick start](#quick-sta
 - `Executions` is how many times it ran, `Per parent` how many times for each run of the op around it, and `Mean` how
   long one took on average.
 - A row under another one, moved to the right, is an [op inside that op](#ops-inside-ops).
-- A row marked `-` is a part of the op's own time: a fine op, or `unlabelled`, the time under no label inside it. Pauses
+- A row marked `-` is a part of the time of the op above it: a fine op, or `unlabelled`, the time under no label inside it. Pauses
   and waiting on no thread have such rows too.
 - A row marked `>` is work the op started that runs beside it, as a task on another thread: a
   [fork](#child-ops-and-forks).
@@ -550,28 +561,68 @@ A report shows every op you labelled. For fewer rows, give it a filter:
 
 **Kotlin**
 ```kotlin
-profile.render(filter = Filter.of("wall >= 100ms"))
-Profile.diff(before, after, filter = Filter.of("change(wall) <= -5%"))   // ops that may have got faster by 5% or more
+profile.render(filter = Filter.of("wall.time >= 100ms"))
+Profile.diff(before, after, filter = Filter.of("change(wall.time) <= -5%"))   // ops that may have got faster by 5% or more
 ```
 
 **Java**
 ```java
-profile.render(false, View.BRIEF, Set.of(), Filter.of("wall >= 100ms"));
-Profile.diff(before, after, false, View.BRIEF, Set.of(), Filter.of("change(wall) <= -5%"));
+profile.render(false, View.BRIEF, Set.of(), Filter.of("wall.time >= 100ms"));
+Profile.diff(before, after, false, View.BRIEF, Set.of(), Filter.of("change(wall.time) <= -5%"));
 ```
 
-A condition is a key, a comparison and a bound:
+A condition is a key, a comparison and a bound. The key names the table, `wall` for the first one or `own` for the
+second, and its column:
 
-| key | what it compares | bound |
-|---|---|---|
-| `wall` | the `Wall` column | a time, in `ns`, `us`, `ms` or `s` |
-| `change(wall)` | the change of `Wall`, in a diff only | `%` of before |
+| key | column |
+|---|---|
+| `wall.time`, `own.time` | the main one of each table: `Wall`, `Thread-time` |
+| `wall.share`, `own.share` | `% parent`, `Thread-time%` |
+| `own.perCall` | `Thread-time per call` |
+| `wall.mean`, `wall.waitEfficiency`, `own.calls`, ... | any other: its heading, written as one word |
+| `change(wall.time)`, ... | in a diff, the change of a column |
 
-The comparisons are `>=`, `<=`, `>` and `<`. With several conditions, a row must pass all of them: `Filter.of("wall >=
-100ms", "change(wall) <= -5%")`. More on it is in [docs/report.md](docs/report.md#filters).
+The bound has the unit of the column: `ns`, `us`, `ms` or `s` for a time, `B`, `KB`, `MB`, `GB` or `TB` for memory, `%` for a
+share, and none for a number, `own.calls >= 1000`. A change is in `%` of before, and the change of a share in points, `pp`.
+
+The comparisons are `>=`, `<=`, `>` and `<`. With several conditions on a table, a row must pass all of them:
+`Filter.of("wall.time >= 100ms", "change(wall.time) <= -5%")`. More on it is in [docs/report.md](docs/report.md#filters).
 
 A row is shown when it may pass: either end of its interval, or either side of a diff. Every row left out is named under
-its parent op, with the number of rows below it. Both keys are about the first table; the second one keeps all its rows.
+its parent op, with the number of rows below it, or at the end of a table that has no tree. A condition on one table leaves
+the other as it is.
+
+### Sorting rows
+
+Each table is sorted by its time. To sort it by another column, use the same keys, one for each table:
+
+**Kotlin**
+```kotlin
+profile.render(sort = Sort.by("wall.mean", "own.calls"))
+Profile.diff(before, after, sort = Sort.by("change(wall.time)"))         // what changed most first, up or down
+```
+
+**Java**
+```java
+profile.render(false, View.BRIEF, Set.of(), Filter.NONE, Sort.by("wall.mean", "own.calls"));
+Profile.diff(before, after, false, View.BRIEF, Set.of(), Filter.NONE, Sort.by("change(wall.time)"));
+```
+
+The largest is always first. The first table is a tree, so a sort puts the ops under one parent op in order, and the op that
+ran most often may still be deep in some branch. `render(wallFlat = true)` prints that table **without the tree**: one row
+for each op, summed over every place it ran in. With a sort it ranks all your ops:
+
+**Kotlin**
+```kotlin
+profile.render(sort = Sort.by("wall.executions"), wallFlat = true)
+```
+
+**Java**
+```java
+profile.render(false, View.BRIEF, Set.of(), Filter.NONE, Sort.by("wall.executions"), true);
+```
+
+There is an example in [docs/report.md](docs/report.md#the-flat-wall-table).
 
 ## Parallelism
 
@@ -1046,7 +1097,7 @@ Requests still open at `stop()` are left out of their ops' figures, and a warnin
 normal: a few open requests among thousands change nothing. Only one session can run at a time.
 
 The labels stay in the code. Without a session there is no sampler and no report, but each label still costs up to what
-[What it costs](#what-it-costs) says: about 1 ns for a fine one, about 50 ns for a coarse one.
+[What it costs](#what-it-costs) says: under 2 ns for a fine one, about 50 ns for a coarse one.
 
 ### Saving runs
 
@@ -1225,9 +1276,9 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
 
 | what | costs about | limit by design |
 |---|---|---|
-| a fine label, a call | 1 ns, in Java 1.5 ns | 2.5 ns |
+| a fine label, a call | 1.6 ns | 2.5 ns |
 | a fine label with `times = n` | the same as one call | |
-| `enterFine` and `exitFine` | 3 ns | |
+| `enterFine` and `exitFine` | 3.5 ns | |
 | a coarse label, an execution | 45-55 ns and 72 bytes | 100 ns |
 | ... with `Allocated` | 33 ns more | 36 ns |
 | ... for each registered fine label | 0.1-0.4 ns more | 0.6 ns |
@@ -1245,7 +1296,7 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
   each 1 ms tick. If it cannot keep up, the ticks get longer, and the `Sampling` line shows it. A virtual thread that
   waits costs less: 10,000 of them take about 0.25 ms of a tick. With 100,000 a tick comes about every 6 ms.
 - **A coarse label is mostly two `System.nanoTime()` calls.** Where `nanoTime` is slow, as on some VMs, it costs more.
-- **What it adds to your program** depends on how often a label is entered: a fine label adds about 2% to a 50 ns op.
+- **What it adds to your program** depends on how often a label is entered: a fine label adds about 3% to a 50 ns op.
   The report says so when the labels may add more than 1% to the work inside them. That is not an error. With many ops
   of about 50 ns you will see it even if they follow the recommended length.
 
@@ -1265,7 +1316,7 @@ Measured on a recent CPU with turbo on. With turbo off, the labels cost about 2.
   can give wrong figures without a word, see [From Java](#from-java).
 - **From Java 24 on it needs a flag** to tell a virtual thread that runs from one that waits for a free core, see [Virtual
   threads](#virtual-threads).
-- **It has limits:** 256 fine ops, 64 coarse ops, 1,024 platform threads at once and about a million virtual ones. The
+- **It has limits:** 256 fine ops, followed 7 deep inside each other, 64 coarse ops, 1,024 platform threads at once and about a million virtual ones. The
   report says so when a thread was left out.
 - **On macOS it does not record the CPU clock,** because that needs root. On Windows and Linux it does.
 - **GraalVM Native Image is not supported.** GraalVM as an ordinary JVM is fine.
@@ -1329,7 +1380,9 @@ The options go before `render` or `diff`, in any order:
 |---|---|
 | `--view brief\|full` | the [view](#brief-and-full-view), brief by default |
 | `--lens concurrency\|parallelism\|memory\|latency` | opens a [lens](#lenses); repeat it for each lens |
-| `--filter "wall >= 100ms"` | shows only some [rows](#filtering-rows); repeat it for each condition |
+| `--filter "wall.time >= 100ms"` | shows only some [rows](#filtering-rows); repeat it for each condition |
+| `--sort wall.mean` | [sorts](#sorting-rows) a table; once for each table |
+| `--wall-flat` | the first table [without the tree](#sorting-rows), one row for each op |
 | `--unicode` | prints [Unicode symbols](#unicode-output) |
 
 ### Unicode output
@@ -1393,9 +1446,10 @@ Close an op the way you opened it: an `exit` inside the `op { }` block of the sa
 | call | what it does |
 |---|---|
 | `Profile.load(folder)` | reads all runs of a folder |
-| `profile.render([unicode, view, lenses, filter])` | the report, as text |
-| `Profile.diff(before, after[, unicode, view, lenses, filter])` | the diff, as text |
-| `Filter.of("wall >= 100ms", ...)` | a [filter](#filtering-rows) of one or more conditions |
+| `profile.render([unicode, view, lenses, filter, sort, wallFlat])` | the report, as text |
+| `Profile.diff(before, after[, unicode, view, lenses, filter, sort, wallFlat])` | the diff, as text |
+| `Filter.of("wall.time >= 100ms", ...)` | a [filter](#filtering-rows) of one or more conditions |
+| `Sort.by("wall.mean", ...)` | a [sort](#sorting-rows), one key for each table |
 
 ### Words
 
@@ -1430,8 +1484,8 @@ Every column of the report is explained in [docs/report.md](docs/report.md).
 - **wall table, own table** - see [The two tables](#the-two-tables).
 - **basis** - the columns that are always there: time, share, how many times, the cost of one.
 - **lens** - more columns, for one kind of problem. See [Lenses](#lenses).
-- **view, filter** - which columns and which rows you see. See [Brief and full view](#brief-and-full-view) and
-  [Filtering rows](#filtering-rows).
+- **view, filter, sort** - which columns and which rows you see, and in which order. See [Brief and full view](#brief-and-full-view),
+  [Filtering rows](#filtering-rows) and [Sorting rows](#sorting-rows).
 - **warning, failure** - a figure may be off; the run is no result. See [Warnings and failed
   runs](#warnings-and-failed-runs).
 

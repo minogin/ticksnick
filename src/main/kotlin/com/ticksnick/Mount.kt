@@ -35,7 +35,7 @@ internal class Frame {
      * The fine label the thread showed as the strand came on: none, unless a fine op was open across
      * the switch, which fails the run. Put back as it comes off, so the strand below goes on as it was.
      */
-    @JvmField var savedCurrent: Int = NO_OP
+    @JvmField var savedCurrent: Long = NO_PATH
 
     /** Times it was put on again while on top, `mount` inside `mount`: each comes off before it does. */
     @JvmField var remounts: Int = 0
@@ -82,10 +82,10 @@ internal fun OpSlot.mount(c: Strand): Boolean {
     flushCounts(callsIn())
     // A fine op stays in one strand: one open here would have [c]'s work billed to it. It is shown
     // again when [c] comes off.
-    val fine = getOpaque()
-    if (fine != NO_OP) {
-        Profiler.failFineSwitch(Profiler.nameOf(fine), c.describe())
-        setOpaque(NO_OP)
+    val fine = pathOpaque()
+    if (fine != NO_PATH) {
+        Profiler.failFineSwitch(Profiler.nameOf(innermostOf(fine)), c.describe())
+        setPath(NO_PATH)
     }
     pushFrame(c, fine)
     setContextOpaque(c)
@@ -184,11 +184,11 @@ internal fun OpSlot.takeOff(c: Strand) {
     }
     // A `mount()` inside the block was never unmounted: taken off too.
     if (f < top) Profiler.failMountLeftOn(c, context)
-    if (depth > frame.savedDepth || getOpaque() != frame.savedCurrent) {
+    if (depth > frame.savedDepth || pathOpaque() != frame.savedCurrent) {
         // Closed here, on the thread that opened it; its `exit` elsewhere finds nothing open, and is ignored.
         if (depth > frame.savedDepth) Profiler.failLeftOpen(Profiler.nameOf(enteredAt(depth - 1)), "`unmount()`", "exitFine")
         else Profiler.failFineLeft(Profiler.nameOf(getOpaque()))
-        setOpaque(frame.savedCurrent)
+        setPath(frame.savedCurrent)
         depth = frame.savedDepth
     }
     flushCounts(callsIn())
@@ -220,7 +220,7 @@ private fun Strand.letGo(slot: OpSlot) {
 }
 
 /** Saves this thread's fine depth, and the fine label it showed, as [c] comes on. */
-private fun OpSlot.pushFrame(c: Strand, fine: Int) {
+private fun OpSlot.pushFrame(c: Strand, fine: Long) {
     if (frameCount == frames.size) frames = frames.copyOf(frameCount * 2)
     val f = frames[frameCount] ?: Frame().also { frames[frameCount] = it }
     f.context = c

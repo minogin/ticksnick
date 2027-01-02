@@ -21,13 +21,18 @@ private fun keysUnder(
     tables: List<Table>, view: View, lenses: Set<Lens>, rowKeys: List<Key>, grouped: Boolean, more: Map<Column, String>,
     diff: DiffText?,
 ): List<String> {
-    val columns = shownIn(view, diff?.allColumns ?: tables.single().columns, lenses)
+    val columns = shownIn(view, diff?.allColumns ?: tables.single().columns, lenses, diff?.asked ?: tables.single().asked)
+    val flat = tables.any { it.flat }
     val blocks = buildList {
         add("Figures" to figureKeys(tables, columns.filter { diff == null || diff.showsSides(it) }, view))
         if (diff != null) add("Changes" to changeKeys(diff.changes(), view, tables.all { it.runs > 1 }))
         add("Rows" to rowKeys + (if (diff == null) presentKeys(tables.single()) else listOfNotNull(diff.runsShown()?.let { Key(it, "how many runs of each side have the row; its figures come from them") })))
         fun keys(of: List<Column>) = of.flatMap { c ->
-            listOfNotNull(Key(c.name, c.meaning + more[c].orEmpty()), rootShareKey(tables).takeIf { c === PARENT_SHARE })
+            if (flat && c === PARENT_SHARE) listOfNotNull(rootShareKey(tables))
+            else listOfNotNull(
+                Key(c.name, (if (flat && c === EXECUTIONS) "how many times the op ran" else c.meaning) + more[c].orEmpty()),
+                rootShareKey(tables).takeIf { c === PARENT_SHARE },
+            )
         }
         if (grouped) for (covers in Covers.entries) add("Columns, ${covers.title}" to keys(columns.filter { it.covers == covers }))
         else add("Columns" to keys(columns))
@@ -96,11 +101,11 @@ private fun presentKeys(table: Table): List<Key> =
         Key("(${it.present} of ${table.runs} runs)", "only these runs have the row, and its figures come from them")
     })
 
-/** `% root`, where the block under the wall table shows it: past a fork no op has a share of its root op. */
+/** `% root`, where the block under the wall table or the flat one shows it: past a fork no op has a share of its root op. */
 private fun rootShareKey(tables: List<Table>): Key? {
-    if (tables.none { t -> t.shared.any { it.figures[PARENT_SHARE] != null } }) return null
-    val root = tables.flatMap { t -> t.rows.map { it.name } }.distinct().singleOrNull()
-    return Key(ROOT_SHARE, "under \"Under multiple parents\": the op's share of the Wall of " + (root?.let { "its root op, $it" } ?: "all root ops together"))
+    if (tables.none { t -> (if (t.flat) t.rows else t.shared).any { it.figures[PARENT_SHARE] != null } }) return null
+    val root = tables.flatMap { t -> t.flatRoots ?: t.rows.map { it.name } }.distinct().singleOrNull()
+    return Key(ROOT_SHARE, (if (tables.any { it.flat }) "" else "under \"Under multiple parents\": ") + "the op's share of the Wall of " + (root?.let { "its root op, $it" } ?: "all root ops together"))
 }
 
 /** The list under a report's wall table. */
@@ -111,6 +116,13 @@ internal fun wallKeys(diff: DiffText, view: View, lenses: Set<Lens>): List<Strin
 
 private fun wallKeys(tables: List<Table>, view: View, lenses: Set<Lens>, diff: DiffText?): List<String> {
     val all = tables.flatMap { it.allRows() }
+    if (tables.any { it.flat }) {
+        val rows = buildList {
+            if (all.any { !it.own }) add(Key("op", "a coarse op"))
+            if (all.any { it.own }) add(Key("$SPLIT_MARK op", "a fine op: Executions counts its calls, and its times are sampled"))
+        }
+        return keysUnder(tables, view, lenses, rows, grouped = true, more = emptyMap(), diff)
+    }
     // A run saved without own time: its - rows are the op's samples split by label, and nothing else.
     val split = tables.filter { it.splitLeaves }.flatMap { it.allRows() }
     val measured = tables.filter { !it.splitLeaves }.flatMap { it.allRows() }
@@ -119,7 +131,8 @@ private fun wallKeys(tables: List<Table>, view: View, lenses: Set<Lens>, diff: D
         if (all.any { r -> r.children.any { !it.own && !it.forked } }) add(Key("op", "a child coarse op: it runs inside the op above it"))
         if (split.any { it.own && !it.forked }) add(Key("$SPLIT_MARK op", "the time of the op above it, split by the innermost fine op"))
         else if (measured.any { it.own && !it.forked && it.name !in SAMPLED_ROWS })
-            add(Key("$SPLIT_MARK op", "a child fine op: Executions counts its calls, and its times are sampled"))
+            add(Key("$SPLIT_MARK op", "a child fine op: Executions counts its calls, and its times are sampled" +
+                    if (measured.any { r -> r.own && r.children.isNotEmpty() }) ". Inside another fine op its calls are not counted apart" else ""))
         if (all.any { it.forked && !(it.own && it.name == UNLABELLED_ROW) }) add(Key("$FORK_MARK op", "a fork: it runs beside the op above it, so it has no ${PARENT_SHARE.name}"))
         if (all.any { it.forked && it.own && it.name == UNLABELLED_ROW })
             add(Key("$FORK_MARK $UNLABELLED_ROW", "a fork's work in no op: your code you can label, or a library's"))
@@ -144,7 +157,15 @@ private fun ownKeys(tables: List<Table>, view: View, lenses: Set<Lens>, noise: S
     val all = tables.flatMap { it.rows }
     if (all.isEmpty()) return emptyList()
     val rows = buildList {
-        if (all.any { it.coarse }) add(Key("op$STAR", "a coarse op: only its own time; its whole time is in the wall table above"))
+        if (all.any { it.starred }) add(
+            Key(
+                "op$STAR", when {
+                    all.none { it.outer } -> "a coarse op"
+                    all.none { it.coarse } -> "a fine op with others inside it"
+                    else -> "a coarse op, or a fine op with others inside it"
+                } + ": only its own time; its whole time is in the wall table above"
+            )
+        )
         if (all.any { it.name == Run.NO_OPERATION }) add(Key(Run.NO_OPERATION, "the time of known threads in no op"))
     }
     return keysUnder(tables, view, lenses, rows, grouped = false, more = mapOf(LONG_TIME to noise), diff)

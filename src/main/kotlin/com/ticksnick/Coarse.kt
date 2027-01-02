@@ -542,6 +542,12 @@ internal class CoarsePath(
     @JvmField var forkFineRunning: LongArray? = null
     @JvmField var forkCalls: LongArray? = null
     /**
+     * The samples of [ownFine] and of [forkFine] again, by the whole path of fine ops they were in and not its innermost
+     * op alone: [NEST_FIELDS] a path, by its id in [FinePaths]. An op's time with the fine ops inside it is only here.
+     */
+    @JvmField var nested: LongArray? = null
+    @JvmField var forkNested: LongArray? = null
+    /**
      * Pause time in this path's own time, its executions' summed: every pause, on each execution that was the
      * innermost of its strand then, on a thread or on none. [pausedNanos] has its child ops' pauses too, and counts a
      * pause once however many executions it stopped.
@@ -670,6 +676,8 @@ internal class CoarsePath(
         forkFineCovered = added(forkFineCovered, o.forkFineCovered)
         forkFineRunning = added(forkFineRunning, o.forkFineRunning)
         forkCalls = added(forkCalls, o.forkCalls)
+        nested = addedLonger(nested, o.nested)
+        forkNested = addedLonger(forkNested, o.forkNested)
         val ocalls = o.calls
         if (ocalls != null) {
             val f = calls ?: LongArray(MAX_OPERATIONS).also { calls = it }
@@ -690,6 +698,14 @@ internal class CoarsePath(
         if (other == null) return mine
         val f = mine ?: LongArray(other.size)
         for (i in f.indices) f[i] += other[i]
+        return f
+    }
+
+    /** As [added], for arrays that grew apart: the longer one's length. */
+    private fun addedLonger(mine: LongArray?, other: LongArray?): LongArray? {
+        if (other == null) return mine
+        val f = if (mine == null) LongArray(other.size) else if (mine.size < other.size) mine.copyOf(other.size) else mine
+        for (i in other.indices) f[i] += other[i]
         return f
     }
 
@@ -720,6 +736,9 @@ internal class CoarsePath(
         forkFineCovered?.fill(0L)
         forkFineRunning?.fill(0L)
         forkCalls?.fill(0L)
+        // Dropped, not cleared: a path's id is the session's.
+        nested = null
+        forkNested = null
         ownPausedNanos = 0
         pausedNanos = 0
         slowNanos?.fill(0L)

@@ -59,6 +59,7 @@ class LoadAheadTest {
     private val work = Profiler.registerCoarse("la-work")
     private val query = Profiler.registerCoarse("la-query")
     private val step = Profiler.registerFine("la-step")
+    private val part = Profiler.registerFine("la-part")
 
     @Volatile
     private var sink: Long = 0
@@ -73,6 +74,8 @@ class LoadAheadTest {
     private fun program() {
         op(batch) {
             op(work) { op(step) { spin(PART_MS) } }
+            op(work) { op(step) { op(part) { spin(PART_MS) } } }
+            strand().mount { op(step) { op(part) { spin(PART_MS) } } }
             enterFine(step)
             spin(1)
             exitFine(step)

@@ -100,8 +100,9 @@ fun exit(op: CoarseOp, key: Any? = null) {
  */
 fun enterFine(op: FineOp, times: Int = 1) {
     val s = Profiler.slot()
-    s.pushEntered(op.id, s.getOpaque())
-    s.setOpaque(op.id)
+    val prev = s.pathOpaque()
+    s.pushEntered(op.id, prev)
+    s.setPath(finePath(prev, op.id))
     // One unit takes the plain count, which writes nothing for batches.
     if (times == 1) s.count(op.id) else s.count(op.id, times)
 }
@@ -128,14 +129,11 @@ fun exitFine(op: FineOp) {
     val id = op.id
     val current = s.getOpaque()
     val top = s.depth - 1
-    val st = s.fineStack
-    // The common case in one pass: the op is what the thread is in, and the last `enterFine` opened it. One
-    // read of the stack's top serves both halves: the op entered, low, and what came before it, high.
-    val e = if (top >= 0) st[top] else -1L
-    if (current != id || e.toInt() != id) {
+    // The common case in one pass: the op is what the thread is in, and the last `enterFine` opened it.
+    if (current != id || top < 0 || s.enteredAt(top) != id) {
         Profiler.fineExitRare(s, id, current)
         return
     }
     s.depth = top
-    s.setOpaque((e ushr 32).toInt())
+    s.setPath(s.prevAt(top))
 }

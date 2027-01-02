@@ -63,6 +63,9 @@ private const val FINE_KEY = MAX_COARSE_TYPES
 /** Where the fine labels of forks start among them: see [Sampler.countFork]. */
 private const val FORK_FINE_KEY = FINE_KEY + MAX_OPERATIONS + 1
 
+/** Where the paths of fine ops of forks start among them, two keys a path: at it or deeper, and at it alone. See [Sampler.countPath]. */
+private const val FORK_PATH_KEY = FORK_FINE_KEY + MAX_OPERATIONS + 1
+
 /** The parent key of a root execution in that table: roots share it, so they count against each other. */
 private val ROOT = Any()
 
@@ -150,6 +153,15 @@ internal class Sampler(
      * threads. Separating on-a-core from preempted needs the per-thread duty cycle.
      */
     internal val waitingHits = LongArray(MAX_OPERATIONS)
+
+    /** The paths of fine ops the samples were in. */
+    internal val paths = FinePaths()
+
+    /** Samples inside an operation that caught another one inside it, once each: with its own, its whole time. */
+    internal val outerHits = LongArray(MAX_OPERATIONS)
+
+    /** Samples of a path as deep as a slot holds, by the outermost op in it: an op around that one may be missing. */
+    internal val cutHits = LongArray(MAX_OPERATIONS)
 
     /**
      * Hits that were both stuck and waiting — a long execution caught with its thread parked.
@@ -413,19 +425,19 @@ internal class Sampler(
 
     /**
      * Counts [q] of [p]'s time as its own, [p] the innermost execution on this thread then: by type, and on its
-     * path by fine label [fine] if its work is its own, on [strand]. Returns [q] if it was its own work under no
+     * path by fine label [fine] and [path] of fine ops, -1 for none, if its work is its own, on [strand]. Returns [q] if it was its own work under no
      * fine label, the time it takes out of no op; else 0.
      */
-    private fun ownTime(p: Execution, strand: Strand?, fine: Int, noFine: Boolean, waiting: Boolean, q: Long): Long {
+    private fun ownTime(p: Execution, strand: Strand?, fine: Int, path: Int, waiting: Boolean, q: Long): Long {
         val t = p.type
         coarseHits[t] += q
         if (!waiting) coarseRunningHits[t] += q
         val mine = p.ownsWorkOn(strand)
         val node = p.path
         if (node != null) {
-            if (mine) countOwn(p, node, fine, !waiting, q) else countFork(p, node, fine, !waiting, q)
+            if (mine) countOwn(p, node, fine, path, !waiting, q) else countFork(p, node, fine, path, !waiting, q)
         }
-        if (!noFine || !mine) return 0
+        if (path >= 0 || !mine) return 0
         coarseSelfHits[t] += q
         if (!waiting) coarseSelfRunningHits[t] += q
         if (coarseSelfSeenAt[t] != ticks) {
@@ -665,7 +677,7 @@ internal class Sampler(
             val node = x.path
             if (clOn[i]) {
                 val own = cx - closedUnder(x, k, true, clS[i])
-                if (own > 0) closedMine += ownTime(x, x.context, fine, true, waiting, own)
+                if (own > 0) closedMine += ownTime(x, x.context, fine, -1, waiting, own)
                 if (node != null) {
                     node.inclusiveHits += cx
                     if (!waiting) node.runningInclusiveHits += cx
@@ -705,7 +717,7 @@ internal class Sampler(
      * One sample of fine label [f] in [ctx]'s own time, on its path [node], its thread [running] or not. See
      * `CoarsePath.ownFine`.
      */
-    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, running: Boolean, w: Long) {
+    private fun countOwn(ctx: Execution, node: CoarsePath, f: Int, path: Int, running: Boolean, w: Long) {
         val own = node.ownFine ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFine = it }
         own[f] += w
         if (running) (node.ownFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineRunning = it })[f] += w
@@ -714,13 +726,58 @@ internal class Sampler(
             val covered = node.ownFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.ownFineCovered = it }
             covered[f] += more
         }
+        if (path >= 0) node.nested = countPath(node.nested, path, running, w, more, null)
+    }
+
+    /**
+     * One sample of [path] in [into], on it alone and on every path around it. [covered] is what it adds to the time an
+     * execution was in it: the same for each, an execution's own strand being on one thread; for forks of [forksOf],
+     * several of which can be in one op at once, it is asked for each.
+     */
+    private fun countPath(into: LongArray?, path: Int, running: Boolean, w: Long, covered: Long, forksOf: Execution?): LongArray {
+        // A path's id is above those around it, so there is room for them too.
+        val need = (path + 1) * NEST_FIELDS
+        val a = if (into == null) LongArray(maxOf(need, 8 * NEST_FIELDS)) else if (into.size < need) into.copyOf(maxOf(need, 2 * into.size)) else into
+        val at = path * NEST_FIELDS
+        a[at + NEST_OWN_HITS] += w
+        a[at + NEST_OWN_COVERED] += if (forksOf == null) covered else widen(forksOf, FORK_PATH_KEY + 2 * path + 1, w)
+        if (running) a[at + NEST_OWN_RUNNING] += w
+        var p = path
+        while (p >= 0) {
+            val i = p * NEST_FIELDS
+            a[i + NEST_HITS] += w
+            a[i + NEST_COVERED] += if (forksOf == null) covered else widen(forksOf, FORK_PATH_KEY + 2 * p, w)
+            if (running) a[i + NEST_RUNNING] += w
+            p = paths.parentOf(p)
+        }
+        return a
+    }
+
+    /** One sample of [path] for the ops around its innermost, each once: see [outerHits]. */
+    private fun countOuter(path: Long, w: Long) {
+        var rest = path ushr PATH_BITS
+        var above = 1
+        while (rest != NO_PATH) {
+            val op = innermostOf(rest)
+            var seen = false
+            var inner = path
+            for (i in 0 until above) {
+                if (innermostOf(inner) == op) seen = true
+                inner = inner ushr PATH_BITS
+            }
+            if (!seen) outerHits[op] += w
+            rest = rest ushr PATH_BITS
+            above++
+        }
+        val cut = outermostOfFull(path)
+        if (cut >= 0) cutHits[cut] += w
     }
 
     /**
      * One sample of fine label [f], or of no op, on a fork of [ctx] with no coarse op of its own open, its thread [running] or not:
      * beside [ctx], on its path [node]. See `CoarsePath.forkFine`.
      */
-    private fun countFork(ctx: Execution, node: CoarsePath, f: Int, running: Boolean, w: Long) {
+    private fun countFork(ctx: Execution, node: CoarsePath, f: Int, path: Int, running: Boolean, w: Long) {
         val fork = node.forkFine ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFine = it }
         fork[f] += w
         if (running) (node.forkFineRunning ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFineRunning = it })[f] += w
@@ -729,6 +786,7 @@ internal class Sampler(
             val covered = node.forkFineCovered ?: LongArray(MAX_OPERATIONS + 1).also { node.forkFineCovered = it }
             covered[f] += more
         }
+        if (path >= 0) node.forkNested = countPath(node.forkNested, path, running, w, 0, ctx)
     }
 
     /** The pause this tick is charged, and the latest an execution can have begun and still been open through it. */
@@ -891,7 +949,7 @@ internal class Sampler(
     private var asked = arrayOfNulls<OpSlot>(0)
     private var askedThread = arrayOfNulls<Thread>(0)
     private var askedAt = IntArray(0)
-    private var askedFine = IntArray(0)
+    private var askedFine = LongArray(0)
     private var askedContext = arrayOfNulls<Strand>(0)
     private var askedTop = arrayOfNulls<Execution>(0)
     private var askedWhole = BooleanArray(0)
@@ -966,7 +1024,7 @@ internal class Sampler(
                 blocked = on && wait && owner.state != State.RUNNABLE
                 val context = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
                 askedAt[i] = before
-                askedFine[i] = s.getOpaque()
+                askedFine[i] = s.pathOpaque() and PATH_ALL
                 askedContext[i] = context
                 askedTop[i] = Strand.INNERMOST.getOpaque(context) as Execution?
                 VarHandle.loadLoadFence()
@@ -989,11 +1047,11 @@ internal class Sampler(
      * its slot. Only for one in its own work: a strand mounted on it can be changed from another thread.
      */
     private fun stillWaits(i: Int, s: OpSlot, owner: Thread): Boolean {
-        if (!waits[i] || askedFine[i] >= 0 || askedContext[i] !== s.own) return false
+        if (!waits[i] || askedFine[i] != NO_PATH || askedContext[i] !== s.own) return false
         val state = owner.state
         if (state == State.RUNNABLE || state == State.TERMINATED) return false
         if (tellsPlatformThread && hasPlatformThread(owner)) return false
-        return s.changesAcquire() == askedAt[i] && s.getOpaque() == askedFine[i]
+        return s.changesAcquire() == askedAt[i] && (s.pathOpaque() and PATH_ALL) == askedFine[i]
     }
 
     /**
@@ -1022,7 +1080,7 @@ internal class Sampler(
                     c = on
                     top = x
                     // One that is ready waits for a core, and not for anything the fine op does.
-                    if (askedFine[i] >= 0 && waits[i]) countFineOff(x, askedFine[i])
+                    if (askedFine[i] != NO_PATH && waits[i]) countFineOff(x, innermostOf(askedFine[i]))
                 }
             }
             if (old != null && old !== c) {
@@ -1795,7 +1853,7 @@ internal class Sampler(
                 // apart, a thread caught in a label could close the label and its coarse execution
                 // before the second read, and the sample would land in the parent's own time, where
                 // the label never ran. See OpSlot.executionChanges.
-                var pairedFine = NO_OP
+                var pairedFine = NO_PATH
                 var pairedExecution: Execution? = null
                 // The strand the thread is in: its innermost execution is this context's own, or the one it borrowed.
                 var pairedContext: Strand? = null
@@ -1811,7 +1869,7 @@ internal class Sampler(
                 } else for (attempt in 0 until PAIR_READ_TRIES) {
                     val before = s.changesAcquire()
                     pairedBefore = before
-                    pairedFine = s.getOpaque()
+                    pairedFine = s.pathOpaque() and PATH_ALL
                     // Its top strand, unless another thread has taken it: then what it ran below it.
                     pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
                     pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
@@ -1824,7 +1882,9 @@ internal class Sampler(
                 // A fine label read once is always a real instant, so the fine half of an unpaired
                 // sample still counts; only its coarse half, which could be torn, is left out.
                 if (!paired) unpairedSamples++
-                val c = pairedFine
+                val c = innermostOf(pairedFine)
+                val pathId = paths.idOf(pairedFine)
+                if (pairedFine > PATH_MASK) countOuter(pairedFine, w)
                 counters[if (c < 0) NO_OP_INDEX else c] += w
 
                 // Carried down to the long-execution test below, so that a hit which is both long
@@ -1921,8 +1981,8 @@ internal class Sampler(
                         // The fine label read is the innermost's: a parent's own part of a late tick, the moments
                         // none of its children was open, goes under no label (see creditClosed).
                         if (own > 0 && !stale) {
-                            mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, c < 0, waiting, own)
-                            else ownTime(p, pairedContext, NO_OP_INDEX, true, waiting, own)
+                            mineSelf += if (p === ctx) ownTime(p, pairedContext, fine, pathId, waiting, own)
+                            else ownTime(p, pairedContext, NO_OP_INDEX, -1, waiting, own)
                         }
                         below = wq
                         inCoarse = wq

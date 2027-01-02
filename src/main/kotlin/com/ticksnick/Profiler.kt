@@ -75,7 +75,7 @@ internal const val MAX_SPAN_DEPTH = 64
  */
 private val LOAD_AHEAD = listOf(
     "Execution", "OffMark", "FineScope", "PathIds", "CoarseKt", "PrimitivesKt", "MountKt", "SamplerKt", "DutyKt",
-    "SlotTable", "CoarseTree", "DutyCycle\$FirstSight", "JitClock", "StrandScope", "Strand\$CloseWhenDone", "Sampler\$WhenMappings",
+    "SlotTable", "CoarseTree", "DutyCycle\$FirstSight", "JitClock", "StrandScope", "Strand\$CloseWhenDone", "Sampler\$WhenMappings", "FinePaths", "FinePathsKt",
 )
 
 /**
@@ -102,9 +102,9 @@ private fun loadAhead() {
 }
 
 /**
- * One thread's slot: the id of the operation that thread is currently inside.
+ * One thread's slot: the fine operations that thread is currently inside, one in another. See [PATH_BITS].
  *
- * The padding is not decoration. A slot is a 12-byte header plus a 4-byte field, so four of them
+ * The padding is not decoration. A slot is a 12-byte header plus an 8-byte field, so several of them
  * would share a 64-byte cache line, and every worker's write would invalidate its neighbours'
  * copies on other cores — tens of nanoseconds against operations that last twenty. Since all
  * slots have identical layout, the distance between two slots' `current` fields is exactly the
@@ -150,7 +150,7 @@ internal class OpSlot(
      * side.
      */
     @JvmField
-    var current: Int = NO_OP
+    var current: Long = NO_PATH
 
     /**
      * The owning thread, as an id rather than a reference — a reference would keep a dead thread
@@ -382,29 +382,29 @@ internal class OpSlot(
      * the number of fine ops placed by hand and not yet closed, which is what makes it a balance check
      * rather than a general call-depth counter.
      *
-     * One long a level: the op entered in the low half ([enteredAt]), what the thread was inside before it in
-     * the high half ([prevAt]) - under a lexical `op` inside, not the op left open: one array, and one store
-     * a level. A plain array with a single writer. It grows when full, so a balanced recursion of any depth
+     * Two longs a level: the op entered ([enteredAt]), and the path the thread was inside before it ([prevAt]) -
+     * under a lexical `op` inside, not the op left open. A plain array with a single writer. It grows when full, so a balanced recursion of any depth
      * unwinds exactly: the copy is on the 65th level and never again on the common path.
      */
     @JvmField
-    var fineStack = if (light) NO_COUNTS else LongArray(MAX_SPAN_DEPTH)
+    var fineStack = if (light) NO_COUNTS else LongArray(2 * MAX_SPAN_DEPTH)
 
     @JvmField
     var depth: Int = 0
 
     /** The fine op `enterFine` opened at level [i] of [fineStack]. */
-    fun enteredAt(i: Int): Int = fineStack[i].toInt()
+    fun enteredAt(i: Int): Int = fineStack[2 * i].toInt()
 
     /** What the thread was inside before the `enterFine` at level [i] of [fineStack]. */
-    fun prevAt(i: Int): Int = (fineStack[i] ushr 32).toInt()
+    fun prevAt(i: Int): Long = fineStack[2 * i + 1]
 
     /** Pushes the fine op [id] opened by `enterFine`, with [prev], what the thread was inside before it. */
-    fun pushEntered(id: Int, prev: Int) {
+    fun pushEntered(id: Int, prev: Long) {
         val d = depth
         var st = fineStack
-        if (d == st.size) st = st.copyOf(maxOf(d * 2, 4)).also { fineStack = it }
-        st[d] = (prev.toLong() shl 32) or (id.toLong() and 0xffffffffL)
+        if (2 * d == st.size) st = st.copyOf(maxOf(4 * d, 8)).also { fineStack = it }
+        st[2 * d] = id.toLong()
+        st[2 * d + 1] = prev
         depth = d + 1
     }
 
@@ -773,7 +773,7 @@ internal class OpSlot(
          */
         @JvmStatic
         val CURRENT: VarHandle =
-            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "current", Int::class.javaPrimitiveType)
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "current", Long::class.javaPrimitiveType)
 
         /**
          * For the sampler's read of somebody else's call counter. The owner keeps writing a plain
@@ -841,13 +841,36 @@ internal class OpSlot(
     }
 }
 
-/** Marks this thread as inside operation [id]. No fence — see [OpSlot.current]. */
-@PublishedApi
-internal fun OpSlot.setOpaque(id: Int) = OpSlot.CURRENT.setOpaque(this, id)
+/**
+ * The fine ops a thread is inside, one in another, as one long: [PATH_BITS] an op, the innermost lowest, each its id
+ * plus 1, and 0 for none. So the hook tells the sampler the whole path in the one store it makes anyway, and leaving
+ * an op puts back the path before it. It holds [PATH_OPS]; deeper than that the outermost ones drop out.
+ */
+internal const val PATH_BITS = 9
+internal const val PATH_OPS = 7
+internal const val PATH_MASK = (1L shl PATH_BITS) - 1
 
-/** Reads the slot as the sampler does: no fence, possibly a few nanoseconds stale. */
+/** The path of a thread in no fine op. */
+internal const val NO_PATH = 0L
+
+/** The path inside op [id], entered in [prev]: see [PATH_BITS]. */
 @PublishedApi
-internal fun OpSlot.getOpaque(): Int = OpSlot.CURRENT.getOpaque(this) as Int
+internal fun finePath(prev: Long, id: Int): Long = (prev shl PATH_BITS) or (id + 1).toLong()
+
+/** The innermost op of [path], or [NO_OP]. */
+internal fun innermostOf(path: Long): Int = (path and PATH_MASK).toInt() - 1
+
+/** Marks this thread as inside [path]. No fence — see [OpSlot.current]. */
+@PublishedApi
+internal fun OpSlot.setPath(path: Long) = OpSlot.CURRENT.setOpaque(this, path)
+
+/** Reads the path as the sampler does: no fence, possibly a few nanoseconds stale. */
+@PublishedApi
+internal fun OpSlot.pathOpaque(): Long = OpSlot.CURRENT.getOpaque(this) as Long
+
+/** The innermost fine op the thread is inside, or [NO_OP]. */
+@PublishedApi
+internal fun OpSlot.getOpaque(): Int = innermostOf(pathOpaque())
 
 /** How many times this thread has entered [id], read from another thread. See [OpSlot.COUNTS]. */
 internal fun OpSlot.countOpaque(id: Int): Long {
@@ -1474,8 +1497,8 @@ object Profiler {
     fun fine(op: FineOp, times: Int = 1): FineScope {
         val s = slot()
         val id = op.id
-        val prev = s.getOpaque()
-        s.setOpaque(id)
+        val prev = s.pathOpaque()
+        s.setPath(finePath(prev, id))
         // After the label, as in `op(op) { }`: the increment is billed to the op, not to the caller.
         if (times == 1) s.count(id) else s.count(id, times)
         return FineScope(s, id, prev)
@@ -1537,7 +1560,7 @@ object Profiler {
         }
         if (current != id) fineClosedWrong(s, id, current)
         else fail(crossedMessage(nameOf(id), nameOf(id), fine = true))
-        s.setOpaque(if (s.depth > 0) s.prevAt(--s.depth) else NO_OP)
+        s.setPath(if (s.depth > 0) s.prevAt(--s.depth) else NO_PATH)
     }
 
     /**
@@ -1753,7 +1776,7 @@ object Profiler {
             s.setExecutionOpaque(e)
         }
         if (s.depth > base) {
-            s.setOpaque(s.prevAt(base))
+            s.setPath(s.prevAt(base))
             s.depth = base
         }
         // Fatal. Resetting the slot stops the leak spreading, but it cannot give back the samples
@@ -1788,7 +1811,7 @@ object Profiler {
     private fun fineOpenIn(id: Int): String? {
         var found: String? = null
         forEachSlot { s ->
-            if (found == null && (s.getOpaque() == id || (0 until minOf(s.depth, s.fineStack.size)).any { s.enteredAt(it) == id })) {
+            if (found == null && (s.getOpaque() == id || (0 until minOf(s.depth, s.fineStack.size / 2)).any { s.enteredAt(it) == id })) {
                 found = s.own.describe()
             }
         }
@@ -1865,7 +1888,7 @@ object Profiler {
     /** The labels [openSpans] counts, by name. */
     internal fun openSpanNames(): List<String> {
         val names = java.util.TreeSet<String>()
-        forEachSlot { s -> for (i in 0 until minOf(s.depth, s.fineStack.size)) names += nameOf(s.enteredAt(i)) }
+        forEachSlot { s -> for (i in 0 until minOf(s.depth, s.fineStack.size / 2)) names += nameOf(s.enteredAt(i)) }
         return names.toList()
     }
 
@@ -2077,12 +2100,16 @@ object Profiler {
         // Both ends or neither: a clock that could not be read at one of them has no difference.
         val gcAtStop = GcPauseClock.pauseNanos()
         val gcNanos = if (gcAtStart < 0 || gcAtStop < 0) -1L else gcAtStop - gcAtStart
+        val finePaths = s.paths.table()
         val stats = (0 until registeredCount()).map { id ->
             OperationStat(
                 id, nameOf(id), s.counters[id], s.sessionCalls(id), s.stuckHits[id], s.stuckInstances[id],
                 s.waitingHits[id], s.stuckWaitingHits[id], s.activeTicks[id],
                 s.peakInside[id],
                 entries = s.sessionCalls(id) - s.sessionBatchExcess(id),
+                outerHits = s.outerHits[id],
+                // Alone, a path that deep is a recursive op's; an op seen inside another has lost that one here.
+                cutHits = if (finePaths.inside(id)) s.cutHits[id] else 0L,
                 longestStuckTicks = s.longestStuckTicks[id],
                 stuckRuns = LongArray(STUCK_BUCKETS) { s.stuckRunHist[id * STUCK_BUCKETS + it] },
             )
@@ -2118,6 +2145,9 @@ object Profiler {
                 staleHits = s.coarseStaleHits[t],
             )
         }
+        // With no fine op inside another, the figures by innermost op say it all.
+        fun nestOf(a: LongArray?): LongArray =
+            if (finePaths.size == 0 || a == null) LongArray(0) else a.copyOf(finePaths.size * NEST_FIELDS)
         fun nodeOf(n: CoarsePath): CoarseNode = CoarseNode(
             type = n.type,
             name = coarseNameOf(n.type) + (if (n.past) ", deeper than $MAX_COARSE_DEPTH, not followed" else ""),
@@ -2135,6 +2165,7 @@ object Profiler {
             forkFine = n.forkFine ?: LongArray(0), forkFineCovered = n.forkFineCovered ?: LongArray(0),
             forkFineRunning = n.forkFineRunning ?: LongArray(if (n.forkFine == null) 0 else MAX_OPERATIONS + 1), forkCalls = n.forkCalls ?: LongArray(0),
             ownPausedNanos = n.ownPausedNanos, fineOff = n.fineOff ?: LongArray(0),
+            nested = nestOf(n.nested), forkNested = nestOf(n.forkNested),
             allocated = n.allocated.coerceAtLeast(0L),
             allocatedUnknown = n.allocatedUnknown,
             fine = n.fine ?: LongArray(MAX_OPERATIONS + 1),
@@ -2164,6 +2195,7 @@ object Profiler {
             coarseSampleHits = s.coarseSampleHits,
             pause = pauses,
             coarseTree = coarseTree,
+            finePaths = finePaths,
             clock = clockTrace,
             bodyNanos = bodyTrace.nanos,
             nanoTimeBodies = bodyTrace.nanoTimeBodies,

@@ -177,6 +177,14 @@ internal object RunStore {
             line(k + "peakInside", o.peakInside)
             line(k + "longestStuckTicks", o.longestStuckTicks)
             sparse(k + "stuckRuns", o.stuckRuns)
+            // Only for an op with fine ops seen inside it.
+            if (o.outerHits > 0) line(k + "outerHits", o.outerHits)
+            if (o.cutHits > 0) line(k + "cutHits", o.cutHits)
+        }
+        // Only where a fine op was seen inside another.
+        if (p.finePaths.size > 0) {
+            line("finePaths.ops", p.finePaths.ops.joinToString(" "))
+            line("finePaths.parents", p.finePaths.parents.joinToString(" "))
         }
 
         line("coarse", p.coarse.size)
@@ -242,6 +250,8 @@ internal object RunStore {
             if (n.forkFineCovered.isNotEmpty()) sparse(k + "forkFineCovered", n.forkFineCovered)
             if (n.forkFineRunning.isNotEmpty()) sparse(k + "forkFineRunning", n.forkFineRunning)
             if (n.forkCalls.isNotEmpty()) sparse(k + "forkCalls", n.forkCalls)
+            if (n.nested.isNotEmpty()) sparse(k + "nested", n.nested)
+            if (n.forkNested.isNotEmpty()) sparse(k + "forkNested", n.forkNested)
             if (n.ownPausedNanos > 0) line(k + "ownPausedNanos", n.ownPausedNanos)
             // Only where a virtual thread waited inside a fine op.
             if (n.fineOff.any { it > 0 }) sparse(k + "fineOff", n.fineOff)
@@ -354,7 +364,14 @@ internal object RunStore {
                 longestStuckTicks = long(k + "longestStuckTicks"),
                 entries = m[k + "entries"]?.toLong() ?: -1,
                 stuckRuns = sparse(k + "stuckRuns", STUCK_BUCKETS),
+                // Optional: an op without them had no other seen inside it.
+                outerHits = m[k + "outerHits"]?.toLong() ?: 0L, cutHits = m[k + "cutHits"]?.toLong() ?: 0L,
             )
+        }
+        // Optional: without them no fine op was seen inside another.
+        val finePaths = if ("finePaths.ops" !in m) FinePathTable.NONE else {
+            fun ints(key: String) = str(key).split(' ').map { it.toInt() }.toIntArray()
+            FinePathTable(ints("finePaths.ops"), ints("finePaths.parents"))
         }
         val coarse = (0 until int("coarse")).map { i ->
             val k = "coarse.$i."
@@ -404,6 +421,8 @@ internal object RunStore {
                 forkFineCovered = if (k + "forkFineCovered" in m) sparse(k + "forkFineCovered", MAX_OPERATIONS + 1) else LongArray(0),
                 forkFineRunning = if (k + "forkFineRunning" in m) sparse(k + "forkFineRunning", MAX_OPERATIONS + 1) else LongArray(0),
                 forkCalls = if (k + "forkCalls" in m) sparse(k + "forkCalls", MAX_OPERATIONS) else LongArray(0),
+                nested = if (k + "nested" in m) sparse(k + "nested", finePaths.size * NEST_FIELDS) else LongArray(0),
+                forkNested = if (k + "forkNested" in m) sparse(k + "forkNested", finePaths.size * NEST_FIELDS) else LongArray(0),
                 ownPausedNanos = m[k + "ownPausedNanos"]?.toLong() ?: 0L,
                 fineOff = if (k + "fineOff" in m) sparse(k + "fineOff", MAX_OPERATIONS + 1) else LongArray(0),
                 // Optional: only a session that counted them has any.
@@ -420,7 +439,7 @@ internal object RunStore {
         val tree = (childrenOf[-1] ?: emptyList<Int>()).map { build(it) }
 
         return Run(
-            operations = operations, idleHits = long("idleHits"), ticks = long("ticks"),
+            operations = operations, finePaths = finePaths, idleHits = long("idleHits"), ticks = long("ticks"),
             samplingSpanNanos = long("samplingSpanNanos"), durationNanos = long("durationNanos"),
             threads = int("threads"), duty = duty, failure = text("failure") ?: leftOpenFailure(int("imbalances")), imbalances = int("imbalances"),
             stateSampled = bool("stateSampled"), idleWaitingHits = long("idleWaitingHits"),

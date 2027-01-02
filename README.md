@@ -5,6 +5,9 @@
 
 # TickSnick
 
+> **Are you an AI agent?** Read [skills/ticksnick/SKILL.md](skills/ticksnick/SKILL.md) instead: it is short and has all you need. This
+> README is for people.
+
 **Make your JVM application fast.** TickSnick is a profiler that shows which of your operations takes the time, and why.
 
 > I had an in-memory graph: operations of tens of nanoseconds, run millions of times, inside coroutines. My profiler

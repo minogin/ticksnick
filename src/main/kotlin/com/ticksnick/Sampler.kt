@@ -1800,6 +1800,54 @@ internal class Sampler(
     /** Made with the sampler: a lambda made in [loop] defines its class at the first tick after start, in the session. */
     private val pauseClock: () -> Long = { GcPauseClock.pauseNanos() }
 
+    /** What the photograph found of each platform thread this tick, by slot index. See [photograph]. */
+    private var shotOf = arrayOfNulls<OpSlot>(64)
+    private var shotAt = IntArray(64)
+    private var shotPath = LongArray(64)
+    private var shotStrand = arrayOfNulls<Strand>(64)
+    private var shotTop = arrayOfNulls<Execution>(64)
+    private var shotWaits = BooleanArray(64)
+
+    /**
+     * Reads what each platform thread is in, before the walk counts any of it, so that all of them are of nearly one
+     * moment. The walk is no moment: it takes up to a microsecond a thread, and writes to what the other threads read as
+     * they open an op, so it holds them up just as it comes to them. It reads only what the thread keeps itself, the same
+     * whatever the thread does: a strand was written by other cores, and a wait for it would fall on threads in one alone.
+     */
+    private fun photograph(ceiling: Int) {
+        if (shotOf.size < ceiling) {
+            val n = maxOf(ceiling, shotOf.size * 2)
+            shotOf = arrayOfNulls(n)
+            shotAt = IntArray(n)
+            shotPath = LongArray(n)
+            shotStrand = arrayOfNulls(n)
+            shotTop = arrayOfNulls(n)
+            shotWaits = BooleanArray(n)
+        }
+        for (i in 0 until ceiling) {
+            shotOf[i] = null
+            val s = Profiler.slotAt(i) ?: continue
+            val own = s.own
+            for (attempt in 0 until PAIR_READ_TRIES) {
+                val before = s.changesAcquire()
+                val path = s.pathOpaque()
+                val strand = OpSlot.CONTEXT.getOpaque(s) as Strand
+                val inOwn = Strand.INNERMOST.getOpaque(own) as Execution?
+                val inStrand = OpSlot.INSIDE.getOpaque(s) as Execution?
+                val waits = sampleState && s.thread.get()?.let { it.state != State.RUNNABLE } ?: false
+                VarHandle.loadLoadFence()
+                if (s.changesOpaque() != before) continue
+                shotOf[i] = s
+                shotAt[i] = before
+                shotPath[i] = path and PATH_ALL
+                shotStrand[i] = strand
+                shotTop[i] = if (strand === own) inOwn else inStrand
+                shotWaits[i] = waits
+                break
+            }
+        }
+    }
+
     /** A tick at which more threads ran or were ready than there are cores for: see [shortNanos]. */
     private fun countShort(w: Long) {
         unsureNanos += w
@@ -1878,6 +1926,7 @@ internal class Sampler(
             // already-large run() costs more than the lambda saves - measured at 2.7x the walk.
             val ceiling = if (sampleState && virtualN > 0) MAX_SLOTS + virtualN else Profiler.slotCeiling()
             if (!sampleState) fitSlots(ceiling)
+            photograph(min(ceiling, Profiler.platformCeiling()))
             for (i in 0 until ceiling) {
                 val v = if (sampleState) i - MAX_SLOTS else -1
                 if (v >= 0) {
@@ -1911,6 +1960,7 @@ internal class Sampler(
                 // The strand the thread is in: its innermost execution is this context's own, or the one it borrowed.
                 var pairedContext: Strand? = null
                 var paired = false
+                var fromShot = false
                 // The count of changes the chain was read at: an execution closed after it is in the chain.
                 var pairedBefore = 0
                 if (v >= 0 && askedWhole[v]) {
@@ -1919,17 +1969,36 @@ internal class Sampler(
                     pairedContext = askedContext[v]
                     pairedExecution = askedTop[v]
                     paired = true
-                } else for (attempt in 0 until PAIR_READ_TRIES) {
-                    val before = s.changesAcquire()
-                    pairedBefore = before
-                    pairedFine = s.pathOpaque() and PATH_ALL
-                    // Its top strand, unless another thread has taken it: then what it ran below it.
-                    pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
-                    pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
-                    VarHandle.loadLoadFence()
-                    if (s.changesOpaque() == before) {
-                        paired = true
-                        break
+                } else {
+                    // The strand itself is read now: it may have changed hands or been stepped on from another thread. If this
+                    // thread has moved on since the photograph, the photograph is the sample.
+                    val shot = i < shotOf.size && shotOf[i] === s
+                    for (attempt in 0 until PAIR_READ_TRIES) {
+                        val before = s.changesAcquire()
+                        if (shot && before != shotAt[i]) {
+                            val c = shotStrand[i]!!
+                            val on = if (c === s.own) null else Strand.ON.getOpaque(c)
+                            if (on == null || on === s) {
+                                pairedBefore = shotAt[i]
+                                pairedFine = shotPath[i]
+                                pairedContext = c
+                                pairedExecution = shotTop[i]
+                                paired = true
+                                fromShot = true
+                                break
+                            }
+                        }
+                        pairedBefore = before
+                        pairedFine = if (shot && before == shotAt[i]) shotPath[i] else s.pathOpaque() and PATH_ALL
+                        // Its top strand, unless another thread has taken it: then what it ran below it.
+                        pairedContext = s.sampledContext(OpSlot.CONTEXT.getOpaque(s) as Strand)
+                        pairedExecution = Strand.INNERMOST.getOpaque(pairedContext) as Execution?
+                        VarHandle.loadLoadFence()
+                        if (s.changesOpaque() == before) {
+                            paired = true
+                            fromShot = shot && before == shotAt[i]
+                            break
+                        }
                     }
                 }
                 // A fine label read once is always a real instant, so the fine half of an unpaired
@@ -1950,7 +2019,7 @@ internal class Sampler(
                 // The thread stopping the session waits here for this last tick: it ran until it asked.
                 // A virtual thread here was on a platform thread when [followVirtual] read it, which said if it waited there.
                 val waiting = sampleState && owner !== stopping &&
-                        (if (v >= 0) pinned[v] === s else owner.state != State.RUNNABLE)
+                        (if (v >= 0) pinned[v] === s else if (fromShot) shotWaits[i] else owner.state != State.RUNNABLE)
                 if (c >= 0) {
                     // Once per operation per tick, not once per slot: this counts the operation's
                     // wall-clock footprint, which is the same whether one thread was inside it or

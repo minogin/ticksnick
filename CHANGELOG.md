@@ -20,6 +20,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
   its lens is closed.
 - **The report says when threads had to wait for a core:** the `Cores` line gives the share of the time, and a warning names the ops, from 5% on.
   Threads that wait for a reply, a lock or a sleep want no core and do not count.
+- **Tasks of a few microseconds on several threads are sampled right.** Their time in the own table read up to a fifth too low, and ops that
+  never overlap could show a `Concurrent` of up to 2, and a `Wall` too small by as much. All threads are now read at nearly one moment.
 - `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
   0.11.0 must be compiled again.
 

@@ -834,6 +834,11 @@ internal class OpSlot(
         val LATE_READ: VarHandle =
             MethodHandles.lookup().findVarHandle(OpSlot::class.java, "lateRead", Long::class.javaPrimitiveType)
 
+        /** [insideStrand], for the thread and for the sampler. */
+        @JvmStatic
+        val INSIDE: VarHandle =
+            MethodHandles.lookup().findVarHandle(OpSlot::class.java, "insideStrand", Execution::class.java)
+
         /** The count of execution changes. Static final for the same constant-folding reason as [CURRENT]. */
         @JvmStatic
         val CHANGES: VarHandle =
@@ -908,7 +913,7 @@ internal fun OpSlot.setExecutionOpaque(ctx: Execution?) {
     VarHandle.storeStoreFence()
     val c = context
     Strand.INNERMOST.setOpaque(c, ctx)
-    if (c.kind == MADE) insideStrand = ctx
+    if (c.kind == MADE) OpSlot.INSIDE.setOpaque(this, ctx)
 }
 
 /**
@@ -926,7 +931,7 @@ internal fun OpSlot.setContextOpaque(c: Strand) {
     OpSlot.CHANGES.setRelease(this, executionChanges + 1)
     VarHandle.storeStoreFence()
     OpSlot.CONTEXT.setOpaque(this, c)
-    insideStrand = if (c.kind == MADE) Strand.INNERMOST.getOpaque(c) as Execution? else null
+    OpSlot.INSIDE.setOpaque(this, if (c.kind == MADE) Strand.INNERMOST.getOpaque(c) as Execution? else null)
 }
 
 /** The count of execution changes, read by the sampler before the pair. See [OpSlot.executionChanges]. */

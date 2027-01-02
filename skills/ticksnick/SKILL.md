@@ -31,9 +31,12 @@ Ops nest: coarse in coarse, fine in coarse, fine in fine. A coarse op inside a f
 | coarse op | `try (var c = Profiler.coarse(LOAD)) { ... }` | `op(LOAD) { ... }` |
 | fine op | `try (var f = Profiler.fine(FIND)) { ... }` | `op(FIND) { ... }` |
 | a loop of n ops too short for a label each | `try (var f = Profiler.fine(FIND, n)) { loop }` | `op(FIND, times = n) { loop }` |
-| count without timing: how often a branch was taken | `Profiler.enterFine(EMPTY); Profiler.exitFine(EMPTY);`, for n at once `enterFine(EMPTY, n)`; read `Calls` | `enterFine(EMPTY)`, `exitFine(EMPTY)` |
+| count without timing: how often a branch was taken | `try (var f = Profiler.fine(TAKEN)) { }`, for n at once `Profiler.fine(TAKEN, n)`; read `Calls` | `op(TAKEN) { }`, `op(TAKEN, times = n) { }` |
 | start and end in different methods | `Profiler.enterCoarse(LOAD)`, `Profiler.exitCoarse(LOAD)`; `enterFine`, `exitFine` | `enter(LOAD)`, `exit(LOAD)`; `enterFine`, `exitFine` |
 | name the slowest executions | `Profiler.coarse(LOAD, key)` | `op(LOAD, key = { id }) { ... }` |
+
+`enterFine` and `exitFine` cost twice what the block does, and are for a start and an end in different methods. If the code inside declares a variable that is
+needed after it, declare it before the block. For a coarse op both forms cost the same.
 
 In Java both handles are `int`: a fine handle given to a coarse call is not noticed and gives false figures.
 

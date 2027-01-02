@@ -683,6 +683,9 @@ try (var b = Profiler.coarse(BATCH)) {
 A **strand** ties the task to the op that started it. Call `strand()` on the thread that is inside that op, and make one
 for each task. That is all you need here. What a strand is, and what else it can do, is in [Concurrency](#concurrency).
 
+**If the thread that hands the tasks out does some of them itself,** give those a strand too. Otherwise its tasks are inside
+`batch`, and the tasks of the other threads are beside it.
+
 If each task runs on a virtual thread of its own, you need no `strand()` at all: see [Virtual threads](#virtual-threads).
 
 ### Child ops and forks
@@ -700,25 +703,30 @@ A task is not a [child op](#ops-inside-ops) but a **fork**: it runs beside the o
 This is the example above, with 1,000 chunks on a pool of 4 threads. Processing a chunk uses a cache behind a lock:
 
 ```text
--------------------------------+--------+----------+-------------------------+--------+----------------------------------
-NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |            Parallelism
-Op                             | Wall v | % parent | Executions   Per parent |   Mean | Thread load   [Running   Blocked]
--------------------------------+--------+----------+-------------------------+--------+----------------------------------
-batch                          |  1.52s |          |          1              |  1.52s |         5.0        3.0        2.0
-  - unlabelled                 |  1.52s |     100% |                         |        |         1.0      <0.01        1.0
-  > process chunk              |  1.52s |          |      1,000        1,000 | 6.06ms |         4.0        3.0        1.0
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------------------------------
+NESTED WALL TIME               |  Time  |  Share   |          Work           |  Cost  |                          Parallelism
+Op                             | Wall v | % parent | Executions   Per parent |   Mean | Thread load   [Running   Blocked]   Fork work   Busiest thread
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------------------------------
+batch                          |  1.53s |          |          1              |  1.53s |         5.0        3.0        2.0       6.08s            1.52s
+  - unlabelled                 |  1.53s |     100% |                         |        |         1.0      <0.01        1.0
+  > process chunk              |  1.53s |          |      1,000        1,000 | 6.08ms |         4.0        3.0        1.0
     - unlabelled               |  1.52s |     100% |                         |        |         1.0        0.7        0.3
-  > unlabelled                 | 5.41ms |          |                         |        |         1.0        1.0        0.0
--------------------------------+--------+----------+-------------------------+--------+----------------------------------
+  > unlabelled                 | 8.30ms |          |                         |        |         1.0        1.0        0.0
+-------------------------------+--------+----------+-------------------------+--------+---------------------------------------------------------------
 ```
 
 - **`Thread load`** is how many threads were inside the op at once, on average, for one execution of the op above it. A
   row marked `-` counts them for one execution of its own op. `Running` and `Blocked` split it.
-- **`Wall` is 1.52 s for 1,000 chunks of 6.06 ms,** because four of them ran at a time.
+- **`Wall` is 1.53 s for 1,000 chunks of 6.08 ms,** because four of them ran at a time.
 - **`process chunk` has 4.0 threads, but only 3.0 of them run.** One of the four is always blocked: it waits for the
   lock. A larger pool would not help here, a better cache would.
 - **`batch` has one thread more,** its own. It is blocked the whole time, because it waits for the tasks.
+- **`Fork work` and `Busiest thread` say how the work was shared out.** The tasks took 6.08 s in all, which is 1.52 s for each
+  of 4 threads, and the busiest thread had just that: an even share. Were it 3 s, the others would have waited for it.
 - **`>` marks the tasks,** the forks of `batch`.
+
+The lens adds columns to the second table too: `Running time` and `Blocked time` split an op's `Thread-time`. To see first
+what keeps the processors busy, sort by `own.runningTime`.
 
 ## Concurrency
 
@@ -732,7 +740,8 @@ call, the JVM says that it runs. So `Waiting` does not show this wait. Label the
 
 ### What a strand is
 
-Take a server with two requests. Thread A sends a query for each of them. The replies arrive later, on thread B:
+A **strand** is a logical thread: one line of work, done step by step. Take a server with two requests. Thread A sends a
+query for each of them. The replies arrive later, on thread B:
 
 ```text
 thread A     [1 sends] [2 sends]
@@ -743,20 +752,25 @@ request 2              [ sends ]...... waits ........[ reply ]
 ```
 
 The threads see four pieces of work that have nothing to do with each other. You see two requests, each with a
-beginning, a wait and an end. TickSnick calls such a line of work a **strand**: things that happen one after another and
-belong together, on whatever thread they run. Some examples:
+beginning, a wait and an end. Each request is a strand.
 
-- **A task in a pool** is a strand. It runs on one thread, beside the code that started it.
-- **A virtual thread** is a strand. It may wait many times, and continue on another platform thread each time.
-- **An async request** is a strand. It starts on one thread, waits on none, and goes on where the reply arrives.
-- **A coroutine** is a strand. It may suspend many times, and continue on another thread each time.
+Often a line of work is simply what one thread does, and then there is nothing to mark: every thread has a strand of its
+own. You need `strand()` where the two are not the same:
 
-So a strand is not a thread. One thread works on many strands, one after another, and one strand can move over many
-threads.
+| what your program does | what you do |
+|---|---|
+| one thread does one request, from start to end | nothing |
+| a background thread works off its own queue, and nobody waits for it | nothing, label what it does |
+| each task has a virtual thread of its own | nothing, see [Virtual threads](#virtual-threads) |
+| coroutines | nothing but the setup of `ticksnick-co`, see [Coroutines](#coroutines) |
+| an op cuts its work into tasks for a pool | a strand for each task, see [Tasks started inside an op](#tasks-started-inside-an-op) |
+| a request is sent on one thread, and its reply comes on another | a strand for each request, see [Async calls](#async-calls) |
+| one thread does many jobs in turn, a step of each | a strand for each job, see [Jobs that take turns](#jobs-that-take-turns-on-one-thread) |
 
-TickSnick sees two kinds of strand by itself: [virtual threads](#virtual-threads), and [coroutines](#coroutines) with
-`ticksnick-co`.
-Everywhere else you mark them:
+How many threads there are does not matter: one thread can work on many strands in turn, and one strand can move over
+many threads.
+
+To mark a strand:
 
 1. **Make** a strand **in the caller**, before you hand the work over: `val s = strand()`. It remembers the coarse op
    the caller is in, and the report shows its work under that op. **Do not make it inside the task or the callback:**
@@ -845,6 +859,45 @@ request.opAsync(QUERY) { client.send(query) }
 ```java
 request.opAsync(QUERY, () -> client.send(query));
 ```
+
+### Jobs that take turns on one thread
+
+An event loop does a step of one job, then a step of another. Each job is a strand. Open its op when the job starts, mount
+the strand for each step, and close the op when the job ends:
+
+**Kotlin**
+```kotlin
+job.strand = strand(null)                 // null: the job is under no op
+job.strand.open(JOB)
+
+job.strand.mount { op(STEP) { job.step() } }    // on the loop's thread, for each step
+
+job.strand.close(JOB)
+```
+
+**Java**
+```java
+job.strand = Profiler.strand(null);       // null: the job is under no op
+job.strand.open(JOB);
+
+try (var m = job.strand.mount(); var s = Profiler.coarse(STEP)) {    // on the loop's thread, for each step
+    job.step();
+}
+
+job.strand.close(JOB);
+```
+
+Here 40 jobs have 5 steps each:
+
+```text
+Op                             | Wall v | % parent | Executions   Per parent |   Mean
+-------------------------------+--------+----------+-------------------------+-------
+job                            |  201ms |          |         40              |  182ms
+  - off thread                 |  196ms |      97% |                         |
+  step                         | 5.55ms |       3% |        200            5 | 1.00ms
+```
+
+A job has 5 ms of work and takes 182 ms: the rest of the time the thread was busy with the other jobs.
 
 ### Virtual threads
 
@@ -1466,7 +1519,7 @@ Every column of the report is explained in [docs/report.md](docs/report.md).
 - **parent op, child op, fork** - see [Child ops and forks](#child-ops-and-forks). A fork's **origin** is the op that
   started it.
 - **root op** - an op inside no other op.
-- **strand** - work that belongs together, on whatever thread it runs. See [What a strand is](#what-a-strand-is).
+- **strand** - a logical thread: one line of work, done step by step, on whatever threads it runs. See [What a strand is](#what-a-strand-is).
 
 **Time**
 - **wall time** - time as a clock on the wall measures it. **Active time** - wall time without the pauses.

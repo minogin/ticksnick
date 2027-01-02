@@ -18,6 +18,8 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 - **A filter takes every column of both tables,** and its key names the table: `own.calls >= 1000`, `wall.p99 >= 5ms`. **`wall >= 100ms` is
   now `wall.time >= 100ms`, and `change(wall)` is `change(wall.time)`**; the old ones are refused, with a hint. A filter's column is shown even if
   its lens is closed.
+- **The report says when threads had to wait for a core:** the `Cores` line gives the share of the time, and a warning names the ops, from 5% on.
+  Threads that wait for a reply, a lock or a sleep want no core and do not count.
 - `Profile.render` and `Profile.diff` have two more parameters, `sort` and `wallFlat`. Java callers are unaffected; Kotlin code compiled against
   0.11.0 must be compiled again.
 

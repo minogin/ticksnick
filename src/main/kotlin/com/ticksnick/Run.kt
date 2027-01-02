@@ -1079,6 +1079,8 @@ class Run internal constructor(
      */
     internal val virtualRunHits: Long = 0,
     internal val virtualReadyHits: Long = 0,
+    /** When the sampled threads were more than the cores they can have; null where it was not counted. */
+    internal val coreShortage: CoreShortage? = null,
     /**
      * Coarse labels opened at the top of a kotlinx pool thread in coroutines TickSnick does not follow:
      * their figures are right, but each sits at the top instead of under the label that started its
@@ -1875,6 +1877,10 @@ class Run internal constructor(
         }
     }
 
+    /** The share of the sampled time when threads waited for a core; NaN where it was not counted. */
+    internal val shortOfCores: Double
+        get() = if (coreShortage == null || sampledNanos <= 0) Double.NaN else coreShortage.nanos.toDouble() / sampledNanos
+
     /**
      * Every warning of the report, for its `WARNINGS` section right under the first line (see
      * [warningsSection]).
@@ -1931,6 +1937,14 @@ class Run internal constructor(
                     words(code(contradicted.name)),
                 )
             )
+            coreShortage?.takeIf { shortOfCores >= SHORT_OF_CORES_MIN_SHARE }?.let { c ->
+                add(
+                    Warning(
+                        Kind.CORES_SHORT, figure(shortOfCores, ::shareText),
+                        figure(c.threadNanos.toDouble() / c.nanos) { fixed(it, 0) }, words(c.cores.toString()), note(codeList(c.topOps())),
+                    )
+                )
+            }
             addAll(clock.warnings())
             hookCost()?.let { h ->
                 add(Warning(Kind.HOOKS_COST, words(h.top?.let(::code) ?: ""), figure(h.share, ::shareText), figure(h.wallShare, ::shareText)))

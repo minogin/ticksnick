@@ -70,7 +70,7 @@ val ownJvm = listOf(
     "com/ticksnick/JavaCallerTest*", "com/ticksnick/CallsPerParentTest*", "com/ticksnick/AllocationsTest*", "com/ticksnick/ContextTest*",
     "com/ticksnick/ParallelismLensTest*", "com/ticksnick/StrandCasesTest*", "com/ticksnick/LoadAheadTest*", "com/ticksnick/VirtualThreadTest*", "com/ticksnick/FirstOpTest*",
     "com/ticksnick/SameProgramTest*", "com/ticksnick/RandomProgramTest*", "com/ticksnick/MistakesTest*", "com/ticksnick/SessionEdgesTest*",
-    "com/ticksnick/HttpServerTest*", "com/ticksnick/SoakTest*",
+    "com/ticksnick/HttpServerTest*", "com/ticksnick/SoakTest*", "com/ticksnick/CoreShortageTest*",
 )
 
 val ownJvmTest by tasks.registering(Test::class) {

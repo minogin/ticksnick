@@ -2182,6 +2182,11 @@ object Profiler {
             untrackedSlots = (untrackedSlots() - untrackedAtStart).coerceAtLeast(0),
             virtualRunHits = s.virtualRunHits,
             virtualReadyHits = s.virtualReadyHits,
+            coreShortage = if (!s.sampleState) null else CoreShortage(
+                s.coresForThreads, s.shortNanos, s.shortThreadNanos,
+                s.shortByOp.indices.filter { s.shortByOp[it] > 0 }
+                    .associate { (if (it < MAX_OPERATIONS) nameOf(it) else coarseNameOf(it - MAX_OPERATIONS)) to s.shortByOp[it] },
+            ),
             unfollowedRoots = unfollowedRoots.get() - unfollowedAtStart,
             unfollowedRootName = unfollowedFirst.takeIf { it >= 0 }?.let { coarseNameOf(it) },
             unfollowedRootOthers = unfollowedOthers,

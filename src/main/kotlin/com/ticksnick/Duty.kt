@@ -1001,6 +1001,29 @@ internal class Duty internal constructor(
     }
 }
 
+/** From this share of the run on, a shortage of cores is a warning: a shorter one moves no figure a reader acts on. */
+internal const val SHORT_OF_CORES_MIN_SHARE = 0.05
+
+/** How often a shortage seen in the threads' states is held against the process's CPU time, whose clock may step by 15.6 ms. */
+internal const val SHORT_CHECK_NANOS = 500_000_000L
+
+/** The share of the cores the process must have used for a shortage to be one: not all, since other programs may have had some. */
+internal const val SHORT_MIN_USED = 0.75
+
+/** Whether the process used [cpuNanos] enough for its [processors] to have been busy through [shortNanos]. */
+internal fun coresWereUsed(cpuNanos: Long, shortNanos: Long, processors: Int): Boolean =
+    cpuNanos >= SHORT_MIN_USED * processors * shortNanos
+
+/**
+ * When more of the sampled threads ran or were ready to run than the [cores] they can have: for how long, those
+ * threads' time then, and of it each op's, by the innermost op a thread was in.
+ */
+internal class CoreShortage(val cores: Int, val nanos: Long, val threadNanos: Long, val byOp: Map<String, Long>) {
+    /** The ops the threads were mostly in: the largest few, each with a tenth of the time at least. */
+    fun topOps(): List<String> =
+        byOp.entries.filter { it.value * 10 >= threadNanos }.sortedByDescending { it.value }.take(3).map { it.key }
+}
+
 /** Who had the cores in one run, each figure in cores: the profiled threads, then the rest and its parts. NaN [jit] where it was not read. */
 internal class Cores(
     val processors: Int, val profiled: Double, val gc: Double, val gcInPauses: Double, val sampler: Double, val jit: Double,

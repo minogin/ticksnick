@@ -312,7 +312,10 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
     private fun over(f: (Run) -> Double) = Estimate(runs.map(f))
 
     /** Who had the cores, the mean of the runs that read it. */
-    internal fun coresText(): String? = coresLine(runs.mapNotNull { it.duty.cores() })
+    internal fun coresText(): String? = coresLine(runs.mapNotNull { it.duty.cores() })?.let { line ->
+        val short = runs.map { it.shortOfCores }.filter { !it.isNaN() }
+        if (short.isEmpty()) line else "$line; threads waited for a core ${shareText(short.average())} of the time"
+    }
 
     /** How often the sampler sampled, at the mean step of the runs. */
     internal fun samplingText(): String? = runs[0].samplingLine(runs.map { it.stepNanos }.average())

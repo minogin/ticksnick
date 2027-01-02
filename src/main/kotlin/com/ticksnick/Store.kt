@@ -72,6 +72,17 @@ internal object RunStore {
             line("virtualRunHits", p.virtualRunHits)
             line("virtualReadyHits", p.virtualReadyHits)
         }
+        // Only when counted; a file without them says nothing of it.
+        p.coreShortage?.let { c ->
+            line("short.cores", c.cores)
+            line("short.nanos", c.nanos)
+            line("short.threadNanos", c.threadNanos)
+            line("short.ops", c.byOp.size)
+            c.byOp.entries.forEachIndexed { i, (name, nanos) ->
+                text("short.op.$i.name", name)
+                text("short.op.$i.value", nanos.toString())
+            }
+        }
         line("unfollowedRoots", p.unfollowedRoots)
         text("unfollowedRootName", p.unfollowedRootName)
         line("unfollowedRootOthers", p.unfollowedRootOthers)
@@ -448,6 +459,12 @@ internal object RunStore {
             openAtEnd = int("openAtEnd"), untrackedSlots = int("untrackedSlots"), reclaimedSlots = int("reclaimedSlots"),
             virtualRunHits = m["virtualRunHits"]?.toLong() ?: 0L,
             virtualReadyHits = m["virtualReadyHits"]?.toLong() ?: 0L,
+            coreShortage = m["short.cores"]?.let { cores ->
+                CoreShortage(
+                    cores.toInt(), long("short.nanos"), long("short.threadNanos"),
+                    pairs("short.ops", "short.op").mapValues { it.value.toLong() },
+                )
+            },
             // Absent from a run saved before the warning existed: none counted.
             unfollowedRoots = m["unfollowedRoots"]?.toLong() ?: 0L,
             unfollowedRootName = m["unfollowedRootName"]?.let { unescape(it) },

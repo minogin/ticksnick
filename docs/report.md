@@ -392,6 +392,7 @@ one says what happened and what to do. With several runs, `(2 of 4 runs)` at the
 | `Runs: they differ in ...` | the folder mixes runs with different tags or setup | put them into separate folders |
 | `CPU clock: ran at 155%..216%` | the CPU changed its speed, and the times with it. Shares are still right | turn turbo off, or see [Why several runs](../README.md#why-several-runs) |
 | `CPU clock: not measured` | the system does not give it, as on macOS | compare several runs |
+| `Cores: too few for ...` | more of your threads wanted to run than there are cores, less the one the sampler keeps busy. A thread that waits for a core looks like one that works, so times are too long. Threads that wait for a reply or a lock do not count | run fewer threads, or read only the ops it does not name |
 | `Thread-time%: may be off by up to ...` | some threads that the JVM calls running waited for a free core, or in a native call | run fewer threads, or label the wait. The second line says which |
 | `of its Runnable time was not on a CPU` | the op waits in a native call, such as a socket read | label that call |
 | `Runnable time: not checked against CPU time` | the CPU time could not be read, so `Running` may include waiting | |
@@ -455,7 +456,7 @@ Setup         Java: 21.0.12.1; JVM: OpenJDK 64-Bit Server VM; OS: Windows 11 amd
               run  file                          wall time   CPU clock
               1    2026-12-25T16-17-44.tsr           4.26s        197%
 Wall time     4.26s = 4.22s active + <43ms paused (<1% of the wall time, in 30 pauses, the longest 8.41ms)
-Cores         Of 16 processors, on average 0.92 ran the profiled threads and 1.01 ran everything else: the sampler 0.97, JIT 0.03, GC 0.01 (0.01 of it in pauses)
+Cores         Of 16 processors, on average 0.92 ran the profiled threads and 1.01 ran everything else: the sampler 0.97, JIT 0.03, GC 0.01 (0.01 of it in pauses); threads waited for a core 0% of the time
 Sampling      A sample every 1.0ms. To hold that pace, the sampler occupies one of the 16 processors
 ```
 
@@ -466,7 +467,7 @@ Sampling      A sample every 1.0ms. To hold that pace, the sampler occupies one 
 | `Setup` | what TickSnick read by itself. Where the runs differ, their values |
 | the list of runs | each run's file, wall time and CPU clock. A run that stands out makes every interval wider |
 | `Wall time` | the length of the session: active time, and the time the JVM had stopped every thread |
-| `Cores` | how many cores were busy on average: with the threads that use your labels, and with everything else in the process. Missing in a very short run |
+| `Cores` | how many cores were busy on average: with the threads that use your labels, and with everything else in the process. Then how much of the time more of those threads wanted a core than there were cores for them, so that some waited. Missing in a very short run |
 | `Sampling` | how often samples were taken, and what the sampler needs for that |
 | `Diff` | in a diff, the two folders. The other lines then have both sides, and `Wall time` has `Active` and `Paused` below it |
 

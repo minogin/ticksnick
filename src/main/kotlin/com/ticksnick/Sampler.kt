@@ -935,6 +935,29 @@ internal class Sampler(
     internal var virtualRunHits: Long = 0; private set
     internal var virtualReadyHits: Long = 0; private set
 
+    /** The cores the sampled threads can have: all but the one a spinning sampler keeps busy. */
+    internal val coresForThreads: Int = maxOf(1, Runtime.getRuntime().availableProcessors() - (if (wait == WaitStrategy.SPIN) 1 else 0))
+
+    /**
+     * The time when more of the sampled threads ran or were ready to run than [coresForThreads], so some waited for a
+     * core; those threads' time then, all of it; and the same by the innermost op each was in, the fine ops
+     * first, then the coarse ones from [MAX_OPERATIONS] on.
+     */
+    internal var shortNanos: Long = 0; private set
+    internal var shortThreadNanos: Long = 0; private set
+    internal val shortByOp = LongArray(MAX_OPERATIONS + MAX_COARSE_TYPES)
+
+    /** The op of each thread that ran or was ready this tick, [wantN] of them; -1 in no op. Whether it counts is known after the walk. */
+    private var wantOp = IntArray(64)
+    private var wantN = 0
+
+    /** The shortage seen since [shortFrom], not yet held against the CPU time the process used meanwhile: see [settleShort]. */
+    private var unsureNanos = 0L
+    private var unsureThreadNanos = 0L
+    private val unsureByOp = LongArray(MAX_OPERATIONS + MAX_COARSE_TYPES)
+    private var shortFrom = 0L
+    private var shortCpuFrom = -1L
+
     /** What the tables hold for each of them: its top strand, or its own context, with an execution open. */
     private var awayStrand = arrayOfNulls<Strand>(0)
 
@@ -1777,6 +1800,35 @@ internal class Sampler(
     /** Made with the sampler: a lambda made in [loop] defines its class at the first tick after start, in the session. */
     private val pauseClock: () -> Long = { GcPauseClock.pauseNanos() }
 
+    /** A tick at which more threads ran or were ready than there are cores for: see [shortNanos]. */
+    private fun countShort(w: Long) {
+        unsureNanos += w
+        unsureThreadNanos += wantN * w
+        for (i in 0 until wantN) if (wantOp[i] >= 0) unsureByOp[wantOp[i]] += w
+    }
+
+    /**
+     * Keeps the shortage seen since the last call if the process used the cores meanwhile, and drops it if not. For the
+     * JVM a thread that waits in a native call, such as a socket read, is ready to run: fifty threads that wait for a
+     * database look like fifty that want a core. But those leave the cores idle.
+     */
+    private fun settleShort(now: Long) {
+        val cpu = ProcessCpuClock.cpuNanos()
+        if (unsureNanos > 0) {
+            val used = if (cpu < 0 || shortCpuFrom < 0) Long.MAX_VALUE else cpu - shortCpuFrom
+            if (coresWereUsed(used, unsureNanos, Runtime.getRuntime().availableProcessors())) {
+                shortNanos += unsureNanos
+                shortThreadNanos += unsureThreadNanos
+                for (i in shortByOp.indices) shortByOp[i] += unsureByOp[i]
+            }
+            unsureNanos = 0
+            unsureThreadNanos = 0
+            unsureByOp.fill(0)
+        }
+        shortCpuFrom = cpu
+        shortFrom = now
+    }
+
     private fun loop() {
         // Before the first tick, so that no call is counted whose sample could not have been taken.
         for (id in 0 until MAX_OPERATIONS) callsAtStart[id] = Profiler.callsOf(id)
@@ -1821,6 +1873,7 @@ internal class Sampler(
             // Before the walk, so that it knows what the tables count already.
             followOff()
             var live = 0
+            wantN = 0
             // A plain indexed loop and not forEachSlot: this body is large, and inlining it into an
             // already-large run() costs more than the lambda saves - measured at 2.7x the walk.
             val ceiling = if (sampleState && virtualN > 0) MAX_SLOTS + virtualN else Profiler.slotCeiling()
@@ -1921,6 +1974,10 @@ internal class Sampler(
                 // nothing at all when nobody has placed a coarse label: the field is null and the
                 // branch is perfectly predicted.
                 val ctx = if (paired) pairedExecution else null
+                if (!waiting) {
+                    if (wantN == wantOp.size) wantOp = wantOp.copyOf(wantN * 2)
+                    wantOp[wantN++] = if (c >= 0) c else if (ctx != null) MAX_OPERATIONS + ctx.type else -1
+                }
                 // Once a tick for a strand, though one that moves from thread to thread may be found on two.
                 val strandFirst = paired && pairedContext != null && pairedContext.walkedAt != ticks.toInt()
                 if (strandFirst) pairedContext!!.walkedAt = ticks.toInt()
@@ -2132,6 +2189,10 @@ internal class Sampler(
             if (strayCloses > 0) creditClosed(Profiler.stray, strayCloses, null, waiting = true)
             catchMoves(w)
             countOff(w)
+            if (sampleState) {
+                if (wantN > coresForThreads) countShort(w)
+                if (shortFrom == 0L || now - shortFrom >= SHORT_CHECK_NANOS) settleShort(now)
+            }
             walkNanos += System.nanoTime() - walkStart
             walkVisits += live
             if (live > maxSlots) maxSlots = live
@@ -2162,6 +2223,7 @@ internal class Sampler(
             Profiler.DUE.setOpaque(next)
         }
         Profiler.DUE.setOpaque(Long.MAX_VALUE)
+        if (sampleState) settleShort(System.nanoTime())
         // The tail of the run belongs to the measurement as much as the middle does. Taken here
         // rather than in shutdown() so that it happens on this thread, before the slots go.
         // Settled here whether or not the duty cycle takes a last window, so that the confirmed

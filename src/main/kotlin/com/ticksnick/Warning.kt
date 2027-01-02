@@ -85,6 +85,11 @@ internal enum class Kind(val text: (List<String>) -> String) {
     SAMPLER_LATE({ g ->
         "Sampler: it ran late for ${g[0]}, ${g[1]} of the run, most likely waiting for a free core, so the times below are less exact${sym.dash}leave it a core, run fewer threads"
     }),
+    // From the threads' states at each tick, where the next ones are from their CPU time, a second at a time.
+    CORES_SHORT({ g ->
+        "Cores: too few for ${g[0]} of the time, when ${g[1]} threads on average wanted the ${g[2]} there are for them" +
+                "${if (g[3].isEmpty()) "" else ", mostly in ${g[3]}"}${sym.dash}times then include waiting for a core; run fewer threads"
+    }),
     RUNNABLE_UNCHECKED({ g -> "Runnable time: not checked against CPU time (${g[0]})${sym.dash}it may include threads that waited in native calls" }),
     // A row the CPU time contradicts, with the share of its own Runnable time; or run-wide, where the
     // bound ran out of evidence and the share of all Runnable time inside labels would always be all.

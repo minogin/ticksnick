@@ -4,6 +4,11 @@ Versions 0.1.0 to 0.4.0 are on Maven Central. This file starts with 0.5.0.
 
 ## Unreleased
 
+- **A view for an AI agent:** `--view ai`, `render(view = View.AI)`, the same on `Profile.diff`. Every lens at once, a line an op, each fact
+  by its name, with no tables and no columns left empty. What is small or usual is left out by rules the report says on top. A diff writes
+  only what moved. It is several times shorter than the full view.
+- **A diff no longer calls a change unknown when a figure fell to practically 0:** `Blocked time 5.20s -> <100ms` reads `-96..-100%` and not `?`.
+  One that grew from practically 0 has no percentage.
 - **A fine op with other fine ops inside it shows its whole time,** in the wall table, with a row for each of them under it. So a
   step too short to be coarse has its total. It showed only its own time, and the ops inside it stood beside it. In the own table its
   row is still its own time, and is marked `*`. Nothing changes in the code that labels. Fine ops are followed 7 deep, and a warning

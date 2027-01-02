@@ -15,9 +15,9 @@ internal fun relativeChange(before: Double, after: Double): Double = if (before 
 /**
  * The change of one figure between two profiles: after's mean of its runs minus before's, and the
  * half-width of its 95% interval by Welch's t, which does not assume the two sides spread alike. A
- * side with one run has no spread, so the change has no interval.
+ * side with one run has no spread, so the change has no interval. A side is small by [smallAgainst] its own whole.
  */
-internal class Change(val before: Estimate, val after: Estimate) {
+internal class Change(val before: Estimate, val after: Estimate, private val beforeSmall: Boolean = false, private val afterSmall: Boolean = false) {
     val delta: Double = after.mean - before.mean
 
     private val a = before.variance / before.n
@@ -31,6 +31,16 @@ internal class Change(val before: Estimate, val after: Estimate) {
         a + b == 0.0 -> 0.0
         else -> t95(degrees) * sqrt(a + b)
     }
+
+    /**
+     * Whether a side is not known, and so neither is the change. A small side is: size comes before certainty, and a figure of
+     * practically 0 says enough to tell that seconds of waiting are gone. Two small ones that are not known say nothing.
+     */
+    val unknownSide: Boolean get() =
+        before.unknown() && (!beforeSmall || afterSmall) || after.unknown() && (!afterSmall || beforeSmall)
+
+    /** Whether before is about 0 and not known closer, so that no percentage of it means anything. */
+    val fromAboutZero: Boolean get() = beforeSmall && before.unknown()
 
     val relative: Double get() = relativeChange(before.mean, after.mean)
     val relativeHalf: Double get() = if (before.mean == 0.0) Double.NaN else half / before.mean
@@ -133,20 +143,21 @@ internal class ProfileDiff(
      * the two always agree - and written in both by [Judged.text]. From a before of 0 no percentage: judged on the time.
      */
     private fun header(key: String, b: Estimate, a: Estimate, suffix: String = "", wholes: Pair<Double, Double> = Double.NaN to Double.NaN): HeaderLine {
-        val c = Change(b, a)
+        val c = Change(b, a, b.smallAgainst(wholes.first), a.smallAgainst(wholes.second))
         fun line(absolute: String, relative: String) = HeaderLine(key, side(b, wholes.first), side(a, wholes.second), absolute, relative, suffix)
         // Not knowing a side is not knowing the change.
-        if (b.unknown() || a.unknown()) return line(UNKNOWN, UNKNOWN)
+        if (c.unknownSide) return line(UNKNOWN, UNKNOWN)
         if (b.mean == a.mean) return line("=", "=")
         if (c.half.isNaN()) return line(unjudgedDuration(c.delta), signedPercent(c.relative))
         val r = c.relative * 100
         val h = c.relativeHalf * 100
-        val judged = if (b.mean > 0) Judged(r, h, 100.0) else Judged(c.delta, c.half, 0.0)
+        val percent = b.mean > 0 && !c.fromAboutZero
+        val judged = if (percent) Judged(r, h, 100.0) else Judged(c.delta, c.half, 0.0)
         // Runs that agree on each side give an interval of 0: known exactly, one value with its arrow in either view.
         val exact = c.half == 0.0
         return line(
             judged.text(view, { durationChangeValue(c.delta) }, { if (exact) durationChangeValue(c.delta) else durationChangeRange(c.delta - c.half, c.delta + c.half) }),
-            if (b.mean > 0) judged.text(view, { percentChangeValue(r, "%") }, { if (exact) percentChangeValue(r, "%") else percentChangeRange(maxOf(-100.0, r - h), r + h, "%") }) else "",
+            if (percent) judged.text(view, { percentChangeValue(r, "%") }, { if (exact) percentChangeValue(r, "%") else percentChangeRange(maxOf(-100.0, r - h), r + h, "%") }) else "",
         )
     }
 
@@ -164,7 +175,7 @@ internal class ProfileDiff(
         )
     }
 
-    fun render(): String = buildString {
+    fun render(): String = if (view == View.AI) renderAi() else buildString {
         append(before.failedBanner(named = true, width = width))
         append(after.failedBanner(named = true, width = width))
         appendLine("=".repeat(width))
@@ -222,6 +233,56 @@ internal class ProfileDiff(
         appendLine("=".repeat(width))
     }
 
+    /** The diff as [View.AI] writes it: what moved and the ops around it, the others named. */
+    private fun renderAi(): String = buildString {
+        append(before.failedBanner(named = true, width = FAILED_WIDTH))
+        append(after.failedBanner(named = true, width = FAILED_WIDTH))
+        appendLine("diff: ${before.name} (${before.described()}) ${sym.arrow} ${after.name} (${after.described()})")
+        factsDiffLine(before.tagMaps, after.tagMaps, all = true).takeIf { it.isNotEmpty() }?.let { appendLine("tags: $it") }
+        if (before.setupMaps.isNotEmpty() && after.setupMaps.isNotEmpty())
+            factsDiffLine(before.setupMaps, after.setupMaps, all = false, SETUP_WHEN_ABSENT).takeIf { it.isNotEmpty() }?.let { appendLine("setup: $it") }
+        fun header(name: String, l: HeaderLine) =
+            appendLine("$name: ${l.before} ${sym.arrow} ${l.after}" + listOf(l.absolute, l.relative).filter { it.isNotEmpty() }.distinct().joinToString(", ", " (", ")"))
+        header("wall time", header("", before.wallTime(), after.wallTime()))
+        header("active", header("", before.active(), after.active()))
+        if (before.paused().mean > 0 || after.paused().mean > 0)
+            header("paused", header("", before.paused(), after.paused(), wholes = before.wallTime().mean to after.wallTime().mean))
+        val clocks = clockMean(before) to clockMean(after)
+        if (!clocks.first.isNaN() || !clocks.second.isNaN())
+            appendLine("CPU clock: ${before.runs[0].clock.format(clocks.first)} ${sym.arrow} ${after.runs[0].clock.format(clocks.second)}")
+        before.coresText()?.let { appendLine("cores before: $it") }
+        after.coresText()?.let { appendLine("cores after: $it") }
+        aiWarnings(warnings(ofBefore = false))
+        before.warnings(named = true).let { it.ranked.size + it.always.size }.takeIf { it > 0 }
+            ?.let { appendLine("(${Run.plural(it.toLong(), "warning")} about before: see its own report)") }
+        fewRuns.forEach { appendLine(it) }
+        val ai = AiText(ownColumns + wallColumns)
+        val own = buildString { with(ai) { ownDiffRows(ownFiltered.rows) } }
+        var left = 0
+        val wall = buildString { left = with(ai) { wallDiffRows(wallFiltered.rows) } }
+        // A fine op's total is in the own table; an op timed by its executions has its whole only here.
+        val shared = buildString { left += with(ai) { wallDiffRows(wallFiltered.shared.filter { !it.own }, 1, shared = true) } }
+        appendLine()
+        (AiText.DIFF_LEFT_OUT + ai.meanings()).forEach { appendLine(it) }
+        appendLine()
+        appendLine("OPS: own thread-time, sorted by ${ownSort?.let { sortedText(it) } ?: "the change"}")
+        filterLine(ownFiltered, diff = true, tree = false)?.let { appendLine(it) }
+        sortLine(sort, TableName.OWN_TABLE, ownColumns, diff = true)?.let { appendLine(it) }
+        appendLine("op  time  calls  each")
+        append(own)
+        with(ai) { notShown(0, ownFiltered.notShown) }
+        if (wall.isEmpty() && shared.isEmpty() && left == 0) return@buildString
+        appendLine()
+        appendLine((if (wallFlat) "WALL" else "TREE") + ": wall time with child ops, only what moved and the ops around it")
+        filterLine(wallFiltered, diff = true, tree = !wallFlat)?.let { appendLine(it) }
+        sortLine(sort, TableName.WALL_TABLE, wallColumns, diff = true)?.let { appendLine(it) }
+        appendLine("op  time  executions  mean")
+        append(wall)
+        with(ai) { notShown(0, wallFiltered.notShown) }
+        if (shared.isNotEmpty()) append("$SHARED_HEADING\n$shared")
+        if (left > 0) appendLine("${Run.plural(left.toLong(), "more row")}: not seen to move, not known, or under 1% of the parent op")
+    }
+
     /** A line of the report that is about the run, not the program: one line per side. */
     private fun StringBuilder.bothSides(key: String, b: String?, a: String?) {
         if (b == null && a == null) return
@@ -240,9 +301,10 @@ internal class ProfileDiff(
 
     /**
      * What makes the change mean something other than the code's: printed on top, see [warningsSection].
-     * The diff's own first, then each side's, which name their side: one run on a side is one of them.
+     * The diff's own first, then each side's, which name their side: one run on a side is one of them. Without [ofBefore] those of
+     * before alone are left out.
      */
-    private fun warnings(): Warnings {
+    private fun warnings(ofBefore: Boolean = true): Warnings {
         val own = mutableListOf<Warning>()
         val b = clockMean(before)
         val a = clockMean(after)
@@ -253,7 +315,7 @@ internal class ProfileDiff(
                 figure(maxOf(a, b) / minOf(a, b) - 1, ::shareText),
             )
         own += allocationsWarnings(before.runs, after.runs)
-        val sides = before.warnings(named = true) + after.warnings(named = true)
+        val sides = (if (ofBefore) before.warnings(named = true) else Warnings()) + after.warnings(named = true)
         return Warnings(own.map { it.text() } + sides.ranked, sides.always)
     }
 }

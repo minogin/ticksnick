@@ -16,6 +16,13 @@ enum class View {
 
     /** Every lens and every interval, a diff three lines a row: for a deep look or a presentation. */
     FULL,
+
+    /**
+     * For an AI agent: every lens at once, as text without drawn columns, each fact named on its op's line. What is usual or small
+     * is left out by rules the report says on top, and a diff writes only what moved. A few times shorter than the full view, and it
+     * says more than the brief one. The [Lens]es do not apply.
+     */
+    AI,
 }
 
 /**

@@ -551,6 +551,9 @@ The **full** view has every lens and every interval: `render(view = View.FULL)`,
 is very verbose, so it is hard to spot the culprit there. Use it when you already know where to look and want every
 detail.
 
+There is a third one, **for an AI agent**: `--view ai`, `render(view = View.AI)`. It has every lens too, but as plain text, several
+times shorter than the full view, and its diff writes only what moved. What it leaves out and when, it says on top.
+
 With several runs, the way a figure is written in the brief view says how sure it is:
 
 - `6.34s`: certain, its interval is within 20% of it.
@@ -1445,7 +1448,7 @@ The options go before `render` or `diff`, in any order:
 
 | option | what it does |
 |---|---|
-| `--view brief\|full` | the [view](#brief-and-full-view), brief by default |
+| `--view brief\|full\|ai` | the [view](#brief-and-full-view), brief by default |
 | `--lens concurrency\|parallelism\|memory\|latency` | opens a [lens](#lenses); repeat it for each lens |
 | `--filter "wall.time >= 100ms"` | shows only some [rows](#filtering-rows); repeat it for each condition |
 | `--sort wall.mean` | [sorts](#sorting-rows) a table; once for each table |

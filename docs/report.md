@@ -355,6 +355,7 @@ page                           | 2.48s +-0.3% |              |         20       
 | `0.3..-23%` | it went down, most likely. One end is a little above zero |
 | `=` | it did not move: the sides are equal, or the interval has zero in it and is within 5% of before |
 | `?` | unknown: it may be only noise, or one side is `?` itself. More runs may tell |
+| empty | the op has no such figure on one side, or before was practically 0, and no percentage says how much more it is |
 | `+10pp` | percentage points, for a column that is a share: from 14% to 20% is 6pp |
 
 - **A change counts as moved** when at most 20% of its interval is on the other side of zero, however small the change
@@ -487,7 +488,7 @@ Sampling      A sample every 1.0ms. To hold that pace, the sampler occupies one 
 
 ## Views
 
-What the two views are for is in [Brief and full view](../README.md#brief-and-full-view). They show the same figures.
+What the views are for is in [Brief and full view](../README.md#brief-and-full-view). They show the same figures.
 The brief view leaves out:
 
 - the lenses you did not open, with the `slowest:` rows of the Latency lens. A line above each table names them;
@@ -499,6 +500,28 @@ show only the change.
 
 With `unicode = true` the report uses `±`, `µs` and `→`, and in a diff an arrow up or down stands before each change
 that moved.
+
+### The view for an AI agent
+
+`--view ai` has the figures of every lens, without tables. An op is one line: its main figures, always in the same order, and
+after them the facts that are not usual, each after its name in lower case:
+
+```
+put  8.20s +-5.0%  20.5%  10,000,000  820ns +-5.0%   blocked time 5.20s  thread load 1.90
+```
+
+What it leaves out follows rules, so a missing fact is an answer too:
+
+- **`blocked time`, `off thread`, `paused`, `waiting`:** under 1% of this op's own time.
+- **`p50`, `p90`, `p99`, `max`:** within 2x of the op's mean, or the op ran too few times for one.
+- **`thread load`, `concurrent`:** 1.
+- **A whole row:** its time is under 1% of its parent op's, or in the own table of the active time. Such rows are one line with
+  their names and counts.
+
+The words it used are explained on top. `Per parent`, `Wall-time` and `Peak threads` are only in the full view. A filter and a sort work
+as in the other views; the lenses do not apply.
+
+Its diff writes what moved and the ops around it. Ops that did not are named in one line, and an op that is gone or new says so.
 
 ## Filters
 

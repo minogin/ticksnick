@@ -139,7 +139,8 @@ java -cp ticksnick.jar:kotlin-stdlib.jar com.ticksnick.Cli [options] diff profil
 | option, before `render` or `diff` | |
 |---|---|
 | `--lens parallelism`, `concurrency`, `latency`, `memory` | the columns for one more question, see Lenses; repeat it for several |
-| `--view full` | every column and every interval |
+| `--view ai` | every lens at once, each fact by its name on the op's line, no tables to read; a diff of what moved only. What a row does not say is small or usual, by the rules on top of it |
+| `--view full` | every column and every interval, in wide tables |
 | `--filter "wall.time >= 10ms"`, `--filter "change(own.time) <= -5%"` | fewer rows; `wall` is the first table, `own` the second |
 | `--sort own.calls` | another order; one for each table |
 | `--wall-flat` | the first table without the tree, one row for each op |

@@ -210,7 +210,7 @@ class BriefViewTest {
         fun inOrder(line: String, names: List<String>): Boolean =
             names.map { line.indexOf(it) }.let { at -> at.all { it >= 0 } && at.zipWithNext().all { (x, y) -> x < y } }
         val basis = listOf("Time", "Share", "Work", "Cost")
-        for (view in View.entries) {
+        for (view in listOf(View.BRIEF, View.FULL)) {
             val full = view == View.FULL
             val wallHeads = listOf("Wall v", "% parent", "Executions", "Per parent", "Mean") +
                     if (full) listOf("Concurrent", "Thread load", "[Running", "Blocked]", "Paused", "p50", "p90", "p99", "Max") else emptyList()
@@ -261,7 +261,7 @@ class BriefViewTest {
     fun `each table ends with its list, and a diff's explains its changes`() = folders { before, after ->
         val b = Profile.load(before)
         val a = Profile.load(after)
-        for (view in View.entries) for ((text, diff) in listOf(b.render(view = view) to false, Profile.diff(b, a, view = view) to true)) {
+        for (view in listOf(View.BRIEF, View.FULL)) for ((text, diff) in listOf(b.render(view = view) to false, Profile.diff(b, a, view = view) to true)) {
             val lines = text.lines()
             val lists = lines.indices.filter { lines[it] == "  Figures" }
             assertEquals(2, lists.size, "one under each table:\n$text")
@@ -365,7 +365,7 @@ class BriefViewTest {
                 save(before, i, listOf(node("runBatch", listOf(10_000_000L))), span = 10_000_000L)
                 save(after, i, listOf(node("runBatch", listOf(8_000_000L))), span = 8_000_000L)
             }
-            for (view in View.entries) {
+            for (view in listOf(View.BRIEF, View.FULL)) {
                 val text = Profile.diff(Profile.load(before), Profile.load(after), unicode = true, view = view)
                 val header = text.lines().first { it.startsWith("Wall time ") }
                 assertTrue("↓-2.00ms" in header && "↓-20%" in header, header)

@@ -521,7 +521,7 @@ internal class Judged(val middle: Double, val half: Double, before: Double) {
     }
 }
 
-/** Whether this figure is [Sure.UNKNOWN] by [sureness]: and so is any change from or to it. */
+/** Whether this figure is [Sure.UNKNOWN] by [sureness]: and so is any change from or to it, unless it is small ([Change.unknownSide]). */
 internal fun Estimate.unknown(): Boolean = n >= 2 && sureness(mean, half) == Sure.UNKNOWN
 
 /** A share as the rule writes it, without an interval: `63%`, `5.80%`. */
@@ -819,7 +819,7 @@ internal class DiffRow(val before: Row?, val after: Row?, val children: List<Dif
     fun change(c: Column): Change? {
         val b = before?.figures?.get(c)?.takeIf { it.n > 0 } ?: return null
         val a = after?.figures?.get(c)?.takeIf { it.n > 0 } ?: return null
-        return Change(b, a)
+        return Change(b, a, smallText(c, before) != null, smallText(c, after) != null)
     }
 }
 
@@ -835,7 +835,39 @@ internal fun Change.judged(c: Column): Judged? {
 }
 
 /** Whether [c]'s change prints `?`: a side is not known, or its interval does not say. */
-internal fun Change.unknown(c: Column): Boolean = before.unknown() || after.unknown() || judged(c)?.verdict == Verdict.UNKNOWN
+internal fun Change.unknown(c: Column): Boolean = unknownSide || judged(c)?.verdict == Verdict.UNKNOWN
+
+/**
+ * [c]'s change on [r] as text: blank with nothing to compare, `=` before equal to after, `?` from or to an unknown
+ * figure that is not small, one signed value with no interval; else as [Judged] says, against before: a percentage of it, or for a
+ * share its points against the share before.
+ */
+internal fun changeText(c: Column, r: DiffRow, view: View): String {
+    // A side that is `?` - no run could give it - leaves the change unknown too; with no figure on a side, nothing.
+    val change = r.change(c) ?: return if (r.before != null && r.after != null &&
+        (cellText(c, r.before) == UNKNOWN || cellText(c, r.after) == UNKNOWN)) UNKNOWN else ""
+    val b = change.before.mean
+    val a = change.after.mean
+    val share = c.form == Form.PARENT_SHARE || c.form == Form.SHARE
+    // Not knowing a side is not knowing the change: a - b of an unknown a is unknown.
+    if (change.unknownSide) return UNKNOWN
+    if (a == b) return "="
+    // From about 0, how much not known: that it moved can be known, by how many percent cannot. Blank as from 0.
+    if (!share && change.fromAboutZero) return if (change.half.isNaN() || Judged(change.delta, change.half, 0.0).direction) "" else UNKNOWN
+    // From 0 no fraction describes the change: blank, as for a row with nothing to compare.
+    if (!share && relativeChange(b, a).isNaN()) return ""
+    val value = if (share) unjudgedChange(a - b, "pp") else signedPercent(relativeChange(b, a))
+    val judged = change.judged(c) ?: return value
+    val half = judged.half
+    val v = judged.middle
+    val unit = if (share) "pp" else "%"
+    // Judged on the real interval; a decrease is written stopping at -100%, a share's points never are. Runs that
+    // agree on each side give an interval of 0: known exactly, one value in either view.
+    return judged.text(
+        view, { percentChangeValue(v, unit) },
+        { if (half == 0.0) percentChangeValue(v, unit) else percentChangeRange(if (share) v - half else maxOf(-100.0, v - half), v + half, unit) },
+    )
+}
 
 /** What stands before a row's name: `>` a fork's, coarse or fine, `-` a part of its parent op's own time. */
 internal fun markOf(own: Boolean, forked: Boolean): String = if (forked) "$FORK_MARK " else if (own) "$SPLIT_MARK " else ""
@@ -914,7 +946,7 @@ internal class DiffText(
     fun showsSides(c: Column): Boolean = !brief || twoSided(c)
 
     /** Every change the table prints. */
-    fun changes(): List<String> = allRows.flatMap { r -> columns.map { changeText(it, r) } }.filter { it.isNotEmpty() }
+    fun changes(): List<String> = allRows.flatMap { r -> columns.map { changeText(it, r, view) } }.filter { it.isNotEmpty() }
 
     /** `(3 -> 0 runs)`, `3 parents`: as the first row with one is marked, null with none. */
     fun runsShown(): String? = allRows.firstNotNullOfOrNull { runsText(it) }?.let { "($it)" }
@@ -953,13 +985,13 @@ internal class DiffText(
     private val fit: Map<Column, Int> = if (!brief) columns.associateWith { c ->
         maxOf(
             headOf(c, flat).length + if (c === sortedBy) 2 else 0,
-            allRows.maxOfOrNull { r -> maxOf(fullSide(c, r.before).length, fullSide(c, r.after).length, changeText(c, r).length) } ?: 0,
+            allRows.maxOfOrNull { r -> maxOf(fullSide(c, r.before).length, fullSide(c, r.after).length, changeText(c, r, view).length) } ?: 0,
         )
     } else {
         for (c in columns) {
             beforeWidth[c] = allRows.maxOfOrNull { briefSide(c, it.before).length } ?: 0
             afterWidth[c] = allRows.maxOfOrNull { briefSide(c, it.after).length } ?: 0
-            changeWidth[c] = allRows.maxOfOrNull { changeText(c, it).length } ?: 0
+            changeWidth[c] = allRows.maxOfOrNull { changeText(c, it, view).length } ?: 0
         }
         columns.associateWith { c ->
             val cell = if (twoSided(c)) beforeWidth[c]!! + arrow.length + afterWidth[c]!! + 2 + changeWidth[c]!! else changeWidth[c]!!
@@ -1007,7 +1039,7 @@ internal class DiffText(
      * nor has a side left blank, where the column does not apply to it; a side that is `?` or 0 keeps it.
      */
     private fun briefCell(c: Column, r: DiffRow): String {
-        val change = changeText(c, r)
+        val change = changeText(c, r, view)
         if (!twoSided(c)) return change
         val b = briefSide(c, r.before)
         val a = briefSide(c, r.after)
@@ -1033,42 +1065,12 @@ internal class DiffText(
         fun side(name: String, row: Row?) = layout.line(listOf(name) + columns.map { c -> fullSide(c, row) })
         appendLine(side(nameOf(r, depth, shared), r.before))
         appendLine(side("", r.after))
-        appendLine(layout.line(listOf("") + columns.map { c -> changeText(c, r) }))
+        appendLine(layout.line(listOf("") + columns.map { c -> changeText(c, r, view) }))
         val indent = "  ".repeat(depth)
         slowestLines(indent, "slowest before: ", r.before?.slowest.orEmpty())
         slowestLines(indent, "slowest after:  ", r.after?.slowest.orEmpty())
         r.children.forEach { row(it, depth + 1) }
         if (r.notShown.isNotEmpty()) appendLine(notShownLine(depth + 1, r.notShown))
-    }
-
-    /**
-     * [c]'s change on [r] as text: blank with nothing to compare, `=` before equal to after, `?` from or to an unknown
-     * figure, one signed value with no interval; else as [Judged] says, against before: a percentage of it, or for a
-     * share its points against the share before.
-     */
-    private fun changeText(c: Column, r: DiffRow): String {
-        // A side that is `?` - no run could give it - leaves the change unknown too; with no figure on a side, nothing.
-        val change = r.change(c) ?: return if (r.before != null && r.after != null &&
-            (cellText(c, r.before) == UNKNOWN || cellText(c, r.after) == UNKNOWN)) UNKNOWN else ""
-        val b = change.before.mean
-        val a = change.after.mean
-        val share = c.form == Form.PARENT_SHARE || c.form == Form.SHARE
-        // Not knowing a side is not knowing the change: a - b of an unknown a is unknown.
-        if (change.before.unknown() || change.after.unknown()) return UNKNOWN
-        if (a == b) return "="
-        // From 0 no fraction describes the change: blank, as for a row with nothing to compare.
-        if (!share && relativeChange(b, a).isNaN()) return ""
-        val value = if (share) unjudgedChange(a - b, "pp") else signedPercent(relativeChange(b, a))
-        val judged = change.judged(c) ?: return value
-        val half = judged.half
-        val v = judged.middle
-        val unit = if (share) "pp" else "%"
-        // Judged on the real interval; a decrease is written stopping at -100%, a share's points never are. Runs that
-        // agree on each side give an interval of 0: known exactly, one value in either view.
-        return judged.text(
-            view, { percentChangeValue(v, unit) },
-            { if (half == 0.0) percentChangeValue(v, unit) else percentChangeRange(if (share) v - half else maxOf(-100.0, v - half), v + half, unit) },
-        )
     }
 
 }

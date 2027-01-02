@@ -11,7 +11,7 @@ internal const val MAX_VALUES_LISTED = 3
  * A setup name a run leaves out when the setting is off: its absence is that value, known, not
  * [UNKNOWN]. Any other name a run lacks is unknown - a run saved before it was recorded.
  */
-private val SETUP_WHEN_ABSENT = mapOf("Allocated" to "not counted")
+internal val SETUP_WHEN_ABSENT = mapOf("Allocated" to "not counted")
 
 /** The argument with which OpenJ9 names its own options file. */
 private const val OPTIONS_FILE = "-Xoptionsfile="

@@ -237,7 +237,7 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
      * the library cannot tell where it goes.
      *
      * [view] is what the tables show: [View.BRIEF] by default, the basis and the [lenses] opened; [View.FULL]
-     * every lens and every interval. [filter] is which rows: every op by default, see [Filter]. [sort] is what they are
+     * every lens and every interval; [View.AI] every lens as text for an AI agent, where the [lenses] do not apply. [filter] is which rows: every op by default, see [Filter]. [sort] is what they are
      * sorted by: each table's time by default, see [Sort].
      *
      * [wallFlat] is the form of the wall table: false, the default, is the tree, each op under its parent op; true is one row
@@ -358,6 +358,10 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
             append(failedBanner(width = FAILED_WIDTH))
             return@buildString
         }
+        if (view == View.AI) {
+            aiReport(warnings, filter, sort, wallFlat)
+            return@buildString
+        }
         val wallSorted = wallTableOf(wallFlat).sorted(sort, TableName.WALL_TABLE)
         val ownSorted = ownTable.sorted(sort, TableName.OWN_TABLE)
         val wallFiltered = filterRows(filter, TableName.WALL_TABLE, wallSorted.columns, wallSorted.rows, wallSorted.shared)
@@ -409,6 +413,53 @@ class Profile internal constructor(internal val name: String, allFiles: List<Pat
         // the operation would save can be a factor of 275, and nothing else on the screen hints at it.
         with(runs[0]) { renderLegend() }
         appendLine("=".repeat(pageWidth))
+    }
+
+    /** The report as [View.AI] writes it: no rules and no keys but the words it used, see [AiText]. */
+    private fun StringBuilder.aiReport(warnings: Warnings, filter: Filter, sort: Sort, wallFlat: Boolean) {
+        val wallSorted = wallTableOf(wallFlat).sorted(sort, TableName.WALL_TABLE)
+        val ownSorted = ownTable.sorted(sort, TableName.OWN_TABLE)
+        val wallFiltered = filterRows(filter, TableName.WALL_TABLE, wallSorted.columns, wallSorted.rows, wallSorted.shared)
+        val ownFiltered = filterRows(filter, TableName.OWN_TABLE, ownSorted.columns, ownSorted.rows, emptyList())
+        val ownShown = withAfterRows(ownSorted.with(ownFiltered), View.FULL)
+        append(failedBanner(width = FAILED_WIDTH))
+        appendLine("runs: ${Run.plural(runs.size.toLong(), "run")} of '$name'" + if (runs.size > 1) ", each figure their mean" else "")
+        if (tagMaps.any { it.isNotEmpty() }) appendLine("tags: ${factsLine(tagMaps)}")
+        if (setupMaps.any { it.isNotEmpty() }) appendLine("setup: ${factsLine(setupMaps, SETUP_WHEN_ABSENT)}")
+        appendLine(
+            "wall time: " + wallLine(
+                over { it.samplingSpanNanos.toDouble() }, over { it.activeNanos.toDouble() }, over { it.pause.confirmedPausedIn(it.samplingSpanNanos).toDouble() },
+                Math.round(runs.map { it.pause.pauses }.average()), runs.maxOf { it.pause.longestNanos },
+            )
+        )
+        if (runs.any { !it.clock.mean.isNaN() }) appendLine("CPU clock: " + runs.joinToString(", ") { it.clock.format(it.clock.mean) })
+        coresText()?.let { appendLine("cores: $it") }
+        aiWarnings(warnings)
+        fewRunsLines(runs.size).forEach { appendLine(it) }
+        val ai = AiText(ownSorted.columns + wallSorted.columns)
+        val own = buildString { with(ai) { ownRows(ownShown.rows, runs.size) } }
+        val wall = buildString { with(ai) { wallRows(wallFiltered.rows, runs.size) } }
+        val shared = buildString { with(ai) { wallRows(wallFiltered.shared, runs.size, 1, shared = true) } }
+        appendLine()
+        (AiText.LEFT_OUT + ai.meanings()).forEach { appendLine(it) }
+        appendLine()
+        appendLine("OPS: own thread-time, out of ${durationWithInterval(over { it.allHits * it.sampleNanos })}")
+        filterLine(ownFiltered, diff = false, tree = false)?.let { appendLine(it) }
+        sortLine(sort, TableName.OWN_TABLE, ownSorted.columns, diff = false)?.let { appendLine(it) }
+        if (runs.all { r -> r.tableRows().none { it.sampled } }) appendLine("Nothing was sampled")
+        appendLine("op  time  share  calls  each")
+        append(own)
+        with(ai) { notShown(0, ownFiltered.notShown) }
+        if (wall.isEmpty() && wallFiltered.notShown.isEmpty()) return
+        appendLine()
+        appendLine(if (wallFlat) "WALL: wall time with child ops, each op one row over every place it ran in" else "TREE: wall time with child ops")
+        filterLine(wallFiltered, diff = false, tree = !wallFlat)?.let { appendLine(it) }
+        sortLine(sort, TableName.WALL_TABLE, wallSorted.columns, diff = false)?.let { appendLine(it) }
+        appendLine("op  time  ${if (wallFlat) "of root" else "of parent"}  executions  mean")
+        append(wall)
+        with(ai) { notShown(0, wallFiltered.notShown) }
+        if (shared.isNotEmpty()) append("$SHARED_HEADING; its share is of the root op\n$shared")
+        with(ai) { notShown(1, wallFiltered.sharedNotShown) }
     }
 
     /** One run's fine rows in the coarse row [n]'s own time. */

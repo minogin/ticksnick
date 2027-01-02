@@ -21,6 +21,9 @@ private val LOGO = listOf(
 internal object Logo {
     private val shown = AtomicBoolean(false)
 
+    /** No logo in this JVM: for a command whose output is read by a program. */
+    fun never() = shown.set(true)
+
     fun once() {
         if (!shown.get() && shown.compareAndSet(false, true)) println(LOGO + "\n")
     }
